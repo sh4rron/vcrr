@@ -2844,6 +2844,11 @@ pub fn handle_window_message(
                 if dx != 0 || dy != 0 {
                     crate::vehicle::note_mouse_motion();
                 }
+                // A real move (not a sensor's one-count jitter) makes the
+                // prompts the keyboard's (`LARP_PROMPTS=live`).
+                if dx.abs() + dy.abs() >= 4 {
+                    larp_game::prompts::used(larp_game::prompts::Device::Keyboard);
+                }
                 // The direct camera's share (LARP_MOUSE_CAMERA=direct; nothing otherwise).
                 if !RIGHT_STICK_MOUSE_ACTIVE.load(Ordering::Relaxed) {
                     crate::mousehook::add_motion(dx, dy);

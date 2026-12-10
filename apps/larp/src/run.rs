@@ -148,9 +148,25 @@ pub fn run(
     //   LARP_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
     //   LARP_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
     //   LARP_PROMPTS=xbox: keep stock Xbox prompts
+    //   LARP_PROMPTS=live: follow the device used last (keyboard and mouse,
+    //     Xbox pad, PlayStation pad); screens loaded after a change show it
     {
-        let style = match prompts_asked(std::env::var_os("LARP_PROMPTS").as_deref()) {
+        let asked = prompts_asked(std::env::var_os("LARP_PROMPTS").as_deref());
+        let live = asked == PromptsAsked::Live;
+        let style = match asked {
             PromptsAsked::Auto => auto_prompt_style(),
+            PromptsAsked::Live => {
+                use larp_game::prompts::{Device, Style};
+                let first = match auto_prompt_style() {
+                    Some(Style::PlayStation) => Device::PlayStation,
+                    Some(Style::KeyCaps) => Device::Keyboard,
+                    None => Device::Xbox,
+                };
+                larp_game::prompts::follow_devices(first);
+                tracing::info!(?first, "prompts: LARP_PROMPTS=live follows the device used last");
+                // Both pictures are drawn; the style here only names the hook's log lines.
+                Some(first.style().unwrap_or(Style::KeyCaps))
+            }
             PromptsAsked::Xbox => None,
             PromptsAsked::Forced(style) => Some(style),
         };
@@ -160,7 +176,7 @@ pub fn run(
                 larp_game::prompts::Style::KeyCaps => "Keyboard key caps",
             };
             
-            if style == larp_game::prompts::Style::KeyCaps
+            if (style == larp_game::prompts::Style::KeyCaps || live)
                 && larp_hle::modules::gameinput::mouse::mnk_enabled()
             {
                 larp_game::prompts::use_bound_keys(
@@ -699,6 +715,8 @@ enum PromptsAsked {
     Auto,
     /// `xbox`: the title's own prompts.
     Xbox,
+    /// `live`: the prompts follow the device used last.
+    Live,
     /// `playstation` (`ps`, `dualsense`) or `keys` (`keycaps`, `keyboard`, `kb`).
     Forced(larp_game::prompts::Style),
 }
@@ -716,9 +734,11 @@ fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
         "keyboard",
         "kb",
         "xbox",
+        "live",
     ];
     match larp_core::switch::word_in("LARP_PROMPTS", value, &words) {
         Some("xbox") => PromptsAsked::Xbox,
+        Some("live") => PromptsAsked::Live,
         Some("playstation" | "ps" | "dualsense") => PromptsAsked::Forced(Style::PlayStation),
         Some("keys" | "keycaps" | "keyboard" | "kb") => PromptsAsked::Forced(Style::KeyCaps),
         _ => PromptsAsked::Auto,
