@@ -971,17 +971,53 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> 
 /// Shows the menu as it stands in the new look, from the next present on.
 /// False if it cannot be (the caller shows the classic panel).
 pub(super) fn show(s: &State) -> bool {
+    use std::sync::OnceLock;
+    use std::sync::atomic::Ordering::Relaxed;
     if s.opts.is_empty() {
         return false;
     }
     let v = view(s);
-    // A first painting here, small, tells whether GDI paints at all.
-    if paint(&v, 320, 180).is_none() {
+    // A first painting, small and once, tells whether GDI paints at all.
+    static PAINTS: OnceLock<bool> = OnceLock::new();
+    if !*PAINTS.get_or_init(|| paint(&v, 320, 180).is_some()) {
         return false;
     }
-    vcrr_gpu::overlay::show_painted(Arc::new(move |w, h| paint(&v, w, h)));
+    // The picture is painted on a thread of its own at the output's last size, so the
+    // presenting thread never waits for it: until it is done the picture before stays shown
+    // (the painter gives nothing, and is asked again at the next present). At another size, or
+    // the first time, it is painted where it is asked for.
+    let size = PAINTED_SIZE.load(Relaxed);
+    let ready: Arc<OnceLock<Option<Painted>>> = Arc::new(OnceLock::new());
+    let threaded = size != 0 && {
+        let (v, ready) = (v.clone(), Arc::clone(&ready));
+        let (w, h) = ((size >> 32) as u32, size as u32);
+        std::thread::Builder::new()
+            .name("settings: paint".into())
+            .spawn(move || {
+                let _ = ready.set(paint(&v, w, h));
+            })
+            .is_ok()
+    };
+    vcrr_gpu::overlay::show_painted(Arc::new(move |w, h| {
+        let asked = u64::from(w) << 32 | u64::from(h);
+        PAINTED_SIZE.store(asked, Relaxed);
+        if threaded && asked == size {
+            return match ready.get() {
+                None => None,
+                Some(Some(picture)) => Some(picture.clone()),
+                Some(None) => paint(&v, w, h),
+            };
+        }
+        paint(&v, w, h)
+    }));
     true
 }
+
+/// A picture of the menu: its width, height and pixels.
+type Painted = (u32, u32, Vec<[u8; 4]>);
+
+/// The output size the menu was last painted for (width above height), 0 before.
+static PAINTED_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 // ---------------------------------------------------------------- painting
 
@@ -1211,19 +1247,25 @@ impl Canvas {
     }
 
     /// `rgb` over pixel `(x, y)` by `a`; `solid`: the pixel becomes as solid as that much of it.
+    /// In whole numbers: the menu is painted on the presenting thread.
     fn put(px: &mut [u8], w: i32, h: i32, x: i32, y: i32, (r, g, b): Rgb, a: f32, solid: bool) {
         if x < 0 || y < 0 || x >= w || y >= h || a <= 0.0 {
             return;
         }
-        let a = a.min(1.0);
+        let k = (a.min(1.0) * 255.0 + 0.5) as u32;
+        if k == 0 {
+            return;
+        }
         let i = (y * w + x) as usize * 4;
         let p = &mut px[i..i + 4];
-        p[0] = mix(p[0], b, a);
-        p[1] = mix(p[1], g, a);
-        p[2] = mix(p[2], r, a);
+        let keep = 255 - k;
+        let blend = |under: u8, over: u8| ((u32::from(under) * keep + u32::from(over) * k + 127) / 255) as u8;
+        p[0] = blend(p[0], b);
+        p[1] = blend(p[1], g);
+        p[2] = blend(p[2], r);
         if solid {
-            let old = if p[3] == 0 { 255.0 } else { f32::from(p[3]) };
-            p[3] = (old + (255.0 - old) * a).round().clamp(1.0, 255.0) as u8;
+            let old = if p[3] == 0 { 255 } else { u32::from(p[3]) };
+            p[3] = (old + ((255 - old) * k + 127) / 255).clamp(1, 255) as u8;
         }
     }
 
@@ -1273,21 +1315,52 @@ impl Canvas {
         }
     }
 
-    /// A rectangle with round corners, filled.
+    /// A rectangle with round corners, filled. Its distance is measured only near its edge.
     #[allow(clippy::too_many_arguments)]
     fn rounded(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, r: f32, rgb: Rgb, a: f32, solid: bool) {
         let d = Self::round_distance((x0, y0, x1, y1), r);
-        self.shape((x0, y0, x1, y1), rgb, a, solid, d);
+        let (w, h) = (self.w, self.h);
+        let px = self.px();
+        for y in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(h) {
+            let fy = y as f32 + 0.5;
+            let straight = fy > y0 + r + 1.0 && fy < y1 - r - 1.0;
+            let inside_y = fy > y0 + 1.0 && fy < y1 - 1.0;
+            for x in (x0.floor() as i32).max(0)..(x1.ceil() as i32).min(w) {
+                let fx = x as f32 + 0.5;
+                let inside_x = fx > x0 + 1.0 && fx < x1 - 1.0;
+                let middle = fx > x0 + r + 1.0 && fx < x1 - r - 1.0;
+                let cover = if inside_x && inside_y && (straight || middle) { 1.0 } else { (0.5 - d(fx, fy)).clamp(0.0, 1.0) };
+                if cover > 0.0 {
+                    Self::put(px, w, h, x, y, rgb, a * cover, solid);
+                }
+            }
+        }
     }
 
-    /// The outline of such a rectangle, `t` wide, inside its edge.
+    /// The outline of such a rectangle, `t` wide, inside its edge; only the pixels near it are
+    /// measured.
     #[allow(clippy::too_many_arguments)]
     fn rounded_edge(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, r: f32, t: f32, rgb: Rgb, a: f32) {
         let d = Self::round_distance((x0, y0, x1, y1), r);
-        self.shape((x0, y0, x1, y1), rgb, a, false, move |px, py| {
-            let v = d(px, py);
-            v.max(-v - t)
-        });
+        let (w, h) = (self.w, self.h);
+        let reach = r + t + 2.0;
+        let band = (t + 2.0).ceil() as i32;
+        let (l, rr) = (x0.floor() as i32 + band, x1.ceil() as i32 - band);
+        let px = self.px();
+        for y in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(h) {
+            let fy = y as f32 + 0.5;
+            let near_y = fy < y0 + reach || fy > y1 - reach;
+            for x in (x0.floor() as i32).max(0)..(x1.ceil() as i32).min(w) {
+                if !near_y && x > l && x < rr {
+                    continue;
+                }
+                let v = d(x as f32 + 0.5, fy);
+                let cover = (0.5 - v.max(-v - t)).clamp(0.0, 1.0);
+                if cover > 0.0 {
+                    Self::put(px, w, h, x, y, rgb, a * cover, false);
+                }
+            }
+        }
     }
 
     fn disc(&mut self, cx: f32, cy: f32, r: f32, rgb: Rgb) {
@@ -1533,7 +1606,7 @@ fn check(c: &mut Canvas, x: f32, y: f32, h: f32, rgb: Rgb) {
 /// The picture of `v` for an output `w` x `h`: a dark window in the middle of the game, the
 /// tabs in a sidebar on its left, the tab's rows in grouped lists in the middle, what the row
 /// does on the right, and the buttons at its foot.
-fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
+fn paint(v: &View, w: u32, h: u32) -> Option<Painted> {
     if w < 64 || h < 36 {
         return None;
     }
@@ -1549,14 +1622,34 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     {
         let around = (255.0 * solid * 0.5).round().max(1.0);
         let inside = (255.0 * solid).round().max(1.0);
+        let pixel = |cover: f32| {
+            let col = mix_rgb(SHADE, WINDOW, cover);
+            [col.2, col.1, col.0, (around + (inside - around) * cover).round() as u8]
+        };
+        let (out, full) = (pixel(0.0), pixel(1.0));
+        // Only the pixels near the window's edge are measured; the rest are one of two.
+        let r = geo.s(26.0) + 2.0;
         let px = c.px();
         for y in 0..h as usize {
-            for x in 0..w as usize {
-                let cover = (0.5 - window(x as f32 + 0.5, y as f32 + 0.5)).clamp(0.0, 1.0);
-                let col = mix_rgb(SHADE, WINDOW, cover);
-                let a = (around + (inside - around) * cover).round() as u8;
-                let i = (y * w as usize + x) * 4;
-                px[i..i + 4].copy_from_slice(&[col.2, col.1, col.0, a]);
+            let fy = y as f32 + 0.5;
+            let row = &mut px[y * w as usize * 4..(y + 1) * w as usize * 4];
+            if fy < wy0 - 1.0 || fy > wy1 + 1.0 {
+                for p in row.chunks_exact_mut(4) {
+                    p.copy_from_slice(&out);
+                }
+                continue;
+            }
+            let near_top_or_bottom = fy < wy0 + r || fy > wy1 - r;
+            for (x, p) in row.chunks_exact_mut(4).enumerate() {
+                let fx = x as f32 + 0.5;
+                let v = if fx < wx0 - 1.0 || fx > wx1 + 1.0 {
+                    out
+                } else if !near_top_or_bottom && fx > wx0 + 1.0 && fx < wx1 - 1.0 {
+                    full
+                } else {
+                    pixel((0.5 - window(fx, fy)).clamp(0.0, 1.0))
+                };
+                p.copy_from_slice(&v);
             }
         }
     }
@@ -1945,7 +2038,12 @@ mod tests {
         view.words.no = "Cancel".into();
         view.pad = std::env::var_os("VCRR_MENU_SHOT_PAD").is_some();
         view.ps = std::env::var_os("VCRR_MENU_SHOT_PS").is_some();
+        let started = std::time::Instant::now();
         let (w, h, px) = paint(&view, 1920, 1080).unwrap();
+        eprintln!("painted 1920 x 1080 in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+        let started = std::time::Instant::now();
+        let _ = paint(&view, 2560, 1440).unwrap();
+        eprintln!("painted 2560 x 1440 in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
         let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
         for (n, p) in px.iter().enumerate() {
             // Over a sunset, as the game might be behind it.
