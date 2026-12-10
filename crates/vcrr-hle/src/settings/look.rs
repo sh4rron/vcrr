@@ -973,13 +973,13 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> 
 pub(super) fn show(s: &State) -> bool {
     use std::sync::OnceLock;
     use std::sync::atomic::Ordering::Relaxed;
-    if s.opts.is_empty() {
+    if s.opts.is_empty() || BROKEN.load(Relaxed) {
         return false;
     }
     let v = view(s);
     // A first painting, small and once, tells whether GDI paints at all.
     static PAINTS: OnceLock<bool> = OnceLock::new();
-    if !*PAINTS.get_or_init(|| paint(&v, 320, 180).is_some()) {
+    if !*PAINTS.get_or_init(|| safe_paint(&v, 320, 180).is_some()) {
         return false;
     }
     // The picture is painted on a thread of its own at the output's last size, so the
@@ -994,7 +994,7 @@ pub(super) fn show(s: &State) -> bool {
         std::thread::Builder::new()
             .name("settings: paint".into())
             .spawn(move || {
-                let _ = ready.set(paint(&v, w, h));
+                let _ = ready.set(safe_paint(&v, w, h));
             })
             .is_ok()
     };
@@ -1005,13 +1005,29 @@ pub(super) fn show(s: &State) -> bool {
             return match ready.get() {
                 None => None,
                 Some(Some(picture)) => Some(picture.clone()),
-                Some(None) => paint(&v, w, h),
+                Some(None) => safe_paint(&v, w, h),
             };
         }
-        paint(&v, w, h)
+        safe_paint(&v, w, h)
     }));
     true
 }
+
+/// [`paint`], with a panic in it caught: the menu then shows nothing new instead of stopping
+/// the thread that asked (input, or presenting), and the next opening takes the classic panel.
+fn safe_paint(v: &View, w: u32, h: u32) -> Option<Painted> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| paint(v, w, h))) {
+        Ok(painted) => painted,
+        Err(_) => {
+            BROKEN.store(true, std::sync::atomic::Ordering::Relaxed);
+            tracing::error!("settings: painting the menu panicked; the classic panel is shown from now on");
+            None
+        }
+    }
+}
+
+/// Painting the menu panicked once: the classic panel is shown.
+static BROKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A picture of the menu: its width, height and pixels.
 type Painted = (u32, u32, Vec<[u8; 4]>);
@@ -1295,12 +1311,18 @@ impl Canvas {
         }
     }
 
+    /// A rectangle with fully round ends, lying or standing (whichever side is longer).
     fn capsule(&mut self, x: f32, y: f32, w: f32, h: f32, rgb: Rgb) {
-        let r = h / 2.0;
-        let (ax, bx, cy) = (x + r, x + w - r, y + r);
+        if !(w > 0.0 && h > 0.0) {
+            return;
+        }
+        let r = w.min(h) / 2.0;
+        // The segment the ends are round about, along the longer side.
+        let (ax, bx) = (x + r, (x + w - r).max(x + r));
+        let (ay, by) = (y + r, (y + h - r).max(y + r));
         self.shape((x, y, x + w, y + h), rgb, 1.0, true, |px, py| {
-            let qx = px.clamp(ax, bx);
-            ((px - qx).powi(2) + (py - cy).powi(2)).sqrt() - r
+            let (qx, qy) = (px.clamp(ax, bx), py.clamp(ay, by));
+            ((px - qx).powi(2) + (py - qy).powi(2)).sqrt() - r
         });
     }
 
@@ -1977,6 +1999,36 @@ mod tests {
                 no: "NO".into(),
             },
         }
+    }
+
+    /// A list longer than the window shows a standing scroll bar (a capsule taller than wide),
+    /// which once panicked on the input thread and left the menu open and unseen.
+    #[test]
+    fn paints_a_list_that_scrolls() {
+        let mut v = sample(false);
+        let row = Line::Row {
+            label: "row".into(),
+            value: "b".into(),
+            values: vec!["a".into(), "b".into()],
+            control: Control::Choice,
+            dim: false,
+            pending: false,
+        };
+        v.lines = std::iter::once(Line::Heading("H".into())).chain(std::iter::repeat_n(row, 40)).collect();
+        for picked in [1, 20, 40] {
+            v.picked = picked;
+            for (w, h) in [(320, 180), (1280, 720), (1920, 1080), (3840, 2160)] {
+                assert!(paint(&v, w, h).is_some(), "{w}x{h} picked {picked}");
+            }
+        }
+    }
+
+    #[test]
+    fn capsules_lie_or_stand() {
+        let mut c = Canvas::new(64, 64, false).expect("canvas");
+        c.capsule(4.0, 4.0, 40.0, 10.0, WHITE);
+        c.capsule(50.0, 4.0, 5.0, 50.0, WHITE);
+        c.capsule(10.0, 30.0, 0.0, 10.0, WHITE);
     }
 
     #[test]
