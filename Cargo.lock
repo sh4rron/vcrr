@@ -206,149 +206,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
-name = "vcrr"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "clap",
- "iced-x86",
- "vcrr-core",
- "vcrr-game",
- "vcrr-gpu",
- "vcrr-hle",
- "vcrr-loader",
- "vcrr-pe",
- "vcrr-shader",
- "vcrr-tracy",
- "memchr",
- "mimalloc",
- "tracing",
- "walkdir",
- "windows-sys",
-]
-
-[[package]]
-name = "vcrr-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "thiserror",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "vcrr-formats"
-version = "0.1.0"
-
-[[package]]
-name = "vcrr-game"
-version = "0.1.0"
-dependencies = [
- "vcrr-core",
- "vcrr-formats",
- "vcrr-loader",
- "memchr",
- "thiserror",
- "tracing",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "vcrr-gpu"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "cc",
- "vcrr-core",
- "vcrr-formats",
- "vcrr-pipeline",
- "vcrr-shader",
- "vcrr-tracy",
- "tracing",
- "windows",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "vcrr-hle"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "vcrr-core",
- "vcrr-formats",
- "vcrr-game",
- "vcrr-gpu",
- "vcrr-loader",
- "vcrr-pe",
- "vcrr-tracy",
- "opus-pure",
- "tracing",
- "windows",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "vcrr-loader"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "iced-x86",
- "vcrr-core",
- "vcrr-pe",
- "vcrr-tracy",
- "thiserror",
- "tracing",
- "windows-sys",
-]
-
-[[package]]
-name = "vcrr-pe"
-version = "0.1.0"
-dependencies = [
- "object",
- "thiserror",
-]
-
-[[package]]
-name = "vcrr-pipeline"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "vcrr-core",
- "vcrr-tracy",
- "tracing",
-]
-
-[[package]]
-name = "vcrr-shader"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "vcrr-tracy",
- "thiserror",
- "windows",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "vcrr-tracy"
-version = "0.1.0"
-dependencies = [
- "tracy-client",
- "tracy-client-sys",
- "windows-sys",
-]
-
-[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -687,6 +544,149 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
+
+[[package]]
+name = "vcrr"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "clap",
+ "iced-x86",
+ "memchr",
+ "mimalloc",
+ "tracing",
+ "vcrr-core",
+ "vcrr-game",
+ "vcrr-gpu",
+ "vcrr-hle",
+ "vcrr-loader",
+ "vcrr-pe",
+ "vcrr-shader",
+ "vcrr-tracy",
+ "walkdir",
+ "windows-sys",
+]
+
+[[package]]
+name = "vcrr-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "vcrr-formats"
+version = "0.1.0"
+
+[[package]]
+name = "vcrr-game"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "thiserror",
+ "tracing",
+ "vcrr-core",
+ "vcrr-formats",
+ "vcrr-loader",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "vcrr-gpu"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "cc",
+ "tracing",
+ "vcrr-core",
+ "vcrr-formats",
+ "vcrr-pipeline",
+ "vcrr-shader",
+ "vcrr-tracy",
+ "windows",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "vcrr-hle"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "opus-pure",
+ "tracing",
+ "vcrr-core",
+ "vcrr-formats",
+ "vcrr-game",
+ "vcrr-gpu",
+ "vcrr-loader",
+ "vcrr-pe",
+ "vcrr-tracy",
+ "windows",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "vcrr-loader"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "iced-x86",
+ "thiserror",
+ "tracing",
+ "vcrr-core",
+ "vcrr-pe",
+ "vcrr-tracy",
+ "windows-sys",
+]
+
+[[package]]
+name = "vcrr-pe"
+version = "0.1.0"
+dependencies = [
+ "object",
+ "thiserror",
+]
+
+[[package]]
+name = "vcrr-pipeline"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "tracing",
+ "vcrr-core",
+ "vcrr-tracy",
+]
+
+[[package]]
+name = "vcrr-shader"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "thiserror",
+ "vcrr-tracy",
+ "windows",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "vcrr-tracy"
+version = "0.1.0"
+dependencies = [
+ "tracy-client",
+ "tracy-client-sys",
+ "windows-sys",
+]
 
 [[package]]
 name = "walkdir"

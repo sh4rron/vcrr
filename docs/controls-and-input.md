@@ -68,7 +68,7 @@ Classic PC uses **Mouse4** for left-stick puzzles. Both drag bindings are editab
 2. Edit any key or sensitivity value and restart the game.
 
 ### Showing PC Key-Cap Button Prompts In-Game
-With `VCRR_PROMPTS=auto` (the default) key caps are chosen at start when `VCRR_CONTROLS=mnk` is set or no controller is connected. To force them anyway (for example with a pad plugged in), set in `Vcrr\bin\launch.ps1`:
+With `VCRR_PROMPTS=auto` (the default) the buttons shown follow what you play with: key caps while you use the keyboard and mouse, Xbox buttons for an Xbox pad, PlayStation symbols for a DualSense or DualShock 4. Screens opened after a switch show the new device's buttons, and the F10 menu switches at once. To always show key caps (for example with a pad plugged in), set in `Vcrr\bin\launch.ps1`:
 ```powershell
 $env:VCRR_PROMPTS = 'keys'
 ```
@@ -81,8 +81,8 @@ Enhanced `vcrr.exe` includes **native HID support** over **both USB and Bluetoot
 
 1. **Close DS4Windows and Steam completely** before launching! Both tools intercept or create virtual Xbox controllers that conflict with native HID polling.
 2. Connect your DualSense or DualShock 4 via USB or Bluetooth and launch `series-s.cmd` or `series-x.cmd`.
-3. **PlayStation Prompts** (`Cross`, `Circle`, `Square`, `Triangle`, `L1`–`R2`, `Touchpad`) activate **automatically** when `VCRR_PROMPTS=auto` detects a PlayStation controller.
-4. **Full PS5 DualSense Features** activate **automatically** whenever a PlayStation pad is connected - including pads woken from sleep or plugged in **after** `vcrr` starts (build `1.0.2.1`; Xbox controllers keep stock Xbox rumble and trigger behavior while no PlayStation pad is connected, and `VCRR_PROMPTS=auto` is still chosen once at start):
+3. **PlayStation Prompts** (`Cross`, `Circle`, `Square`, `Triangle`, `L1`–`R2`, `Touchpad`) activate **automatically** while you play with a PlayStation controller (`VCRR_PROMPTS=auto`).
+4. **Full PS5 DualSense Features** activate **automatically** whenever a PlayStation pad is connected - including pads woken from sleep or plugged in **after** `vcrr` starts (build `1.0.2.1`; Xbox controllers keep stock Xbox rumble and trigger behavior while no PlayStation pad is connected):
    - **Adaptive Triggers** (`VCRR_DS_TRIGGERS=1`, default auto): byte-accurate PS5 trigger effects (`Weapon`, `Feedback`, `MultiFeedback`, `Slope`, `Vibration`, `MultiVibration`) on L2 & R2 over USB and Bluetooth. Active triggers are automatically released (`0x05`) and rumble motors stopped when the game exits so triggers do not stay stiff.
    - **R2 Vehicle Throttle Notch** & **PS5 Rumble Curve**: authentic PS5 70% R2 car throttle bump and PS5 dual-motor rumble split.
    - **Dynamic Light Bar**: follows the title's live PS5 light bar effects (e.g. flashing red/blue police lights) unless overridden via `VCRR_DS_LIGHTBAR`.
@@ -112,7 +112,7 @@ Without extra files, `vcrr.exe` reads pads through **XInput**, which only sees X
 4. As with the DualSense, close Steam (Steam Input) and remappers such as DS4Windows / BetterJoy, so the pad isn't seen twice.
 
 Notes:
-- **Button prompts are chosen once at start.** If the pad is connected after the game has picked its prompts, `VCRR_PROMPTS=auto` can show keyboard key caps. Force the style you want in `launch.ps1`: `$env:VCRR_PROMPTS = 'xbox'`. Also make sure `VCRR_CONTROLS` is not `mnk`.
+- **Button prompts follow the device you press last.** A pad that only sits connected changes nothing: press a button on it and the screens opened after show its buttons. To keep one style, set it in `launch.ps1`, for example `$env:VCRR_PROMPTS = 'xbox'`.
 - **Input starts once pipeline compilation reaches 100 %**, the same as for any pad.
 - **A DualSense read by SDL gets no adaptive triggers or light bar effects** (see section 2). Leave `SDL3.dll` out if you only play with a PlayStation pad.
 

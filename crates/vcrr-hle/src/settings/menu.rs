@@ -32,9 +32,19 @@ pub const RESET: u32 = 0x400;
 pub const RESET_ALL: u32 = 0x800;
 
 /// Whether the last press came from a pad (the new look shows its buttons).
+/// A PlayStation pad's symbols are shown when it is the pad used last
+/// (`vcrr_game::prompts::last_used`); the menu is drawn again at once when
+/// the device changes.
 pub fn from_pad(pad: bool) {
+    use vcrr_game::prompts::{Device, last_used};
     if let Some(s) = state().as_mut() {
+        let ps = pad && last_used() == Some(Device::PlayStation);
+        let changed = s.menu.look.pad != pad || s.menu.look.ps != ps;
         s.menu.look.pad = pad;
+        s.menu.look.ps = ps;
+        if changed && s.menu.open {
+            show(s);
+        }
     }
 }
 

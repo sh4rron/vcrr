@@ -604,7 +604,8 @@ mod tests {
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();
-        assert_eq!(names, [&b"VCRR_PRELOADX"[..], b"VCRR_SHADER_REPLACE", b"Vcrr_Pipeline_Blobs", b"VKD3D_CONFIG"]);
+        // Sorted by byte: "VK" before "Vc".
+        assert_eq!(names, [&b"VCRR_PRELOADX"[..], b"VCRR_SHADER_REPLACE", b"VKD3D_CONFIG", b"Vcrr_Pipeline_Blobs"]);
     }
 
     #[test]

@@ -55,7 +55,7 @@ impl Style {
 }
 
 /// The device a player used last, for prompts that follow it
-/// (`VCRR_PROMPTS=live`).
+/// (`VCRR_PROMPTS=auto`, the default, or `live`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Device {
     /// The keyboard or the mouse: key caps.
@@ -96,6 +96,9 @@ impl Device {
 
 /// The device used last while prompts follow it; 0 while they do not.
 static LAST_DEVICE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// The device used last, whether prompts follow it or not (the settings
+/// menu shows its buttons); 0 before any was used.
+static LAST_USED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// Prompts follow the device used last, starting with `first`. Set once at
 /// start, before the hook is placed.
@@ -118,6 +121,9 @@ pub fn last_device() -> Option<Device> {
 /// prompts do not follow devices.
 pub fn used(device: Device) {
     use std::sync::atomic::Ordering::Relaxed;
+    if LAST_USED.load(Relaxed) != device.bits() {
+        LAST_USED.store(device.bits(), Relaxed);
+    }
     let was = LAST_DEVICE.load(Relaxed);
     if was == 0 || was == device.bits() {
         return;
@@ -125,6 +131,12 @@ pub fn used(device: Device) {
     if LAST_DEVICE.compare_exchange(was, device.bits(), Relaxed, Relaxed).is_ok() {
         tracing::info!(?device, "prompts: the device used last changed; screens loaded from now on show its prompts");
     }
+}
+
+/// The device used last, whether prompts follow it or not; `None` before
+/// any was used.
+pub fn last_used() -> Option<Device> {
+    Device::from_bits(LAST_USED.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// An offset from an image's base to an 8-byte pointer.

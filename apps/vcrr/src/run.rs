@@ -140,22 +140,23 @@ pub fn run(
 
     // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad)
     // and PC Keyboard key-cap prompts:
-    //   VCRR_PROMPTS=auto (default), chosen once at start:
+    //   VCRR_PROMPTS=auto (default): follow the device used last (keyboard
+    //     and mouse, Xbox pad, PlayStation pad), starting with the one picked
+    //     at start:
     //     VCRR_CONTROLS=mnk                      -> keyboard key caps
     //     a DualSense/DS4 pad is connected       -> PlayStation prompts
     //     VCRR_CONTROLS=pad, or an XInput pad    -> stock Xbox prompts
     //     no controller at all                   -> keyboard key caps
+    //     Screens loaded after a change show the new device's buttons.
     //   VCRR_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
     //   VCRR_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
     //   VCRR_PROMPTS=xbox: keep stock Xbox prompts
-    //   VCRR_PROMPTS=live: follow the device used last (keyboard and mouse,
-    //     Xbox pad, PlayStation pad); screens loaded after a change show it
+    //   VCRR_PROMPTS=live: the same as auto (its name before it was the default)
     {
         let asked = prompts_asked(std::env::var_os("VCRR_PROMPTS").as_deref());
-        let live = asked == PromptsAsked::Live;
+        let live = matches!(asked, PromptsAsked::Auto | PromptsAsked::Live);
         let style = match asked {
-            PromptsAsked::Auto => auto_prompt_style(),
-            PromptsAsked::Live => {
+            PromptsAsked::Auto | PromptsAsked::Live => {
                 use vcrr_game::prompts::{Device, Style};
                 let first = match auto_prompt_style() {
                     Some(Style::PlayStation) => Device::PlayStation,
@@ -163,7 +164,7 @@ pub fn run(
                     None => Device::Xbox,
                 };
                 vcrr_game::prompts::follow_devices(first);
-                tracing::info!(?first, "prompts: VCRR_PROMPTS=live follows the device used last");
+                tracing::info!(?first, "prompts: follow the device used last");
                 // Both pictures are drawn; the style here only names the hook's log lines.
                 Some(first.style().unwrap_or(Style::KeyCaps))
             }
@@ -745,7 +746,7 @@ fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
     }
 }
 
-/// The prompt style `VCRR_PROMPTS=auto` picks, once at start: key caps when
+/// The prompt style `VCRR_PROMPTS=auto` starts with: key caps when
 /// mouse & keyboard is asked for (`VCRR_CONTROLS=mnk`) or no controller is
 /// connected, PlayStation symbols for a DualSense/DS4, else the stock Xbox
 /// prompts (`None`).
