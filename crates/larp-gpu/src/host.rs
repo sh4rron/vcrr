@@ -3150,7 +3150,7 @@ fn create() -> windows::core::Result<Host> {
         if crate::slfg::backend_streamline() {
             crate::slfg::init();
         }
-        tracing::info!(build = build_name(), "LarpCity (github.com/larpcity/larp): larp build {}", build_name());
+        tracing::info!(build = build_name(), "VCRR (based on larp, github.com/larpcity/larp): build {}", build_name());
         let native = !on_wine();
         // PIX can also launch this process with the GPU capturer already loaded.
         let pix = native
@@ -11660,7 +11660,7 @@ impl Host {
             if progress.is_empty() && fault_va.is_none() {
                 text.push_str(
                     "; no list was in flight and no page fault: the device was removed outside our command \
-                     lists (on NVIDIA check the shader heap: larp.exe nv-profile)",
+                     lists (on NVIDIA check the shader heap: vcrr.exe nv-profile)",
                 );
             }
             let mut plain = crumbs.pHeadAutoBreadcrumbNode;
@@ -15115,7 +15115,7 @@ impl Meter {
             self.caption = Some(buffer);
         }
         let Some(caption) = &self.caption else { return };
-        let text = format!(" | LarpCity {} {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame", build_name());
+        let text = format!(" | VCRR {} {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame", build_name());
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,

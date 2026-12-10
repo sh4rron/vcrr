@@ -40,7 +40,7 @@ mod tests {
 
     #[test]
     fn hdr_is_asked_for_by_1_with_spaces_around_it() {
-        // `set LARP_HDR=1 && larp.exe ...` in cmd leaves `1 `.
+        // `set LARP_HDR=1 && vcrr.exe ...` in cmd leaves `1 `.
         for v in ["1", "1 ", " 1", "\t1\r\n"] {
             assert!(asked_on(v), "{v:?} asks for HDR");
         }

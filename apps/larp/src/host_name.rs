@@ -6,9 +6,9 @@
 //! and stay inactive in any other process. Windows takes that name from the
 //! loader's entry for the main module (`PEB.Ldr`, the entry whose base is
 //! `PEB.ImageBaseAddress`). While `mods::load_all` loads `winmm.dll` (a
-//! proxy beside `larp.exe`), MFG Unlocker and `mods\`, that entry's
+//! proxy beside `vcrr.exe`), MFG Unlocker and `mods\`, that entry's
 //! `FullDllName` and `BaseDllName` carry the configured file name, in the
-//! same folder; afterwards they are put back, so `larp.exe`'s own later
+//! same folder; afterwards they are put back, so `vcrr.exe`'s own later
 //! uses of its path (`std::env::current_exe`, a relaunch) see the real one.
 //! Unset (the default), nothing changes.
 
@@ -83,7 +83,7 @@ impl Guard {
 ///
 /// Call this before anything that can load a mod: a library loaded early (the
 /// NVIDIA API, queried at startup, for one)
-/// can pull in a `winmm.dll` proxy beside `larp.exe` as its own dependency,
+/// can pull in a `winmm.dll` proxy beside `vcrr.exe` as its own dependency,
 /// and the proxy reads the host's name once, when it loads.
 pub fn apply() -> Guard {
     let Some(name) = configured() else {
@@ -278,10 +278,10 @@ mod tests {
 
     #[test]
     fn keeps_the_folder() {
-        let full: Vec<u16> = "C:\\games\\larp\\bin\\larp.exe".encode_utf16().collect();
+        let full: Vec<u16> = "C:\\games\\larp\\bin\\vcrr.exe".encode_utf16().collect();
         let out = String::from_utf16(&with_file_name(&full, "host.exe")).unwrap();
         assert_eq!(out, "C:\\games\\larp\\bin\\host.exe");
-        let bare: Vec<u16> = "larp.exe".encode_utf16().collect();
+        let bare: Vec<u16> = "vcrr.exe".encode_utf16().collect();
         assert_eq!(
             String::from_utf16(&with_file_name(&bare, "host.exe")).unwrap(),
             "host.exe"

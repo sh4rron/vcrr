@@ -569,7 +569,7 @@ fn add_logs(entries: &mut Vec<(String, Vec<u8>)>, root: &Path, bin_dir: &Path) {
 }
 
 pub fn run() -> Result<()> {
-    let exe = std::env::current_exe().context("locating larp.exe")?;
+    let exe = std::env::current_exe().context("locating vcrr.exe")?;
     let bin_dir = exe.parent().unwrap_or_else(|| Path::new("."));
     let root = bin_dir.parent().unwrap_or(bin_dir);
 
@@ -892,7 +892,7 @@ mod encoding_tests {
     /// out before: `fs::read_to_string` refused it and nothing said so.
     #[test]
     fn a_utf16_play_log_is_included_and_redacted() {
-        let text = r"INFO mods: C:\Users\Example Name\Larp\bin\larp.exe".to_owned()
+        let text = r"INFO mods: C:\Users\Example Name\Larp\bin\vcrr.exe".to_owned()
             + "\r\nERROR device removed\r\n";
         let mut bytes = vec![0xFF, 0xFE];
         bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
@@ -907,7 +907,7 @@ mod encoding_tests {
         let got = String::from_utf8(entries[0].1.clone()).expect("UTF-8 in the zip");
         assert_eq!(
             got,
-            r"INFO mods: C:\Users\<user>\Larp\bin\larp.exe".to_owned()
+            r"INFO mods: C:\Users\<user>\Larp\bin\vcrr.exe".to_owned()
                 + "\r\nERROR device removed\r\n"
         );
     }

@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 /// The driver setting: the size of the shader heap, in bytes (a DWORD).
 pub const SHADER_HEAP_SETTING: u32 = 0x001A_BC0F;
 /// Our profile's name.
-pub const PROFILE: &str = "Larp (shader heap)";
+pub const PROFILE: &str = "VCRR (shader heap)";
 /// The sizes offered, MiB.
 pub const SIZES_MB: [u32; 2] = [1024, 2048];
 
@@ -106,12 +106,12 @@ pub fn own_name() -> String {
     std::env::current_exe()
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| "larp.exe".to_owned())
+        .unwrap_or_else(|| "vcrr.exe".to_owned())
 }
 
 pub fn exe_names(own: Option<&str>, extra: &[String]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    let candidates = std::iter::once("larp.exe")
+    let candidates = std::iter::once("vcrr.exe")
         .chain(own)
         .chain(extra.iter().map(String::as_str));
     for name in candidates {

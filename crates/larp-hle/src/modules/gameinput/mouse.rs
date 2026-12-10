@@ -768,10 +768,10 @@ struct LiveStore {
 }
 
 /// The places a `controls.ini` is looked for, in order: `searched` (the
-/// environment's, the Larp folder's, the folder of `larp.exe`, the working
+/// environment's, the Larp folder's, the folder of `vcrr.exe`, the working
 /// folder), then the folder of the title's `settings.ini` (its data folder,
 /// by `LARP_DATA_DIR` or in the user's folder), each place once (the folder
-/// of `larp.exe` is often the working folder).
+/// of `vcrr.exe` is often the working folder).
 /// The first of `candidates` that can be read, with its text (an empty
 /// file counts: it is the user's, and says "no custom keys"); and the
 /// places tried, in order, up to and with it.

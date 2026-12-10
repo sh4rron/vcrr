@@ -59,7 +59,7 @@ static HEAP: larp_gpu::Counting<mimalloc::MiMalloc> = larp_gpu::Counting(mimallo
 
 #[derive(Parser)]
 #[command(
-    name = "larp",
+    name = "vcrr",
     version,
     about = "Run an Xbox Series title natively on Windows"
 )]
@@ -178,7 +178,7 @@ enum Command {
         /// Remove the "Larp (shader heap)" profile (requires Administrator).
         #[arg(long, conflicts_with_all = ["mb", "exes"])]
         remove: bool,
-        /// Extra executable names to include alongside `larp.exe`.
+        /// Extra executable names to include alongside `vcrr.exe`.
         #[arg(long = "exe", value_name = "EXE")]
         exes: Vec<String>,
     },
@@ -261,7 +261,7 @@ fn main() -> Result<()> {
         } => {
             // Save the real profile name, then apply the mod alias before
             // querying the driver. Loading `nvapi64.dll` can pull in a
-            // `winmm.dll` proxy beside larp.exe as its own dependency.
+            // `winmm.dll` proxy beside vcrr.exe as its own dependency.
             // A proxy or mod reads the process' name once, in its
             // `DllMain`, so `LARP_HOST_NAME` (see `host_name::apply`) has to
             // be in place by then, or a patch gated on that name stays off.
@@ -325,12 +325,12 @@ mod tests {
     fn run_budgets_reject_zero_and_values_above_one_tib() {
         for option in ["--stream-budget", "--card-budget"] {
             for value in ["0", "1048577"] {
-                let parsed = Cli::try_parse_from(["larp", "run", "game.exe", option, value]);
+                let parsed = Cli::try_parse_from(["vcrr", "run", "game.exe", option, value]);
                 assert!(parsed.is_err(), "{option} {value} should be rejected");
             }
         }
         assert!(Cli::try_parse_from([
-            "larp",
+            "vcrr",
             "run",
             "game.exe",
             "--stream-budget",
@@ -345,15 +345,15 @@ mod tests {
     #[test]
     fn nv_profile_remove_rejects_install_and_executable_arguments() {
         for args in [["--mb", "1024"], ["--exe", "other.exe"]] {
-            let parsed = Cli::try_parse_from(["larp", "nv-profile", "--remove", args[0], args[1]]);
+            let parsed = Cli::try_parse_from(["vcrr", "nv-profile", "--remove", args[0], args[1]]);
             assert_eq!(
                 parsed.err().unwrap().kind(),
                 clap::error::ErrorKind::ArgumentConflict
             );
         }
-        assert!(Cli::try_parse_from(["larp", "nv-profile", "--remove"]).is_ok());
+        assert!(Cli::try_parse_from(["vcrr", "nv-profile", "--remove"]).is_ok());
         assert!(
-            Cli::try_parse_from(["larp", "nv-profile", "--mb", "1024", "--exe", "other.exe"])
+            Cli::try_parse_from(["vcrr", "nv-profile", "--mb", "1024", "--exe", "other.exe"])
                 .is_ok()
         );
     }
@@ -395,10 +395,10 @@ fn show_config() -> Result<()> {
 #[cfg(test)]
 #[test]
 fn translate_requires_a_positive_worker_count() {
-    let zero = Cli::try_parse_from(["larp", "translate", "--jobs", "0"]);
+    let zero = Cli::try_parse_from(["vcrr", "translate", "--jobs", "0"]);
     assert_eq!(zero.err().unwrap().kind(), clap::error::ErrorKind::ValueValidation);
-    assert!(Cli::try_parse_from(["larp", "translate", "--jobs", "1"]).is_ok());
-    assert!(Cli::try_parse_from(["larp", "translate"]).is_ok());
+    assert!(Cli::try_parse_from(["vcrr", "translate", "--jobs", "1"]).is_ok());
+    assert!(Cli::try_parse_from(["vcrr", "translate"]).is_ok());
 }
 
 /// Paths given on the command line, or the game directory (`LARP_GAME_DIR`).

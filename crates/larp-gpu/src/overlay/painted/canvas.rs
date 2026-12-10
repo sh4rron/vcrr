@@ -18,6 +18,9 @@ pub(crate) struct Canvas {
     pub face: Face,
     /// The layout's scale (pixels a reference unit): figures up to 21 units are drawn larger.
     pub k: f32,
+    /// Texts as on a backdrop of their own (the VCRR panel): one face for all weights, at the
+    /// size asked, with no halo.
+    pub sleek: bool,
 }
 
 /// A text's face: Segoe UI, or Windows' own Bahnschrift, semibold and a little narrow (Segoe UI
@@ -27,6 +30,8 @@ pub(crate) enum Face {
     #[default]
     Plain,
     Names,
+    /// Windows 11's Segoe UI Variable Display, the VCRR panel's face.
+    Display,
 }
 
 impl Face {
@@ -35,6 +40,7 @@ impl Face {
         match self {
             Face::Plain => "Verdana",
             Face::Names => "Bahnschrift SemiBold Condensed",
+            Face::Display => "Segoe UI Variable Display",
         }
     }
 }
@@ -53,7 +59,37 @@ impl Canvas {
             px: vec![0; (w * h * 4) as usize],
             face: Face::Plain,
             k: 1.0,
+            sleek: false,
         }
+    }
+
+    /// A rectangle with round corners of `radius` at `(x, y)`, `w` by `h` pixels, filled with
+    /// `fill` at `alpha` and edged by a line one pixel wide of `edge` at `edge_alpha`, smoothed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, fill: [u8; 3], alpha: f32, edge: [u8; 3], edge_alpha: f32) {
+        let r = radius.min(w / 2.0).min(h / 2.0);
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        let (hx, hy) = (w / 2.0 - r, h / 2.0 - r);
+        for py in (y.floor() as i32)..=((y + h).ceil() as i32) {
+            for px in (x.floor() as i32)..=((x + w).ceil() as i32) {
+                // The distance from the pixel's middle to the shape's outline (negative inside).
+                let dx = ((px as f32 + 0.5 - cx).abs() - hx).max(0.0);
+                let dy = ((py as f32 + 0.5 - cy).abs() - hy).max(0.0);
+                let d = (dx * dx + dy * dy).sqrt() - r;
+                let inside = (0.5 - d).clamp(0.0, 1.0);
+                if inside <= 0.0 {
+                    continue;
+                }
+                self.put(px, py, fill, alpha * inside);
+                let line = (1.0 - (d + 0.5).abs()).clamp(0.0, 1.0);
+                self.put(px, py, edge, edge_alpha * line);
+            }
+        }
+    }
+
+    /// A disc of `radius` around `(x, y)` in `color`, smoothed.
+    pub fn dot(&mut self, x: f32, y: f32, radius: f32, color: [u8; 3]) {
+        self.round_rect(x - radius, y - radius, radius * 2.0, radius * 2.0, radius, color, 1.0, color, 0.0);
     }
 
     /// `color` at `alpha` over what is there, at one pixel.
@@ -86,7 +122,7 @@ impl Canvas {
         text: &str,
     ) -> f32 {
         // (Bahnschrift's condensed figures look smaller than Verdana's labels at one size.)
-        let size = if weight >= 600 && size <= 18.0 * self.k {
+        let size = if !self.sleek && weight >= 600 && size <= 18.0 * self.k {
             size * FIGURES
         } else {
             size
@@ -95,7 +131,9 @@ impl Canvas {
             let mut g = g.borrow_mut();
             let g = g.get_or_insert_with(Gdi::new);
             // (As the settings menu: figures and headings in Bahnschrift, the rest in Verdana.)
-            g.choose(if weight >= 600 {
+            g.choose(if self.sleek {
+                Face::Display
+            } else if weight >= 600 {
                 Face::Names
             } else {
                 self.face
@@ -110,7 +148,7 @@ impl Canvas {
         }
         .round() as i32;
         // (Bahnschrift's letters sit higher in their cell: the same middle as Segoe UI's.)
-        let lower = if narrow_here(if weight >= 600 {
+        let lower = if !self.sleek && narrow_here(if weight >= 600 {
             Face::Names
         } else {
             self.face
@@ -123,14 +161,18 @@ impl Canvas {
         // A dark halo first (below and to the right, and a lighter one on the other sides), so that
         // small text reads over a bright picture and over a grey one (no backdrop).
         let off = (size / 14.0).round().max(1.0) as i32;
+        let halo = if self.sleek { 0.0 } else { 1.0 };
         for (dx, dy, c, a) in [
-            (off, off, [0u8, 0, 0], 0.80 * alpha),
-            (off, 0, [0u8, 0, 0], 0.55 * alpha),
-            (0, off, [0u8, 0, 0], 0.55 * alpha),
-            (-off, 0, [0u8, 0, 0], 0.30 * alpha),
-            (0, -off, [0u8, 0, 0], 0.30 * alpha),
+            (off, off, [0u8, 0, 0], 0.80 * alpha * halo),
+            (off, 0, [0u8, 0, 0], 0.55 * alpha * halo),
+            (0, off, [0u8, 0, 0], 0.55 * alpha * halo),
+            (-off, 0, [0u8, 0, 0], 0.30 * alpha * halo),
+            (0, -off, [0u8, 0, 0], 0.30 * alpha * halo),
             (0, 0, color, alpha),
         ] {
+            if a <= 0.0 {
+                continue;
+            }
             for yy in 0..h {
                 for xx in 0..w {
                     let m = mask[(yy * w + xx) as usize];
@@ -151,7 +193,7 @@ impl Canvas {
 
 /// Whether this thread's GDI draws `face` in one of Bahnschrift's.
 fn narrow_here(face: Face) -> bool {
-    face != Face::Plain
+    face == Face::Names
         && GDI.with(|g| {
             g.borrow()
                 .as_ref()
