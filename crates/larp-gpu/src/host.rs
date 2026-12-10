@@ -621,6 +621,8 @@ impl Spans {
 }
 
 mod copy_stream;
+mod scatter;
+mod feeder;
 
 /// The copies `copies` in the order they were taken, as the copy
 /// queue's runs: indices into `copies`, in order. The same bytes are the
@@ -8341,6 +8343,30 @@ impl Host {
     }
 
     pub(crate) fn copy_send_refs(&self, number: u64, copies: &[CopyRef<'_>]) {
+        // The fed heap's copies as one compute pass on the graphics queue ([`scatter`]); the
+        // others (and all of them where the pass did not take them) to the copy queue.
+        if feeder::on() {
+            feeder::start();
+        }
+        if scatter::on() && !copies.is_empty() {
+            let rest = self.heap_scatter(number, copies);
+            if rest.len() != copies.len() {
+                let left: Vec<CopyRef<'_>> = rest
+                    .iter()
+                    .map(|&i| {
+                        let c = &copies[i];
+                        CopyRef { class: c.class, to: c.to, from: c.from, offset: c.offset, at: c.at, len: c.len }
+                    })
+                    .collect();
+                self.copy_send_queue(number, &left);
+                return;
+            }
+        }
+        self.copy_send_queue(number, copies);
+    }
+
+    /// [`Host::copy_send_refs`] on the copy queue.
+    fn copy_send_queue(&self, number: u64, copies: &[CopyRef<'_>]) {
         let _zone = larp_tracy::zone!("copy_send");
         if copies.is_empty() {
             return;
@@ -8388,13 +8414,18 @@ impl Host {
                 // enhanced barrier orders overlapping runs on a COPY queue.
                 let sent = unsafe {
                     crate::submitzones::host(|| -> windows::core::Result<()> {
+                        let record = larp_tracy::zone!("copy_send: record");
                         for r_idx in 0..count {
                             if r_idx > 0 {
                                 list7.Barrier(&[group]);
                             }
                             emit_run(&list, r_idx, &mut local);
                         }
+                        drop(record);
+                        let close = larp_tracy::zone!("copy_send: close");
                         list.Close()?;
+                        drop(close);
+                        let _execute = larp_tracy::zone!("copy_send: execute");
                         self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]);
                         Ok(())
                     })
@@ -8424,8 +8455,13 @@ impl Host {
             // caller keeps them until this one has).
             let sent = unsafe {
                 crate::submitzones::host(|| -> windows::core::Result<()> {
+                    let record = larp_tracy::zone!("copy_send: record");
                     emit_run(&list, r_idx, &mut local);
+                    drop(record);
+                    let close = larp_tracy::zone!("copy_send: close");
                     list.Close()?;
+                    drop(close);
+                    let _execute = larp_tracy::zone!("copy_send: execute");
                     self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]);
                     Ok(())
                 })
@@ -10779,6 +10815,11 @@ impl Host {
                 touch.textures.insert(key, TexUse { write: false, bracket: true });
             }
             self.graphics_lists(&touch, 0);
+        }
+        // With the heap's copies sent as they come ([`feeder`]), every submission from the number
+        // they were sent ahead of goes behind them, this one too.
+        if feeder::on() {
+            self.behind_copies(crate::queues::GRAPHICS);
         }
         let fence = crate::submitzones::host(|| {
             self.send_lists(&mut submitted, crate::queues::GRAPHICS, &[list.list.cast().ok()])

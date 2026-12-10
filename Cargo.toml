@@ -83,3 +83,12 @@ inherits = "release"
 # folder beside release and diag.
 [profile.tracy]
 inherits = "release"
+
+# The release build with whole-program optimization: one code unit per
+# crate and LTO across all of them (`cargo build --profile fast -p larp`).
+# Slower to build; the recording threads spend their time in calls that
+# cross crates, which this lets the compiler inline.
+[profile.fast]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

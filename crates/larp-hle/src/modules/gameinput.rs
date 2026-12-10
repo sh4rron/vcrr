@@ -280,6 +280,30 @@ impl PadActivity {
 
 static ACTIVITY: PadActivity = PadActivity::new();
 
+/// Whether `keys` hold a key a player presses to play, for prompts that
+/// follow the device used last: not the function keys (the overlay's and
+/// the settings menu's), Print Screen, the Windows keys, nor anything held
+/// with Alt (Alt+Tab, Alt+Enter).
+fn keyboard_played(keys: &[KeyState]) -> bool {
+    const ALT: [u8; 3] = [0x12, 0xA4, 0xA5];
+    if keys.iter().any(|k| ALT.contains(&k.virtual_key)) {
+        return false;
+    }
+    keys.iter().any(|k| !matches!(k.virtual_key, 0x70..=0x87 | 0x2C | 0x5B | 0x5C))
+}
+
+#[cfg(test)]
+#[test]
+fn function_keys_and_alt_chords_do_not_count_as_keyboard_play() {
+    let key = |virtual_key: u8| KeyState { virtual_key, ..KeyState::default() };
+    assert!(!keyboard_played(&[]));
+    assert!(!keyboard_played(&[key(0x78)])); // F9
+    assert!(!keyboard_played(&[key(0x79)])); // F10
+    assert!(!keyboard_played(&[key(0xA4), key(0x09)])); // Alt+Tab
+    assert!(keyboard_played(&[key(b'W')]));
+    assert!(keyboard_played(&[key(0x20)])); // Space
+}
+
 fn maps_keys() -> bool {
     ACTIVITY.maps_keys(mouse::controls_mode(), HOST_PAD_USED.load(Ordering::Relaxed), now())
 }
@@ -1005,6 +1029,9 @@ impl State {
         if blocked {
             pads = pads.map(|p| p.map(|_| PadState::default()));
             keys.clear();
+        }
+        if keyboard_played(&keys) {
+            larp_game::prompts::used(larp_game::prompts::Device::Keyboard);
         }
         let any_pad = pads.iter().any(Option::is_some);
         let mapped = !blocked && maps_keys();
@@ -1809,6 +1836,9 @@ mod host {
                         | (u32::from(state.Gamepad.bRightTrigger >= TRIGGER_DOWN) << 17);
                     let pad = convert(&state.Gamepad);
                     self.packets.read(slot, state.dwPacketNumber, down, &pad);
+                    if pad.pressed() {
+                        larp_game::prompts::used(larp_game::prompts::Device::Xbox);
+                    }
                     return Some(pad);
                 }
                 CONNECTED[slot].store(false, Ordering::Relaxed);
@@ -1821,6 +1851,9 @@ mod host {
             if let Some(&(ps_id, ps_pad)) = self.ps_cache.get(empty_before) {
                 ps_slot(slot, ps_id);
                 ACTIVITY.observe(slot, &ps_pad, now());
+                if ps_pad.pressed() {
+                    larp_game::prompts::used(larp_game::prompts::Device::PlayStation);
+                }
                 return Some(ps_pad);
             }
             ps_slot(slot, u64::MAX);

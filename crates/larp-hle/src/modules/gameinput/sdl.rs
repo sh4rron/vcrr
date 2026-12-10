@@ -135,6 +135,7 @@ api! {
     close_gamepad: c"SDL_CloseGamepad" => unsafe extern "C" fn(Gamepad),
     gamepad_connected: c"SDL_GamepadConnected" => unsafe extern "C" fn(Gamepad) -> bool,
     get_gamepad_name: c"SDL_GetGamepadName" => unsafe extern "C" fn(Gamepad) -> *const c_char,
+    get_gamepad_type: c"SDL_GetGamepadType" => unsafe extern "C" fn(Gamepad) -> c_int,
     get_gamepad_button: c"SDL_GetGamepadButton" => unsafe extern "C" fn(Gamepad, c_int) -> bool,
     get_gamepad_axis: c"SDL_GetGamepadAxis" => unsafe extern "C" fn(Gamepad, c_int) -> i16,
     rumble_gamepad: c"SDL_RumbleGamepad" => unsafe extern "C" fn(Gamepad, u16, u16, u32) -> bool,
@@ -215,6 +216,8 @@ struct Snapshot {
     down: u32,
     /// The changes of the slot's state the thread has seen.
     changes: u32,
+    /// A DualSense or a DualShock (SDL's gamepad type), for the prompts.
+    playstation: bool,
 }
 
 /// Between the thread and the source.
@@ -238,6 +241,13 @@ impl Source for Sdl {
             return None;
         };
         self.packets.read(slot, pad.changes, pad.down, &pad.state);
+        if pad.state.pressed() {
+            larp_game::prompts::used(if pad.playstation {
+                larp_game::prompts::Device::PlayStation
+            } else {
+                larp_game::prompts::Device::Xbox
+            });
+        }
         Some(pad.state)
     }
 
@@ -321,6 +331,8 @@ struct Pad {
     id: u32,
     gamepad: Gamepad,
     name: String,
+    /// A DualSense or a DualShock (SDL's gamepad type).
+    playstation: bool,
     raw: Raw,
     /// The speeds being held, and when they were last sent.
     rumble: Option<((u16, u16), Instant)>,
@@ -478,12 +490,15 @@ impl Thread<'_> {
             }
             // SAFETY: an open gamepad; its name or null.
             let name = unsafe { text((self.api.get_gamepad_name)(gamepad)) };
-            tracing::info!(slot, "host pads: connected: {name}");
+            // SAFETY: an open gamepad. SDL_GAMEPAD_TYPE_PS3, _PS4 and _PS5.
+            let playstation = matches!(unsafe { (self.api.get_gamepad_type)(gamepad) }, 4..=6);
+            tracing::info!(slot, playstation, "host pads: connected: {name}");
             let raw = Raw::read(&self.api, gamepad);
             self.pads[slot] = Some(Pad {
                 id,
                 gamepad,
                 name,
+                playstation,
                 raw,
                 rumble: None,
             });
@@ -492,6 +507,7 @@ impl Thread<'_> {
                 state: raw.state(),
                 down: raw.down(),
                 changes: self.changes[slot],
+                playstation,
             });
         }
     }
@@ -511,6 +527,7 @@ impl Thread<'_> {
                     state: raw.state(),
                     down: raw.down(),
                     changes: self.changes[slot],
+                    playstation: pad.playstation,
                 });
             }
         }

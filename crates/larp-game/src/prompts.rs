@@ -54,6 +54,79 @@ impl Style {
     }
 }
 
+/// The device a player used last, for prompts that follow it
+/// (`LARP_PROMPTS=live`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Device {
+    /// The keyboard or the mouse: key caps.
+    Keyboard,
+    /// An Xbox pad, or any pad that is not a PlayStation one: the title's own pictures.
+    Xbox,
+    /// A DualSense or a DualShock: PlayStation symbols.
+    PlayStation,
+}
+
+impl Device {
+    const fn bits(self) -> u8 {
+        match self {
+            Self::Keyboard => 1,
+            Self::Xbox => 2,
+            Self::PlayStation => 3,
+        }
+    }
+
+    const fn from_bits(bits: u8) -> Option<Self> {
+        match bits {
+            1 => Some(Self::Keyboard),
+            2 => Some(Self::Xbox),
+            3 => Some(Self::PlayStation),
+            _ => None,
+        }
+    }
+
+    /// The redrawn style this device's prompts take; `None`: the title's own.
+    pub const fn style(self) -> Option<Style> {
+        match self {
+            Self::Keyboard => Some(Style::KeyCaps),
+            Self::Xbox => None,
+            Self::PlayStation => Some(Style::PlayStation),
+        }
+    }
+}
+
+/// The device used last while prompts follow it; 0 while they do not.
+static LAST_DEVICE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Prompts follow the device used last, starting with `first`. Set once at
+/// start, before the hook is placed.
+pub fn follow_devices(first: Device) {
+    LAST_DEVICE.store(first.bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether prompts follow the device used last.
+pub fn following() -> bool {
+    LAST_DEVICE.load(std::sync::atomic::Ordering::Relaxed) != 0
+}
+
+/// The device used last; `None` while prompts do not follow it.
+pub fn last_device() -> Option<Device> {
+    Device::from_bits(LAST_DEVICE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Tells that `device` was just used (a press, a stick or a mouse moved).
+/// Cheap: one load, and a store only when the device changes. Nothing while
+/// prompts do not follow devices.
+pub fn used(device: Device) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let was = LAST_DEVICE.load(Relaxed);
+    if was == 0 || was == device.bits() {
+        return;
+    }
+    if LAST_DEVICE.compare_exchange(was, device.bits(), Relaxed, Relaxed).is_ok() {
+        tracing::info!(?device, "prompts: the device used last changed; screens loaded from now on show its prompts");
+    }
+}
+
 /// An offset from an image's base to an 8-byte pointer.
 #[derive(Debug, Clone, Copy)]
 pub struct PointerOffset(pub u32);

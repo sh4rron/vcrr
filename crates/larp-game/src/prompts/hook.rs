@@ -116,6 +116,7 @@ fn warn_once(warning: Warning) {
 /// A movie the store handed over and our redrawn copy of it.
 struct Drawn {
     original: Box<[u8]>,
+    style: Style,
     redrawn: &'static [u8],
 }
 
@@ -124,7 +125,9 @@ struct Stored {
     tag: String,
     address: usize,
     len: usize,
-    redrawn: &'static [u8],
+    /// The copy in key caps, and in PlayStation symbols, where drawn.
+    keys: Option<&'static [u8]>,
+    playstation: Option<&'static [u8]>,
 }
 
 /// The redrawn movies, one per distinct original; icon movies that could
@@ -308,11 +311,11 @@ unsafe fn copy_of(memory: &InMemory) -> Option<Box<[u8]>> {
 /// The redrawn copy of `original`, drawn once for each distinct original.
 /// `None` when it is not the icon movie or cannot be drawn; an icon movie
 /// that cannot be drawn is remembered, and not tried again.
-fn redrawn(original: Box<[u8]>) -> Option<&'static [u8]> {
+fn redrawn(original: &[u8], style: Style) -> Option<&'static [u8]> {
     let drawn_before = |kept: &Kept| {
         kept.drawn
             .iter()
-            .find(|drawn| drawn.original == original)
+            .find(|drawn| *drawn.original == *original && drawn.style == style)
             .map(|drawn| drawn.redrawn)
     };
     {
@@ -320,7 +323,7 @@ fn redrawn(original: Box<[u8]>) -> Option<&'static [u8]> {
         if let Some(redrawn) = drawn_before(&kept) {
             return Some(redrawn);
         }
-        if kept.refused.contains(&original) {
+        if kept.refused.iter().any(|refused| **refused == *original) {
             return None;
         }
         if kept.drawn.len() >= MOST_DRAWN {
@@ -331,8 +334,7 @@ fn redrawn(original: Box<[u8]>) -> Option<&'static [u8]> {
     }
     let fonts = OnceCell::new();
     let glyph = |character| fonts.get_or_init(Fonts::open).glyph(character);
-    let style = STYLE.get().copied().unwrap_or(Style::KeyCaps);
-    let warning = match style.redraw(&original, &glyph) {
+    let warning = match style.redraw(original, &glyph) {
         Ok(drawn) => {
             let drawn = drawn.into_boxed_slice();
             let mut kept = kept();
@@ -340,7 +342,7 @@ fn redrawn(original: Box<[u8]>) -> Option<&'static [u8]> {
                 return Some(redrawn);
             }
             let redrawn: &'static [u8] = Box::leak(drawn);
-            kept.drawn.push(Drawn { original, redrawn });
+            kept.drawn.push(Drawn { original: original.into(), style, redrawn });
             drop(kept);
             match style {
                 Style::KeyCaps => tracing::info!(
@@ -359,8 +361,8 @@ fn redrawn(original: Box<[u8]>) -> Option<&'static [u8]> {
         Err(Refusal::NothingDrawn) => Warning::NothingDrawn,
     };
     let mut kept = kept();
-    if kept.refused.len() < MOST_DRAWN && !kept.refused.contains(&original) {
-        kept.refused.push(original);
+    if kept.refused.len() < MOST_DRAWN && !kept.refused.iter().any(|refused| **refused == *original) {
+        kept.refused.push(original.into());
     }
     drop(kept);
     warn_once(warning);
@@ -375,12 +377,24 @@ fn redrawn(original: Box<[u8]>) -> Option<&'static [u8]> {
 /// `memory` names bytes the title holds readable for this call.
 unsafe fn keep(memory: &InMemory) {
     // SAFETY: forwarded from the caller.
-    let redrawn = unsafe { copy_of(memory) }.and_then(redrawn);
+    let original = unsafe { copy_of(memory) };
+    // Prompts that follow the device used last need both pictures; else
+    // the one style asked for.
+    let (keys, playstation) = match &original {
+        None => (None, None),
+        Some(original) if super::following() => {
+            (redrawn(original, Style::KeyCaps), redrawn(original, Style::PlayStation))
+        }
+        Some(original) => match STYLE.get().copied().unwrap_or(Style::KeyCaps) {
+            Style::KeyCaps => (redrawn(original, Style::KeyCaps), None),
+            Style::PlayStation => (None, redrawn(original, Style::PlayStation)),
+        },
+    };
     let mut kept = kept();
     kept.stored.retain(|stored| stored.tag != memory.tag);
-    let Some(redrawn) = redrawn else {
+    if keys.is_none() && playstation.is_none() {
         return;
-    };
+    }
     if kept.stored.len() >= MOST_STORED {
         kept.stored.remove(0);
     }
@@ -388,19 +402,28 @@ unsafe fn keep(memory: &InMemory) {
         tag: memory.tag.to_owned(),
         address: memory.address,
         len: memory.len,
-        redrawn,
+        keys,
+        playstation,
     });
 }
 
-/// The redrawn copy of the movie the store keeps at `memory`.
+/// The redrawn copy of the movie the store keeps at `memory`, in the style
+/// the prompts show now; `None`: the title's own movie.
 fn served(memory: &InMemory) -> Option<&'static [u8]> {
+    let style = match super::last_device() {
+        Some(device) => device.style()?,
+        None => STYLE.get().copied().unwrap_or(Style::KeyCaps),
+    };
     kept()
         .stored
         .iter()
         .find(|stored| {
             stored.tag == memory.tag && stored.address == memory.address && stored.len == memory.len
         })
-        .map(|stored| stored.redrawn)
+        .and_then(|stored| match style {
+            Style::KeyCaps => stored.keys,
+            Style::PlayStation => stored.playstation,
+        })
 }
 
 /// Answers a movie that loads the icon movie by name with our copy.

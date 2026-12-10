@@ -3246,6 +3246,7 @@ impl State {
         // to this list while binding this draw/dispatch (zero TLS traffic when off).
         let _memo = crate::descriptor::host::copy_memo()
             .then(|| crate::descriptor::host::memo_scope(std::ptr::from_ref(list) as usize));
+        let head = larp_tracy::zone_fine!("bind: heaps, root signature, pipeline");
         // The pass that gave a depth plane what shaders wrote to its twin
         // (`HostList::twin_out`) left the list with state of its own.
         if list.pass_state_left() {
@@ -3303,6 +3304,7 @@ impl State {
             list.keep(&p.pso);
             list.keep(&p.root);
         }
+        drop(head);
         for stage in &p.stages {
             let t = stage.translated();
             let plan = &stage.plan;
@@ -3332,6 +3334,7 @@ impl State {
             crate::nullviews::begin();
             // A stage that reads a view descriptor through a table reads
             // its view tables through lists (`t<SLOT_TABLES>`).
+            let tables = larp_tracy::zone_fine!("bind: tables");
             let mut made = std::mem::take(&mut self.scratch.made);
             made.clear();
             let list_view = if plan.lists {
@@ -3354,6 +3357,7 @@ impl State {
             #[cfg(feature = "diagnostics")]
             crate::nullviews::end(stage.shader.stage, &stage.shader.hash);
             STORES.set(true);
+            drop(tables);
             if made.iter().any(|m| m.1 == u32::MAX) {
                 once!(
                     "draw: dropped, its tables' lists could not be made (a table nothing described, no scratch memory or \
@@ -3378,6 +3382,7 @@ impl State {
             } else {
                 None
             };
+            let user = larp_tracy::zone_fine!("bind: user data");
             if let Some((param, dwords)) = stage.user_data {
                 let mut values = std::mem::take(&mut self.scratch.values);
                 values.clear();
@@ -3407,8 +3412,10 @@ impl State {
                 unsafe { self.sent.constants(list, compute, param, &values) };
                 self.scratch.values = values;
             }
+            drop(user);
             self.scratch.made = made;
             // The instance arrays of the top levels bound to the structure views (`crate::rt`).
+            let views = larp_tracy::zone_fine!("bind: root views");
             let mut arrays = [None; larp_shader::emit::sites::RTAS_VIEWS as usize];
             for (views, srv) in [(&stage.root_cbvs, false), (&stage.root_srvs, true)] {
                 for &(slot, param) in views {
@@ -3502,6 +3509,8 @@ impl State {
                     unsafe { self.sent.set(list, compute, param, Arg::Cbv, gpu) };
                 }
             }
+            drop(views);
+            let _uavs = larp_tracy::zone_fine!("bind: root UAVs");
             for &(slot, param) in &stage.root_uavs {
                 if crate::rt::is_positions_slot(slot) {
                     // Ours: the positions' pool, or the instance array of the top level bound
@@ -5244,6 +5253,7 @@ impl State {
         // Live from here, before any look at a staged view
         // (`crate::descriptor::stage::Live`): what the lists name and made
         // readable stands while the state stays live.
+        let counts = larp_tracy::zone_fine!("lists: live and counts");
         let live = self.live.begin();
         self.seen.begin(list, live);
         // The counts the lists stand under, before any record's slot is
@@ -5261,6 +5271,7 @@ impl State {
                 objects: self.seen.objects_emptied,
             }
         };
+        drop(counts);
         if !t.host.half_views.is_empty() {
             crate::halves::add(crate::halves::N::Binds, 1);
         }
@@ -5324,10 +5335,12 @@ impl State {
                 &selected[..]
             };
             let reads = Reads { named: &table_plan.named, bits: &table_plan.named_bits, picks };
+            let standing = larp_tracy::zone_fine!("lists: stand");
             let lent = self.lent.take().unwrap_or_default();
             let mut built = std::mem::replace(self.built_mut(compute, at), lent);
             let stood = self.stand(list, host, heap, heap_key, staged_here, (table, first, described), now, reads, &mut built);
             self.lent = Some(std::mem::replace(self.built_mut(compute, at), built));
+            drop(standing);
             stood?;
             let reach = (table_plan.named.len() as u32).max(picks.last().map_or(0, |&k| k + 1));
             // The entries at which the shader is shown the unsigned twin of
@@ -5416,6 +5429,7 @@ impl State {
                 }
             }
         }
+        let _put = larp_tracy::zone_fine!("lists: put");
         // A stage that reads no view table here still reads its view.
         let lone = starts.is_empty();
         if lone {
