@@ -136,7 +136,7 @@ jobs:
           HEAD="${{ github.event.pull_request.head.sha }}"
           NON_DOCS=$(git diff --name-only "$BASE" "$HEAD" | grep -vE '^(docs/|locales/|\.github/ISSUE_TEMPLATE/|README\.md$|CONTRIBUTING\.md$|LICENSE)' || true)
           if [ -z "$NON_DOCS" ]; then
-            echo "Docs/locales-only PR detected — skipping full Rust release build."
+            echo "Docs/locales-only PR detected - skipping full Rust release build."
             echo "code_changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "code_changed=true" >> "$GITHUB_OUTPUT"
@@ -156,7 +156,7 @@ jobs:
 
       - name: Verify PR #376 Windows PSO blob scoping test
         if: steps.filter.outputs.code_changed == 'true'
-        run: cargo test -p larp-gpu --lib legacy_windows_blobs_are_ignored_and_incomplete_identity_reuses_only_memory
+        run: cargo test -p vcrr-gpu --lib legacy_windows_blobs_are_ignored_and_incomplete_identity_reuses_only_memory
 
       - name: Check diagnostics feature build
         if: steps.filter.outputs.code_changed == 'true'
@@ -164,11 +164,11 @@ jobs:
 
       - name: Run shader tests with diagnostics
         if: steps.filter.outputs.code_changed == 'true'
-        run: cargo test -p larp-shader --features diagnostics
+        run: cargo test -p vcrr-shader --features diagnostics
 
       - name: Build release binary
         if: steps.filter.outputs.code_changed == 'true'
-        run: cargo build --release -p larp
+        run: cargo build --release -p vcrr
 
       - name: Upload PR test binary (7-day artifact, trusted authors only)
         if: github.event_name == 'pull_request' && steps.filter.outputs.code_changed == 'true' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)

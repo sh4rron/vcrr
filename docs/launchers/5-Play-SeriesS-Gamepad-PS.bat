@@ -1,10 +1,10 @@
 @echo off
 setlocal
 title VCRR - Series S (PlayStation DualSense/DS4)
-set "LARP_ROOT=%~dp0"
-if "%LARP_ROOT:~-1%"=="\" set "LARP_ROOT=%LARP_ROOT:~0,-1%"
+set "VCRR_ROOT=%~dp0"
+if "%VCRR_ROOT:~-1%"=="\" set "VCRR_ROOT=%VCRR_ROOT:~0,-1%"
 
-if not exist "%LARP_ROOT%\game-dir.txt" (
+if not exist "%VCRR_ROOT%\game-dir.txt" (
     echo ERROR: game-dir.txt not found!
     echo Please run 1-Select-Game-Folder.bat first to choose your game folder.
     pause
@@ -12,50 +12,50 @@ if not exist "%LARP_ROOT%\game-dir.txt" (
 )
 
 rem game-dir.txt is UTF-8 (written by 1-Select-Game-Folder.bat): read it with code page 65001, then restore.
-set "LARP_OLD_CP="
-for /f "tokens=2 delims=:." %%c in ('chcp') do set /a "LARP_OLD_CP=%%c"
+set "VCRR_OLD_CP="
+for /f "tokens=2 delims=:." %%c in ('chcp') do set /a "VCRR_OLD_CP=%%c"
 chcp 65001 >nul
-set /p "LARP_GAME_DIR="<"%LARP_ROOT%\game-dir.txt"
-if defined LARP_OLD_CP chcp %LARP_OLD_CP% >nul
-set "LARP_GAME_DIR=%LARP_GAME_DIR:"=%"
-if "%LARP_GAME_DIR:~-1%"=="\" set "LARP_GAME_DIR=%LARP_GAME_DIR:~0,-1%"
-set "LARP_GAME_EXE=%LARP_GAME_DIR%\game_scarlett_master.exe"
+set /p "VCRR_GAME_DIR="<"%VCRR_ROOT%\game-dir.txt"
+if defined VCRR_OLD_CP chcp %VCRR_OLD_CP% >nul
+set "VCRR_GAME_DIR=%VCRR_GAME_DIR:"=%"
+if "%VCRR_GAME_DIR:~-1%"=="\" set "VCRR_GAME_DIR=%VCRR_GAME_DIR:~0,-1%"
+set "VCRR_GAME_EXE=%VCRR_GAME_DIR%\game_scarlett_master.exe"
 
-if not exist "%LARP_GAME_EXE%" (
+if not exist "%VCRR_GAME_EXE%" (
     echo ERROR: game_scarlett_master.exe not found at:
-    echo   %LARP_GAME_EXE%
+    echo   %VCRR_GAME_EXE%
     echo Please re-run 1-Select-Game-Folder.bat and pick the correct folder.
     pause
     exit /b 1
 )
 
-if not exist "%LARP_ROOT%\cache" mkdir "%LARP_ROOT%\cache"
-if not exist "%LARP_ROOT%\data" mkdir "%LARP_ROOT%\data"
-if not exist "%LARP_ROOT%\logs" mkdir "%LARP_ROOT%\logs"
-if not exist "%LARP_ROOT%\mods" mkdir "%LARP_ROOT%\mods"
+if not exist "%VCRR_ROOT%\cache" mkdir "%VCRR_ROOT%\cache"
+if not exist "%VCRR_ROOT%\data" mkdir "%VCRR_ROOT%\data"
+if not exist "%VCRR_ROOT%\logs" mkdir "%VCRR_ROOT%\logs"
+if not exist "%VCRR_ROOT%\mods" mkdir "%VCRR_ROOT%\mods"
 
-set "LARP_CACHE_DIR=%LARP_ROOT%\cache"
-set "LARP_DATA_DIR=%LARP_ROOT%\data"
-set "LARP_DLSS_PATH=%LARP_ROOT%\bin\dlss"
-set "LARP_FSR_PATH=%LARP_ROOT%\bin\fsr"
-set "LARP_SHADER_REPLACE=%LARP_ROOT%\bin\shader-replace"
-set "LARP_CONTROLS=pad"
-set "LARP_PROMPTS=playstation"
-set "LARP_DS_TRIGGERS=1"
-set "LARP_KEYBOARD_DRIVING=0"
-set "LARP_DISPLAY_MODE=borderless"
-set "LARP_PRELOAD_THREADS=high"
+set "VCRR_CACHE_DIR=%VCRR_ROOT%\cache"
+set "VCRR_DATA_DIR=%VCRR_ROOT%\data"
+set "VCRR_DLSS_PATH=%VCRR_ROOT%\bin\dlss"
+set "VCRR_FSR_PATH=%VCRR_ROOT%\bin\fsr"
+set "VCRR_SHADER_REPLACE=%VCRR_ROOT%\bin\shader-replace"
+set "VCRR_CONTROLS=pad"
+set "VCRR_PROMPTS=playstation"
+set "VCRR_DS_TRIGGERS=1"
+set "VCRR_KEYBOARD_DRIVING=0"
+set "VCRR_DISPLAY_MODE=borderless"
+set "VCRR_PRELOAD_THREADS=high"
 
-echo Starting Larp (Series S, PlayStation DualSense/DS4)...
-echo Game:     %LARP_GAME_DIR%
+echo Starting Vcrr (Series S, PlayStation DualSense/DS4)...
+echo Game:     %VCRR_GAME_DIR%
 echo Mode:     PlayStation Gamepad (Cross/Circle/Square/Triangle + DualSense triggers)
-echo Data:     %LARP_DATA_DIR%
-echo Cache:    %LARP_CACHE_DIR%
+echo Data:     %VCRR_DATA_DIR%
+echo Cache:    %VCRR_CACHE_DIR%
 echo In-game:  F10 = Settings, F9 = Overlay, F7 = 1st-Person, Alt+Enter = Fullscreen
 echo.
 
-pushd "%LARP_ROOT%"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$log = Join-Path (Join-Path $env:LARP_ROOT 'logs') ('vcrr-seriess-ps-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date)); Write-Host ('Log: ' + $log); & (Join-Path $env:LARP_ROOT 'bin\vcrr.exe') run $env:LARP_GAME_EXE --console series-s --execute 2>&1 | Tee-Object -LiteralPath $log; exit $LASTEXITCODE"
+pushd "%VCRR_ROOT%"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$log = Join-Path (Join-Path $env:VCRR_ROOT 'logs') ('vcrr-seriess-ps-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date)); Write-Host ('Log: ' + $log); & (Join-Path $env:VCRR_ROOT 'bin\vcrr.exe') run $env:VCRR_GAME_EXE --console series-s --execute 2>&1 | Tee-Object -LiteralPath $log; exit $LASTEXITCODE"
 set "RC=%ERRORLEVEL%"
 popd
 if not "%RC%"=="0" pause

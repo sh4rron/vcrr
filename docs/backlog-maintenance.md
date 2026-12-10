@@ -14,7 +14,7 @@ Nobody edits either description except the backlog maintainers who apply the upd
 | Who | What to post |
 |---|---|
 | Anyone | A **claim**, or a one-line **list fix** |
-| larpcity maintainers and members, and agents they run | A **Backlog update** comment with any of the operations below |
+| vcrr maintainers and members, and agents they run | A **Backlog update** comment with any of the operations below |
 
 ### Claims
 

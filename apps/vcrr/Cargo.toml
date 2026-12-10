@@ -1,0 +1,49 @@
+[package]
+name = "vcrr"
+description = "Command-line front end: inspect, census, convert, run."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vcrr-core.workspace = true
+vcrr-pe.workspace = true
+vcrr-loader.workspace = true
+vcrr-hle.workspace = true
+vcrr-shader = { workspace = true, features = ["host"] }
+vcrr-game.workspace = true
+# Only for the diagnostics build's counting allocator (`main.rs` `HEAP`).
+vcrr-gpu.workspace = true
+mimalloc.workspace = true
+anyhow.workspace = true
+blake3.workspace = true
+iced-x86.workspace = true
+memchr.workspace = true
+clap.workspace = true
+walkdir.workspace = true
+vcrr-tracy.workspace = true
+tracing.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_SystemInformation"] }
+
+[features]
+# Debug-level logs and the debugging switches (frame capture, stack dumps,
+# the host debug layer, scripted keys). Off in a plain release build.
+diagnostics = [
+    "vcrr-core/diagnostics",
+    "vcrr-gpu/diagnostics",
+    "vcrr-hle/diagnostics",
+    "vcrr-loader/diagnostics",
+    "vcrr-shader/diagnostics",
+]
+# A Tracy profiler client (`vcrr-tracy`): zones, frame marks, plots and
+# thread names for `tracy-profiler` or `tracy-capture` to read. Off in the
+# release and diag builds.
+tracy = ["vcrr-tracy/tracy"]
+# NVIDIA's Aftermath on Windows (`vcrr-gpu` `aftermath.rs`, `VCRR_AFTERMATH`): built only
+# when asked for (`--features aftermath`).
+aftermath = ["vcrr-hle/aftermath"]
+
+[lints]
+workspace = true

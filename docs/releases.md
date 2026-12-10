@@ -1,16 +1,16 @@
-# Releases — which one do I download?
+# Releases - which one do I download?
 
-**LarpCity** releases are on [GitHub](https://github.com/larpcity/larp/releases) and mirrored (same files) on the [LarpCity mirror on Codeberg](https://codeberg.org/gamingwithhomie/larp/releases). Current LarpCity builds show `LarpCity vX.Y.Z` after the game's title in the window's title bar (LarpCity releases before v1.2.4 showed `larp NN fps` with no version; a build you compile yourself shows `LarpCity dev`). Builds of CNF's original `larp` and of other forks (`larp-amd`, `VIda-LARP`, `larp-amd-linux`, Darner, ...) are published by their own projects, not here.
+**VCRR** releases are on [GitHub](https://github.com/larpcity/larp/releases) and mirrored (same files) on the [VCRR mirror on Codeberg](https://codeberg.org/gamingwithhomie/larp/releases). Current VCRR builds show `VCRR vX.Y.Z` after the game's title in the window's title bar (VCRR releases before v1.2.4 showed `vcrr NN fps` with no version; a build you compile yourself shows `VCRR dev`). Builds of CNF's original `vcrr` and of other forks (`larp-amd`, `VIda-LARP`, `larp-amd-linux`, Darner, ...) are published by their own projects, not here.
 
 ## Channels
 
 | Channel | Release title looks like | Who it's for |
 |---|---|---|
 | **Stable** | `vX.Y.Z - Windows (NVIDIA) + Linux/Proton [Stable]` (marked **Latest**) | NVIDIA on Windows, and Linux/Proton (both NVIDIA and Linux zips are attached to this same release) |
-| **AMD test** | `vX.Y.Z-amd - Windows (AMD Radeon) [Pre-release Test]` (marked **Pre-release**) | AMD Radeon on Windows — includes AMD-specific shader/heap/compiler fixes (`LARP_NO_LIVE_QUADS`, `LARP_HEAP_FIRST_LANE`, `LARP_COMPILER_GUARD`, `LARP_ANTILAG2`, `LARP_LOOP_EXIT`, `LARP_EVEN_PACING`). **AMD users should use this one, not the NVIDIA Stable `vcrr.exe`.** |
+| **AMD test** | `vX.Y.Z-amd - Windows (AMD Radeon) [Pre-release Test]` (marked **Pre-release**) | AMD Radeon on Windows - includes AMD-specific shader/heap/compiler fixes (`VCRR_NO_LIVE_QUADS`, `VCRR_HEAP_FIRST_LANE`, `VCRR_COMPILER_GUARD`, `VCRR_ANTILAG2`, `VCRR_LOOP_EXIT`, `VCRR_EVEN_PACING`). **AMD users should use this one, not the NVIDIA Stable `vcrr.exe`.** |
 | **Linux test** | `vX.Y.Z - Linux/Proton [Test]` (marked **Pre-release**, when shipped ahead of Stable) | Linux / SteamOS / Proton + `vkd3d-proton` users testing early Linux/RADV fixes |
 | **Previous** | the two releases below the current pair | Rollback/bisecting only. **Don't use these for playing.** |
-| **Archive** | *(not on the Releases page)* | Older builds (`v1.0.6`–`v1.0.11`, the date-based `Enhanced` builds, the DualSense test build, stock `1c2a608`) were removed from the Releases page to keep it readable. Their **git tags and source remain** in the repo (e.g. tag `v1c2a608-stock-original`, branch `stock-original`) — build from the tag if you ever need one. |
+| **Archive** | *(not on the Releases page)* | Older builds (`v1.0.6`–`v1.0.11`, the date-based `Enhanced` builds, the DualSense test build, stock `1c2a608`) were removed from the Releases page to keep it readable. Their **git tags and source remain** in the repo (e.g. tag `v1c2a608-stock-original`, branch `stock-original`) - build from the tag if you ever need one. |
 
 Version numbers are `MAJOR.MINOR.PATCH`: patch = fixes, minor = new features, major = breaking changes.
 
@@ -18,32 +18,32 @@ Version numbers are `MAJOR.MINOR.PATCH`: patch = fixes, minor = new features, ma
 
 | File | Use it when |
 |---|---|
-| `larp-vX.Y.Z-windows-nvidia-FULL.zip` | NVIDIA, first install — complete ready-to-run `Larp\` folder |
-| `larp-vX.Y.Z-windows-nvidia-UPDATE.zip` | NVIDIA, updating an existing `Larp\` folder (replaces `bin\vcrr.exe`) |
-| `larp-vX.Y.Z-linux-proton-FULL.zip` / `-UPDATE.zip` | Same, for Linux/Proton |
-| `larp-vX.Y.Z-windows-amd-FULL.zip` / `-UPDATE.zip` | Same, in the **AMD** release |
+| `vcrr-vX.Y.Z-windows-nvidia-FULL.zip` | NVIDIA, first install - complete ready-to-run `Vcrr\` folder |
+| `vcrr-vX.Y.Z-windows-nvidia-UPDATE.zip` | NVIDIA, updating an existing `Vcrr\` folder (replaces `bin\vcrr.exe`) |
+| `vcrr-vX.Y.Z-linux-proton-FULL.zip` / `-UPDATE.zip` | Same, for Linux/Proton |
+| `vcrr-vX.Y.Z-windows-amd-FULL.zip` / `-UPDATE.zip` | Same, in the **AMD** release |
 
-The FULL zip is the whole package (`configure.cmd`, `series-x.cmd`, `series-s.cmd`, `bin\vcrr.exe`, `bin\dlss\`, `bin\fsr\`, `bin\D3D12\`, `bin\shader-replace\`). **It is LarpCity's own complete package: no CNF base package or files from another fork are needed, and no game files are included** — you supply your own game folder.
+The FULL zip is the whole package (`configure.cmd`, `series-x.cmd`, `series-s.cmd`, `bin\vcrr.exe`, `bin\dlss\`, `bin\fsr\`, `bin\D3D12\`, `bin\shader-replace\`). **It is VCRR's own complete package: no CNF base package or files from another fork are needed, and no game files are included** - you supply your own game folder.
 
 ## Updating without recompiling shaders
 
-Extract a new FULL zip to a *new* folder, then copy `cache\`, `data\` and `game-dir.txt` from the old folder — or simply extract the **UPDATE** zip over your existing folder. Starting from an empty `cache\` forces a full shader recompile.
+Extract a new FULL zip to a *new* folder, then copy `cache\`, `data\` and `game-dir.txt` from the old folder - or simply extract the **UPDATE** zip over your existing folder. Starting from an empty `cache\` forces a full shader recompile.
 
-Since **v1.1.7 (PR #376)**, native Windows pipeline blobs are stored per adapter, driver version, and PIX mode (`cache\pipelines\blobs-windows-v1-<adapter>-<driver>-plain`), so driver updates automatically start a clean cache folder without colliding with older driver blobs. You can also relocate `cache\pipelines` to another drive with `LARP_PIPELINE_CACHE_DIR` or `pipeline_cache_dir` in `settings.ini` (**#512**).
+Since **v1.1.7 (PR #376)**, native Windows pipeline blobs are stored per adapter, driver version, and PIX mode (`cache\pipelines\blobs-windows-v1-<adapter>-<driver>-plain`), so driver updates automatically start a clean cache folder without colliding with older driver blobs. You can also relocate `cache\pipelines` to another drive with `VCRR_PIPELINE_CACHE_DIR` or `pipeline_cache_dir` in `settings.ini` (**#512**).
 
 **Release policy:** Patch releases (`v1.1.x`) stay **Cache: NONE** whenever possible; shader-translator upgrades are batched together into major milestones (such as `v1.2.0`) so users only recompile once.
 
 ## Shader/pipeline cache label (in every release's notes)
 
-Every release states, right under its title, what updating from the previous release does to your cache — so you can skip an update if you don't want to recompile:
+Every release states, right under its title, what updating from the previous release does to your cache - so you can skip an update if you don't want to recompile:
 
 | Label | Meaning |
 |---|---|
 | **NONE** | No shader/pipeline recompile. Drop-in `vcrr.exe` update, first launch is normal. |
 | **PARTIAL** | Only pipelines for new/changed features are created on first launch (a bit longer, not a full recompile). The existing shader cache is reused. |
-| **FULL** | The shader translator or replacement shaders changed, so the first launch recompiles all shaders/pipelines (can take a while). Later launches reuse the new cache. Keep your `cache\` folder — it is invalidated automatically, deleting it changes nothing. |
+| **FULL** | The shader translator or replacement shaders changed, so the first launch recompiles all shaders/pipelines (can take a while). Later launches reuse the new cache. Keep your `cache\` folder - it is invalidated automatically, deleting it changes nothing. |
 
-The label is per file when a release ships different builds (e.g. the NVIDIA zip can be **NONE** while the Linux zip in the same release is **FULL**). Maintainers: the label is decided by whether `crates/larp-shader/`, `crates/larp-gpu/src/shader_cache.rs` or `shaders/replace/` changed since the previous tag (`git diff <prev-tag>..<tag> -- crates/larp-shader crates/larp-gpu/src/shader_cache.rs shaders`) — any change there means **FULL** for that build; pipeline-only feature work is **PARTIAL**; neither is **NONE**.
+The label is per file when a release ships different builds (e.g. the NVIDIA zip can be **NONE** while the Linux zip in the same release is **FULL**). Maintainers: the label is decided by whether `crates/vcrr-shader/`, `crates/vcrr-gpu/src/shader_cache.rs` or `shaders/replace/` changed since the previous tag (`git diff <prev-tag>..<tag> -- crates/vcrr-shader crates/vcrr-gpu/src/shader_cache.rs shaders`) - any change there means **FULL** for that build; pipeline-only feature work is **PARTIAL**; neither is **NONE**.
 
 ## Verifying a download
 

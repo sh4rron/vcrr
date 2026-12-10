@@ -1,8 +1,8 @@
 @echo off
 setlocal
-title Larp - Step 2: Fix NVIDIA Shader Heap (Run as Administrator)
-set "LARP_ROOT=%~dp0"
-if "%LARP_ROOT:~-1%"=="\" set "LARP_ROOT=%LARP_ROOT:~0,-1%"
+title Vcrr - Step 2: Fix NVIDIA Shader Heap (Run as Administrator)
+set "VCRR_ROOT=%~dp0"
+if "%VCRR_ROOT:~-1%"=="\" set "VCRR_ROOT=%VCRR_ROOT:~0,-1%"
 
 net session >nul 2>&1
 if errorlevel 1 (
@@ -31,11 +31,11 @@ if errorlevel 2 (
 )
 
 echo.
-echo Applying NVIDIA profile (%HEAP_MB% MiB) to "%LARP_ROOT%\bin\vcrr.exe"...
-"%LARP_ROOT%\bin\vcrr.exe" nv-profile --mb %HEAP_MB%
+echo Applying NVIDIA profile (%HEAP_MB% MiB) to "%VCRR_ROOT%\bin\vcrr.exe"...
+"%VCRR_ROOT%\bin\vcrr.exe" nv-profile --mb %HEAP_MB%
 echo.
 echo Verifying current status:
-"%LARP_ROOT%\bin\vcrr.exe" nv-profile
+"%VCRR_ROOT%\bin\vcrr.exe" nv-profile
 echo.
 echo Done! Now launch one of the Play .bat files normally (NOT as administrator).
 echo.

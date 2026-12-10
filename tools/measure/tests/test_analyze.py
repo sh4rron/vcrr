@@ -1,4 +1,4 @@
-"""Tests for tools/measure/analyze.py — synthetic runs only.
+"""Tests for tools/measure/analyze.py - synthetic runs only.
 
 No GPU, no PresentMon binary, no game: summaries, CSVs and logs are fabricated
 in temp dirs, and the host lookup is patched (see support.py).
@@ -25,7 +25,7 @@ def text_of(path: Path, encoding: str) -> str:
 
 class AnalyzeTests(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory(prefix="larp-analyze-test-")
+        self._tmp = tempfile.TemporaryDirectory(prefix="vcrr-analyze-test-")
         self.addCleanup(self._tmp.cleanup)
         self.dir = Path(self._tmp.name)
 
@@ -206,8 +206,8 @@ class AnalyzeTests(unittest.TestCase):
         self.assertAlmostEqual(report["capture"]["seconds"], 300.0, places=6)
 
     def test_unusable_time_column_falls_back_to_gaps(self):
-        lines = [support.CSV_HEADER, "larp.exe,1234,0x12345678,Hardware,NA,not-a-time"]
-        lines += ["larp.exe,1234,0x12345678,Hardware,500.0,not-a-time"] * 600
+        lines = [support.CSV_HEADER, "vcrr.exe,1234,0x12345678,Hardware,NA,not-a-time"]
+        lines += ["vcrr.exe,1234,0x12345678,Hardware,500.0,not-a-time"] * 600
         summary = support.make_summary()
         del summary["seconds"]
         code, report, _, _ = self.run_case(summary=summary, csv_text="\n".join(lines) + "\n",
@@ -256,19 +256,19 @@ class AnalyzeTests(unittest.TestCase):
         self.assertEqual(report["capture"]["title_exit_code"], -2005270523)
 
     def test_unhandled_exception_is_crash(self):
-        log = support.GOOD_LOG + "2026-12-06T12:00:30.000000Z ERROR larp: unhandled exception 0xe06d7363\n"
+        log = support.GOOD_LOG + "2026-12-06T12:00:30.000000Z ERROR vcrr: unhandled exception 0xe06d7363\n"
         code, report, _, _ = self.run_case(log_text=log)
         self.assertEqual(code, 1)
         self.assertIn("crash", report["flags"])
 
     def test_first_chance_exception_alone_is_not_fail(self):
-        log = support.GOOD_LOG + "2026-12-06T12:00:30.000000Z INFO larp: first-chance exception 0xc0000005\n"
+        log = support.GOOD_LOG + "2026-12-06T12:00:30.000000Z INFO vcrr: first-chance exception 0xc0000005\n"
         code, report, _, _ = self.run_case(log_text=log)
         self.assertEqual(code, 0)
         self.assertNotIn("crash", report["flags"])
 
     def test_panicked_is_crash(self):
-        log = support.GOOD_LOG + "2026-12-06T12:00:30.000000Z ERROR larp: title main thread panicked\n"
+        log = support.GOOD_LOG + "2026-12-06T12:00:30.000000Z ERROR vcrr: title main thread panicked\n"
         code, report, _, _ = self.run_case(log_text=log)
         self.assertEqual(code, 1)
         self.assertIn("crash", report["flags"])
@@ -335,7 +335,7 @@ class AnalyzeTests(unittest.TestCase):
         self.assertIn("empty", report["flags"])
 
     def test_missing_frame_time_column(self):
-        csv_text = "Application,ProcessID,TimeInMs\nlarp.exe,1234,0.0\nlarp.exe,1234,16.7\n"
+        csv_text = "Application,ProcessID,TimeInMs\nvcrr.exe,1234,0.0\nvcrr.exe,1234,16.7\n"
         code, report, _, _ = self.run_case(csv_text=csv_text)
         self.assertEqual(code, 2)
         self.assertIn("missing_msbetweenpresents", report["flags"])
@@ -397,12 +397,12 @@ class AnalyzeTests(unittest.TestCase):
 
     def test_redaction_of_paths_emails_usernames_hosts_ips(self):
         summary = support.make_summary(
-            larp=r"C:\Users\Alice\builds\larp.exe",
+            vcrr=r"C:\Users\Alice\builds\vcrr.exe",
             env={
-                "LARP_DATA_DIR": r"D:\larp-measure\data",
-                "LARP_CONTACT": "alice@example.com",
-                "LARP_SHARE": r"\\fileserver\share\data",
-                "LARP_UPSCALER": "dlss",
+                "VCRR_DATA_DIR": r"D:\vcrr-measure\data",
+                "VCRR_CONTACT": "alice@example.com",
+                "VCRR_SHARE": r"\\fileserver\share\data",
+                "VCRR_UPSCALER": "dlss",
             },
             extra_args=r"--note 192.168.1.50 TESTHOST C:\Users\Alice\secret",
         )
@@ -412,16 +412,16 @@ class AnalyzeTests(unittest.TestCase):
         for leak in ("Alice", "example.com", "192.168.1.50", "TESTHOST", "fileserver"):
             self.assertNotIn(leak, text)
             self.assertNotIn(leak, md)
-        # The env path is gone (JSON-escaped form); "larp-measure" alone also
+        # The env path is gone (JSON-escaped form); "vcrr-measure" alone also
         # occurs in the schema id, so check the full path fragment.
-        self.assertNotIn("larp-measure\\\\data", text)
+        self.assertNotIn("vcrr-measure\\\\data", text)
         self.assertNotIn("C:\\\\", text)  # no absolute drive paths, even JSON-escaped
         self.assertNotIn("\\\\\\\\", text)  # no UNC paths
-        self.assertEqual(report["env"]["LARP_DATA_DIR"], "<PATH>")
-        self.assertEqual(report["env"]["LARP_CONTACT"], "<EMAIL>")
-        self.assertEqual(report["env"]["LARP_SHARE"], "<UNC>")
-        self.assertEqual(report["env"]["LARP_UPSCALER"], "dlss")
-        self.assertEqual(report["identity"]["larp_name"], "larp.exe")
+        self.assertEqual(report["env"]["VCRR_DATA_DIR"], "<PATH>")
+        self.assertEqual(report["env"]["VCRR_CONTACT"], "<EMAIL>")
+        self.assertEqual(report["env"]["VCRR_SHARE"], "<UNC>")
+        self.assertEqual(report["env"]["VCRR_UPSCALER"], "dlss")
+        self.assertEqual(report["identity"]["vcrr_name"], "vcrr.exe")
         self.assertIn("<IP>", report["extra_args"])
         self.assertIn("<HOST>", report["extra_args"])
         self.assertIn("<USER>", report["extra_args"])
@@ -436,15 +436,15 @@ class AnalyzeTests(unittest.TestCase):
 
     def test_posix_paths_are_redacted(self):
         cases = {
-            "/home/alice/larp/data": "<USER>",
-            "/Users/alice/Library/larp": "<USER>",
-            "/mnt/c/Users/alice/larp": "<USER>",
+            "/home/alice/vcrr/data": "<USER>",
+            "/Users/alice/Library/vcrr": "<USER>",
+            "/mnt/c/Users/alice/vcrr": "<USER>",
             "/var/home/alice": "<USER>",
-            "/root/.cache/larp": "<USER>",
-            "/opt/larp/bin/larp": "<PATH>",
+            "/root/.cache/vcrr": "<USER>",
+            "/opt/vcrr/bin/vcrr": "<PATH>",
             "file:///home/alice/run.log": "<PATH>",
             "--cache /home/alice/cache --x": "--cache <USER> --x",
-            "LARP_DATA_DIR=/srv/larp/data": "LARP_DATA_DIR=<PATH>",
+            "VCRR_DATA_DIR=/srv/vcrr/data": "VCRR_DATA_DIR=<PATH>",
             "/home/alice/a -b/c --flag": "<USER> --flag",
             "--out=/home/alice/x --log /tmp/y": "--out=<USER> --log <PATH>",
         }
@@ -452,16 +452,16 @@ class AnalyzeTests(unittest.TestCase):
             self.assertEqual(analyze.redact(text), want, text)
 
     def test_profile_folders_with_separators_in_the_name_are_redacted_whole(self):
-        for text in (r"C:\Users\Smith,Jane\builds\larp.exe", r"C:\Users\a;b\x", r"C:\Users\Jane (work)\x",
-                     r"C:\Users\[jane]\x", "C:/Users/Smith,Jane/builds/larp.exe", r"C:\Users\Smith,Jane"):
+        for text in (r"C:\Users\Smith,Jane\builds\vcrr.exe", r"C:\Users\a;b\x", r"C:\Users\Jane (work)\x",
+                     r"C:\Users\[jane]\x", "C:/Users/Smith,Jane/builds/vcrr.exe", r"C:\Users\Smith,Jane"):
             out = analyze.redact(text)
             self.assertEqual(out, "<USER>", text)
 
     def test_absolute_paths_are_redacted_whole(self):
         cases = {
-            r"C:\Users\alice\Work\larp\capture.csv": "<USER>",
-            r"--out C:\Users\alice\Work\larp\capture.csv --next": "--out <USER> --next",
-            "C:/Users/alice/Work/larp/capture.csv": "<USER>",
+            r"C:\Users\alice\Work\vcrr\capture.csv": "<USER>",
+            r"--out C:\Users\alice\Work\vcrr\capture.csv --next": "--out <USER> --next",
+            "C:/Users/alice/Work/vcrr/capture.csv": "<USER>",
             r"D:\private\project\capture.csv": "<PATH>",
             r"\\fileserver\share\project\capture.csv": "<UNC>",
         }
@@ -474,10 +474,10 @@ class AnalyzeTests(unittest.TestCase):
     def test_no_suffix_of_a_path_survives_punctuation_or_spaces(self):
         summary = support.make_summary(
             env={
-                "LARP_DATA_DIR": r"D:\private\project,secret\capture.csv",
-                "LARP_CACHE_DIR": r"C:\Users\alice\Work;confidential\capture.csv",
-                "LARP_SHADER_REPLACE": "/home/alice/My Documents/larp/cache",
-                "LARP_DLSS_PATH": r"E:\tools (x86)\dlss [old]\nvngx",
+                "VCRR_DATA_DIR": r"D:\private\project,secret\capture.csv",
+                "VCRR_CACHE_DIR": r"C:\Users\alice\Work;confidential\capture.csv",
+                "VCRR_SHADER_REPLACE": "/home/alice/My Documents/vcrr/cache",
+                "VCRR_DLSS_PATH": r"E:\tools (x86)\dlss [old]\nvngx",
             },
             extra_args=r"--out D:\private\project,secret\capture.csv --log /home/alice/My Documents/run.log",
         )
@@ -486,24 +486,24 @@ class AnalyzeTests(unittest.TestCase):
         for leak in ("alice", "private", "secret", "confidential", "capture.csv", "Documents", "cache", "tools (x86)",
                      "dlss [old]", "run.log"):
             self.assertNotIn(leak, text)
-        self.assertEqual(report["env"]["LARP_DATA_DIR"], "<PATH>")
-        self.assertEqual(report["env"]["LARP_CACHE_DIR"], "<USER>")
-        self.assertEqual(report["env"]["LARP_SHADER_REPLACE"], "<USER>")
-        self.assertEqual(report["env"]["LARP_DLSS_PATH"], "<PATH>")
+        self.assertEqual(report["env"]["VCRR_DATA_DIR"], "<PATH>")
+        self.assertEqual(report["env"]["VCRR_CACHE_DIR"], "<USER>")
+        self.assertEqual(report["env"]["VCRR_SHADER_REPLACE"], "<USER>")
+        self.assertEqual(report["env"]["VCRR_DLSS_PATH"], "<PATH>")
 
     def test_relative_paths_urls_and_ratios_are_kept(self):
         for text in ("tools/measure/out", "https://github.com/gamingwithhomie/larp/issues/663",
-                     "1/2 rate", "dlss", "./measure-out/main-1", "~/larp"):
+                     "1/2 rate", "dlss", "./measure-out/main-1", "~/vcrr"):
             self.assertEqual(analyze.redact(text), text)
 
     def test_posix_paths_in_env_and_args_are_redacted_in_the_report(self):
         summary = support.make_summary(
-            larp="/home/alice/larp/target/release/larp",
+            vcrr="/home/alice/vcrr/target/release/vcrr",
             env={
-                "LARP_DATA_DIR": "/home/alice/.local/share/larp",
-                "LARP_CACHE_DIR": "/Users/alice/Library/Caches/larp",
-                "LARP_SHADER_REPLACE": "/mnt/c/Users/alice/larp/shader-replace",
-                "LARP_UPSCALER": "dlss",
+                "VCRR_DATA_DIR": "/home/alice/.local/share/vcrr",
+                "VCRR_CACHE_DIR": "/Users/alice/Library/Caches/vcrr",
+                "VCRR_SHADER_REPLACE": "/mnt/c/Users/alice/vcrr/shader-replace",
+                "VCRR_UPSCALER": "dlss",
             },
             extra_args="--save /home/alice/saves/slot1 --see https://github.com/gamingwithhomie/larp",
         )
@@ -511,13 +511,13 @@ class AnalyzeTests(unittest.TestCase):
         text = paths["report"].read_text(encoding="utf-8") + "\n" + (md or "")
         for leak in ("alice", "/home/", "/Users/", "/mnt/c"):
             self.assertNotIn(leak, text)
-        self.assertEqual(report["env"]["LARP_UPSCALER"], "dlss")
+        self.assertEqual(report["env"]["VCRR_UPSCALER"], "dlss")
         self.assertIn("https://github.com/gamingwithhomie/larp", text)
 
     def test_forward_slash_paths_are_redacted(self):
         summary = support.make_summary(
-            larp="C:/Users/bob/builds/larp.exe",
-            env={"LARP_DATA_DIR": "C:/Users/bob/data", "LARP_GAME_DIR": "D:/game"},
+            vcrr="C:/Users/bob/builds/vcrr.exe",
+            env={"VCRR_DATA_DIR": "C:/Users/bob/data", "VCRR_GAME_DIR": "D:/game"},
             extra_args="--cache C:/Users/bob/cache",
         )
         code, report, md, paths = self.run_case(summary=summary)
@@ -525,18 +525,18 @@ class AnalyzeTests(unittest.TestCase):
         text = paths["report"].read_text(encoding="utf-8") + "\n" + (md or "")
         for leak in ("bob", "C:/Users", "D:/game", "C:/Users/bob/cache"):
             self.assertNotIn(leak, text)
-        self.assertEqual(report["env"]["LARP_DATA_DIR"], "<USER>")
-        self.assertEqual(report["env"]["LARP_GAME_DIR"], "<PATH>")
+        self.assertEqual(report["env"]["VCRR_DATA_DIR"], "<USER>")
+        self.assertEqual(report["env"]["VCRR_GAME_DIR"], "<PATH>")
 
     def test_identity_hashes(self):
         files = {}
-        for name, data in (("larp.exe", b"larp binary"), ("game.exe", b"game binary"),
+        for name, data in (("vcrr.exe", b"vcrr binary"), ("game.exe", b"game binary"),
                            ("save.bin", b"save data"), ("settings.ini", b"[settings]\n"),
                            ("options.ini", b"[options]\n"), ("PresentMon.exe", b"presentmon binary")):
             path = self.dir / name
             path.write_bytes(data)
             files[name] = path
-        summary = support.make_summary(larp=str(files["larp.exe"]))
+        summary = support.make_summary(vcrr=str(files["vcrr.exe"]))
         paths = support.write_run(self.dir, summary=summary)
         code, report, _ = support.run_analyze(paths, args=[
             "--game", str(files["game.exe"]),
@@ -549,7 +549,7 @@ class AnalyzeTests(unittest.TestCase):
         self.assertEqual(code, 0)
         identity = report["identity"]
         expected = {
-            "larp_sha256": files["larp.exe"], "game_sha256": files["game.exe"],
+            "vcrr_sha256": files["vcrr.exe"], "game_sha256": files["game.exe"],
             "save_sha256": files["save.bin"], "settings_sha256": files["settings.ini"],
             "options_sha256": files["options.ini"], "presentmon_sha256": files["PresentMon.exe"],
         }
@@ -567,7 +567,7 @@ class AnalyzeTests(unittest.TestCase):
         code, report, _, _ = self.run_case(args=["--game", str(self.dir / "absent.exe")])
         self.assertEqual(code, 0)
         self.assertIsNone(report["identity"]["game_sha256"])
-        self.assertIsNone(report["identity"]["larp_sha256"])  # fake path in the default summary
+        self.assertIsNone(report["identity"]["vcrr_sha256"])  # fake path in the default summary
 
     # -- serialization guard -------------------------------------------------------
 
@@ -586,7 +586,7 @@ class AnalyzeTests(unittest.TestCase):
     def test_non_finite_metric_with_crash_stays_fail(self):
         summary = support.make_summary()
         summary["card_vram_mb"] = {"min": float("nan"), "median": 4200.0, "max": 4500.0}
-        log = support.GOOD_LOG + "2026-12-06T12:00:30.000000Z ERROR larp: unhandled exception 0xe06d7363\n"
+        log = support.GOOD_LOG + "2026-12-06T12:00:30.000000Z ERROR vcrr: unhandled exception 0xe06d7363\n"
         paths = support.write_run(self.dir, summary=summary, log_text=log)
         code, report, _ = support.run_analyze(paths)
         self.assertEqual(code, 1)
@@ -607,7 +607,7 @@ class AnalyzeTests(unittest.TestCase):
             self.skipTest("jsonschema is not installed")
         cases = [
             ("pass", {}),
-            ("fail", {"log_text": support.GOOD_LOG + "2026-12-06T12:00:30.000000Z ERROR larp: unhandled exception 0xe06d7363\n"}),
+            ("fail", {"log_text": support.GOOD_LOG + "2026-12-06T12:00:30.000000Z ERROR vcrr: unhandled exception 0xe06d7363\n"}),
             ("inconclusive", {"omit": ("csv",)}),
         ]
         schema = support.load_schema()
@@ -639,7 +639,7 @@ class AnalyzeTests(unittest.TestCase):
         ]
         for write_kwargs, expected_code, expected_status in cases:
             with self.subTest(status=expected_status):
-                sub = tempfile.TemporaryDirectory(prefix="larp-analyze-schema-")
+                sub = tempfile.TemporaryDirectory(prefix="vcrr-analyze-schema-")
                 self.addCleanup(sub.cleanup)
                 paths = support.write_run(Path(sub.name), **write_kwargs)
                 code, report, _ = support.run_analyze(paths)

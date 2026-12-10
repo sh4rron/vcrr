@@ -11,16 +11,16 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
-larp-core = { path = "crates/larp-core" }
-larp-pe = { path = "crates/larp-pe" }
-larp-loader = { path = "crates/larp-loader" }
-larp-hle = { path = "crates/larp-hle" }
-larp-gpu = { path = "crates/larp-gpu" }
-larp-shader = { path = "crates/larp-shader" }
-larp-formats = { path = "crates/larp-formats" }
-larp-pipeline = { path = "crates/larp-pipeline" }
-larp-game = { path = "crates/larp-game" }
-larp-tracy = { path = "crates/larp-tracy" }
+vcrr-core = { path = "crates/vcrr-core" }
+vcrr-pe = { path = "crates/vcrr-pe" }
+vcrr-loader = { path = "crates/vcrr-loader" }
+vcrr-hle = { path = "crates/vcrr-hle" }
+vcrr-gpu = { path = "crates/vcrr-gpu" }
+vcrr-shader = { path = "crates/vcrr-shader" }
+vcrr-formats = { path = "crates/vcrr-formats" }
+vcrr-pipeline = { path = "crates/vcrr-pipeline" }
+vcrr-game = { path = "crates/vcrr-game" }
+vcrr-tracy = { path = "crates/vcrr-tracy" }
 
 # External crates
 anyhow = "1.0.104"
@@ -41,7 +41,7 @@ zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
 walkdir = "2.5.1"
 # Opus decoding for the console's audio decoder (BSD-3-Clause, pure Rust).
 opus-pure = "0.2.4"
-# The `larp` binary's global allocator (MIT; Microsoft's mimalloc, built
+# The `vcrr` binary's global allocator (MIT; Microsoft's mimalloc, built
 # from C++ source with the host compiler, no malloc override).
 mimalloc = { version = "0.1.52", default-features = false }
 
@@ -68,24 +68,24 @@ opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"
-# Across crates: every title call enters `larp-hle` and crosses into
-# `larp-gpu`, and without this nothing is inlined over that line.
+# Across crates: every title call enters `vcrr-hle` and crosses into
+# `vcrr-gpu`, and without this nothing is inlined over that line.
 lto = "thin"
 
 # The development build: release code generation plus the `diagnostics`
-# feature (`cargo build --profile diag -p larp --features diagnostics`),
+# feature (`cargo build --profile diag -p vcrr --features diagnostics`),
 # kept in its own folder so it does not evict the plain release build.
 [profile.diag]
 inherits = "release"
 
 # The profiling build: release code generation plus the `tracy` feature
-# (`cargo build --profile tracy -p larp --features tracy`), in its own
+# (`cargo build --profile tracy -p vcrr --features tracy`), in its own
 # folder beside release and diag.
 [profile.tracy]
 inherits = "release"
 
 # The release build with whole-program optimization: one code unit per
-# crate and LTO across all of them (`cargo build --profile fast -p larp`).
+# crate and LTO across all of them (`cargo build --profile fast -p vcrr`).
 # Slower to build; the recording threads spend their time in calls that
 # cross crates, which this lets the compiler inline.
 [profile.fast]
