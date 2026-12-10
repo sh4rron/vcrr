@@ -61,6 +61,8 @@ With VCRR's `vcrr.exe`, you **do not** need NVIDIA Profile Inspector. Open **Win
 
 *(You can check the current setting anytime without admin rights using `& "C:\path\to\Vcrr\bin\vcrr.exe" nv-profile`.)*
 
+**Coming from larp or another fork?** Run `nv-profile` again for `vcrr.exe`. The driver ties its profile to an executable's name, so a profile made for `larp.exe` leaves `vcrr.exe` on the 512 MiB default, and the game is lost with `0x887A0005` a few minutes into play.
+
 ### Step 3 - Laptop / Dual-GPU Users: Dedicated GPU Selection
 Since **v1.1.8 (#852)**, `vcrr.exe` automatically prefers high-performance hardware D3D12 adapters that support Enhanced Barriers and skips integrated GPUs that lack it. If your laptop still routes `vcrr.exe` to an iGPU (e.g., `exit -1073740791` / `WaterTarget`), also set it manually:
 1. Open **Windows Settings > System > Display > Graphics**.

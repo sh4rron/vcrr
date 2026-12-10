@@ -62,7 +62,10 @@ is recorded on a single thread for about 21 ms of every frame). That is what VCR
    ```powershell
    .\bin\vcrr.exe nv-profile --mb 2048
    ```
-   Use `--mb 1024` on 8–10 GB cards.
+   Use `--mb 1024` on 8–10 GB cards. **Coming from larp or another fork?** Run it again: the
+   driver's profile belongs to an executable by its name, so one made for `larp.exe` does not
+   cover `vcrr.exe`. Without it the driver keeps its 512 MiB heap and the game ends with
+   `0x887A0005` a few minutes in. `.\bin\vcrr.exe nv-profile` (no admin needed) shows what is set.
 4. **Laptops:** in **Windows Settings > System > Display > Graphics**, add `Vcrr\bin\vcrr.exe`
    and set it to **High performance**.
 5. **Start `series-s.cmd`** (8–12 GB of video memory) or **`series-x.cmd`** (16 GB+), and wait for
