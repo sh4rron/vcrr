@@ -167,6 +167,8 @@ pub extern "system" fn CreateWindowExW(
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
     // SAFETY: the title's own arguments, forwarded (the size fitted).
+    // A top-level window is named VCRR, not by the title.
+    let name = if parent.is_null() && !name.is_null() { windows_sys::w!("VCRR") } else { name };
     let hwnd = unsafe {
         wm::CreateWindowExW(
             ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
@@ -193,6 +195,8 @@ pub extern "system" fn CreateWindowExA(
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
     // SAFETY: the title's own arguments, forwarded (the size fitted).
+    // A top-level window is named VCRR, not by the title.
+    let name = if parent.is_null() && !name.is_null() { windows_sys::s!("VCRR") } else { name };
     let hwnd = unsafe {
         wm::CreateWindowExA(
             ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,

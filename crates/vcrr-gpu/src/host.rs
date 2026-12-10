@@ -14749,7 +14749,7 @@ struct Meter {
     /// ([`Meter::intervals_line`]).
     presented: Option<std::time::Instant>,
     intervals: Vec<u32>,
-    /// The caption the window had, once read.
+    /// The window's name before its figures.
     caption: Option<Vec<u16>>,
     plots: Plots,
 }
@@ -15147,16 +15147,10 @@ impl Meter {
                 }
             }
         }
-        if self.caption.is_none() {
-            // The window's own text, read without a message.
-            let mut buffer = vec![0u16; 512];
-            // SAFETY: a window handle and a buffer of that length.
-            let n = unsafe { InternalGetWindowText(hwnd, &mut buffer) };
-            buffer.truncate(n.max(0) as usize);
-            self.caption = Some(buffer);
-        }
-        let Some(caption) = &self.caption else { return };
-        let text = format!(" | VCRR {} {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame", build_name());
+        // The window is VCRR's: its name, the build, and the frame rate (the title's own name
+        // is not kept).
+        let caption = self.caption.get_or_insert_with(|| "VCRR".encode_utf16().collect());
+        let text = format!(" | {} | {fps:.0} fps | {ms:.1} ms | {draws:.0} draws", build_name());
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
