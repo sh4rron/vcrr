@@ -1225,7 +1225,7 @@ fn trigger(frame: u64, why: String, named: u64) {
 fn base() -> PathBuf {
     crate::capture::folder()
         .cloned()
-        .or_else(|| std::env::var_os("VCRR_DATA_DIR").map(PathBuf::from))
+        .or_else(|| vcrr_core::config::env_path("VCRR_DATA_DIR"))
         .unwrap_or_else(|| PathBuf::from("."))
 }
 

@@ -92,7 +92,7 @@ still import.
 
 | Symptom | Fix |
 |---|---|
-| **`exit -2005270523`** (`0x887A0005` after the loading screen) | On NVIDIA run `.\bin\vcrr.exe nv-profile --mb 2048` (or `1024`) from an Administrator PowerShell. On 8–12 GB cards use `series-s.cmd` and set `stream_budget = 2500` in `options.ini`. |
+| **`exit -2005270523`** (`0x887A0005` after the loading screen) | On NVIDIA run `.\bin\vcrr.exe nv-profile --mb 2048` (or `1024`) from an Administrator PowerShell. On 8–12 GB cards use `series-s.cmd` and leave `stream_budget = default` in `options.ini` (about 3300 MB on 8 GB cards; under 2500 starves streaming). |
 | **`exit -1073740791`** (`WaterTarget: no host copy`) | Wrong graphics card or out of video memory: set `vcrr.exe` to **High performance** in Windows' graphics settings, use `series-s.cmd`, and set `stream_budget = 2000`. |
 | **`Error: no replacement shaders`** | `vcrr.exe` was started outside the package: keep it in `Vcrr\bin\` beside `shader-replace\`, `dlss\` and `fsr\`, and start it with `series-s.cmd` / `series-x.cmd`. |
 | **No input at the start** | Wait for the shader counter to finish. For a DualSense, close Steam and DS4Windows. |

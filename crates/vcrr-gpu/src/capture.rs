@@ -15,8 +15,14 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 pub(crate) fn folder() -> Option<&'static PathBuf> {
     static FOLDER: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     FOLDER
-        .get_or_init(|| std::env::var_os("VCRR_CAPTURE").map(PathBuf::from))
+        .get_or_init(|| vcrr_core::config::env_path("VCRR_CAPTURE"))
         .as_ref()
+}
+
+/// Whether frames are captured (`VCRR_CAPTURE` names a folder): without
+/// it the capture key has nothing to do, so input leaves the key alone.
+pub fn on() -> bool {
+    folder().is_some()
 }
 
 /// The frame asked for on demand ([`listed`]), `u64::MAX` for none.
@@ -30,10 +36,35 @@ static NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64
 fn on_demand(frame: u64) -> bool {
     static FRAMES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let frames = *FRAMES.get_or_init(|| {
-        std::env::var("VCRR_CAPTURE_FRAMES").ok().and_then(|n| n.parse().ok()).filter(|&n| n != 0).unwrap_or(1)
+        parse_capture_frames(std::env::var("VCRR_CAPTURE_FRAMES").ok().as_deref())
     });
     let now = NOW.load(std::sync::atomic::Ordering::Relaxed);
     now != u64::MAX && frame >= now && frame - now < frames
+}
+
+/// `VCRR_CAPTURE_FRAMES` as the run of frames asked for on demand ([`on_demand`]),
+/// 1 when unset, not a number or 0. Trimmed like the other env numbers:
+/// `set VCRR_CAPTURE_FRAMES=8 ` in cmd keeps the space, and a padded number
+/// must still be read.
+fn parse_capture_frames(value: Option<&str>) -> u64 {
+    value.and_then(|v| v.trim().parse::<u64>().ok()).filter(|&n| n != 0).unwrap_or(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_capture_frames;
+
+    #[test]
+    fn parse_capture_frames_reads_a_padded_number_and_defaults_to_1() {
+        assert_eq!(parse_capture_frames(None), 1);
+        assert_eq!(parse_capture_frames(Some("8")), 8);
+        assert_eq!(parse_capture_frames(Some(" 8 ")), 8);
+        assert_eq!(parse_capture_frames(Some("8 ")), 8);
+        assert_eq!(parse_capture_frames(Some("0")), 1);
+        assert_eq!(parse_capture_frames(Some("0 ")), 1);
+        assert_eq!(parse_capture_frames(Some("soon")), 1);
+        assert_eq!(parse_capture_frames(Some("-1")), 1);
+    }
 }
 
 /// The capture key was pressed (`vcrr_hle`'s input: F7, in builds with

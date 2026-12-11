@@ -2,7 +2,7 @@
 
 Ready-to-use, pure-ASCII `.bat` launchers for the root of a VCRR `Vcrr\` runtime folder (next to `bin\`, `controls.ini`, `cache\`, and `data\`).
 
-Each launcher pairs the right input mode (`VCRR_CONTROLS`) with matching on-screen button prompts (`VCRR_PROMPTS`) and writes timestamped logs under `logs\`. The console window of each play launcher is titled `VCRR - Series S/X (...)`; folder, file and `VCRR_*` variable names are unchanged.
+Each launcher pairs the right input mode (`VCRR_CONTROLS`) with matching on-screen button prompts (`VCRR_PROMPTS`) and writes timestamped logs under `logs\`. When the game ends with a code other than `0`, the play launchers run `bin\vcrr.exe zip-logs` and print the path of the zip to attach to a report. The console window of each play launcher is titled `VCRR - Series S/X (...)`; folder, file and `VCRR_*` variable names are unchanged.
 
 ## Quick Usage
 
