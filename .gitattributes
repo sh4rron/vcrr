@@ -7,3 +7,5 @@ linux/*.sh text eol=lf
 linux/tests/*.sh text eol=lf
 linux/*.env text eol=lf
 docs/linux.md text eol=lf
+# The release package is unpacked and run on Windows: its scripts keep CRLF.
+package/** text eol=crlf

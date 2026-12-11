@@ -23,3 +23,4 @@ linux.env
 .direnv/
 devenv.local.nix
 devenv.local.yaml
+/dist

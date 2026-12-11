@@ -1,16 +1,14 @@
 # Releases - which one do I download?
 
-**VCRR** releases are on [GitHub](https://github.com/larpcity/larp/releases) and mirrored (same files) on the [VCRR mirror on Codeberg](https://codeberg.org/gamingwithhomie/larp/releases). Current VCRR builds show `VCRR vX.Y.Z` after the game's title in the window's title bar (VCRR releases before v1.2.4 showed `vcrr NN fps` with no version; a build you compile yourself shows `VCRR dev`). Builds of CNF's original `vcrr` and of other forks (`larp-amd`, `VIda-LARP`, `larp-amd-linux`, Darner, ...) are published by their own projects, not here.
+**VCRR** releases are on [GitHub](https://github.com/sh4rron/vcrr/releases). VCRR is a fork of LarpCity's larp; LarpCity's own releases are [theirs](https://github.com/larpcity/larp/releases) and are not VCRR builds.
 
 ## Channels
 
 | Channel | Release title looks like | Who it's for |
 |---|---|---|
-| **Stable** | `vX.Y.Z - Windows (NVIDIA) + Linux/Proton [Stable]` (marked **Latest**) | NVIDIA on Windows, and Linux/Proton (both NVIDIA and Linux zips are attached to this same release) |
-| **AMD test** | `vX.Y.Z-amd - Windows (AMD Radeon) [Pre-release Test]` (marked **Pre-release**) | AMD Radeon on Windows - includes AMD-specific shader/heap/compiler fixes (`VCRR_NO_LIVE_QUADS`, `VCRR_HEAP_FIRST_LANE`, `VCRR_COMPILER_GUARD`, `VCRR_ANTILAG2`, `VCRR_LOOP_EXIT`, `VCRR_EVEN_PACING`). **AMD users should use this one, not the NVIDIA Stable `vcrr.exe`.** |
-| **Linux test** | `vX.Y.Z - Linux/Proton [Test]` (marked **Pre-release**, when shipped ahead of Stable) | Linux / SteamOS / Proton + `vkd3d-proton` users testing early Linux/RADV fixes |
-| **Previous** | the two releases below the current pair | Rollback/bisecting only. **Don't use these for playing.** |
-| **Archive** | *(not on the Releases page)* | Older builds (`v1.0.6`–`v1.0.11`, the date-based `Enhanced` builds, the DualSense test build, stock `1c2a608`) were removed from the Releases page to keep it readable. Their **git tags and source remain** in the repo (e.g. tag `v1c2a608-stock-original`, branch `stock-original`) - build from the tag if you ever need one. |
+| **Stable** | `VCRR vX.Y.Z - Windows (NVIDIA)` (marked **Latest**) | NVIDIA RTX cards on Windows 10/11 |
+
+AMD Radeon and Linux/Proton are not tested with VCRR builds yet: the code paths from upstream are there, but no VCRR release is made or checked for them.
 
 Version numbers are `MAJOR.MINOR.PATCH`: patch = fixes, minor = new features, major = breaking changes.
 
@@ -18,16 +16,14 @@ Version numbers are `MAJOR.MINOR.PATCH`: patch = fixes, minor = new features, ma
 
 | File | Use it when |
 |---|---|
-| `vcrr-vX.Y.Z-windows-nvidia-FULL.zip` | NVIDIA, first install - complete ready-to-run `Vcrr\` folder |
-| `vcrr-vX.Y.Z-windows-nvidia-UPDATE.zip` | NVIDIA, updating an existing `Vcrr\` folder (replaces `bin\vcrr.exe`) |
-| `vcrr-vX.Y.Z-linux-proton-FULL.zip` / `-UPDATE.zip` | Same, for Linux/Proton |
-| `vcrr-vX.Y.Z-windows-amd-FULL.zip` / `-UPDATE.zip` | Same, in the **AMD** release |
+| `vcrr-vX.Y.Z-windows-nvidia-FULL.zip` | NVIDIA, any install: a complete ready-to-run `VCRR\` folder |
+| `vcrr-vX.Y.Z-windows-nvidia-FULL.zip.sha256` | its SHA-256, to check the download |
 
-The FULL zip is the whole package (`configure.cmd`, `series-x.cmd`, `series-s.cmd`, `bin\vcrr.exe`, `bin\dlss\`, `bin\fsr\`, `bin\D3D12\`, `bin\shader-replace\`). **It is VCRR's own complete package: no CNF base package or files from another fork are needed, and no game files are included** - you supply your own game folder.
+The zip is plug and play: `series-x.cmd` / `series-s.cmd` (the first launch asks for the game's folder and sets NVIDIA's shader heap), `configure.cmd`, `options.ini`, `README.txt`, `LICENSE.txt`, `THIRD-PARTY.txt`, `BUILD.txt`, and in `bin\`: `vcrr.exe`, `shader-replace\`, DLSS (`dlss\`), Streamline (`streamline\`), FSR (`fsr\`), the Agility SDK (`D3D12\`) and the runtime libraries, each library its maker's unmodified file (`THIRD-PARTY.txt`). The game's files are never in it. Releases are packed with `tools\package.ps1`.
 
 ## Updating without recompiling shaders
 
-Extract a new FULL zip to a *new* folder, then copy `cache\`, `data\` and `game-dir.txt` from the old folder - or simply extract the **UPDATE** zip over your existing folder. Starting from an empty `cache\` forces a full shader recompile.
+Extract a new FULL zip to a *new* folder, then move `cache\` and `data\` over from the old folder; the first launch asks for the game's folder again. Starting from an empty `cache\` forces a full shader recompile.
 
 Since **v1.1.7 (PR #376)**, native Windows pipeline blobs are stored per adapter, driver version, and PIX mode (`cache\pipelines\blobs-windows-v1-<adapter>-<driver>-plain`), so driver updates automatically start a clean cache folder without colliding with older driver blobs. You can also relocate `cache\pipelines` to another drive with `VCRR_PIPELINE_CACHE_DIR` or `pipeline_cache_dir` in `settings.ini` (**#512**).
 

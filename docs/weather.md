@@ -49,7 +49,7 @@ lock a script left behind`, `weather fix: season set to <season>, as the story s
   faults, and the logic for the expired hold, the locks left behind and when a season is asked for, ported from it.
 - [VI-Patch](https://github.com/ZiZc3/VI-Patch) "Weather fix" by ZiZc3, TaPiOn- and idarius: the story flags and
   the season each stands for.
-- [sov87/vcrr-weather-fix](https://github.com/sov87/vcrr-weather-fix) (GPL-3.0-or-later): the forward-only season
+- [sov87/larp-weather-fix](https://github.com/sov87/larp-weather-fix) (GPL-3.0-or-later): the forward-only season
   and the release through the title's own function follow it.
 - Ports to this build: boludoz (PR 4458, from lowbit's), FIocker (PR 3744: the hook, the address checks, the season
   through the title's own function), maxdoorman (PR 3715, from sov87's).

@@ -1,0 +1,94 @@
+# Packs a Windows NVIDIA release: dist\vcrr-v<Version>-windows-nvidia-FULL.zip (one folder, VCRR\)
+# and its .sha256.
+#
+#   tools\package.ps1 -Version 0.1.0 -Runtime <folder>
+#
+# The zip holds package\ (launchers, scripts, options.ini, README.txt), LICENSE as LICENSE.txt,
+# BUILD.txt (the commit), and in bin\: vcrr.exe (-Exe, default target\fast\vcrr.exe), the compiled
+# replacement shaders (target\shader-replace, made by the build) and the redistributable runtime
+# taken from -Runtime: SDL3.dll, the Visual C++ runtime (vcruntime140.dll, vcruntime140_1.dll,
+# msvcp140.dll), the Agility SDK's D3D12\ (D3D12Core.dll, d3d12SDKLayers.dll), and NVIDIA's and
+# AMD's libraries in dlss\, streamline\ and fsr\, each file checked first: DLSS's and FSR's by the
+# SHA-256 libraries.ps1 pins, Streamline's by a valid NVIDIA signature. The package then plays as
+# unpacked: nothing is downloaded.
+param(
+    [Parameter(Mandatory)][string]$Version,
+    [Parameter(Mandatory)][string]$Runtime,
+    [string]$Exe
+)
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent $PSScriptRoot
+if (-not $Exe) { $Exe = Join-Path $repo 'target\fast\vcrr.exe' }
+if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') { throw "-Version: MAJOR.MINOR.PATCH, not $Version" }
+
+$shaders = Join-Path $repo 'target\shader-replace'
+$runtimeFiles = 'SDL3.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'D3D12\D3D12Core.dll', 'D3D12\d3d12SDKLayers.dll'
+# NVIDIA's and AMD's libraries, as libraries.ps1 names and pins them.
+. (Join-Path $repo 'package\bin\libraries.ps1')
+foreach ($set in Get-LibrarySets) {
+    foreach ($file in $set.files.Keys) {
+        $at = Join-Path $Runtime "$($set.name)\$file"
+        if (-not (Test-Path -LiteralPath $at)) { throw "missing: $at" }
+        $pin = $set.files[$file]
+        if ($pin) {
+            $hash = (Get-FileHash -LiteralPath $at -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($hash -ne $pin) { throw "$at is not the published file (sha256 $hash, not $pin)" }
+        } else {
+            $sig = Get-AuthenticodeSignature -LiteralPath $at
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'CN=NVIDIA Corporation') {
+                throw "$at has no valid NVIDIA signature ($($sig.Status))"
+            }
+        }
+        $runtimeFiles += "$($set.name)\$file"
+    }
+}
+foreach ($f in @($Exe) + ($runtimeFiles | ForEach-Object { Join-Path $Runtime $_ })) {
+    if (-not (Test-Path -LiteralPath $f)) { throw "missing: $f" }
+}
+if (-not @(Get-ChildItem -LiteralPath $shaders -Filter *.dxil -ErrorAction SilentlyContinue).Count) {
+    throw "no compiled replacement shaders in ${shaders}: build vcrr first"
+}
+
+$name = "vcrr-v$Version-windows-nvidia-FULL"
+$dist = Join-Path $repo 'dist'
+# Unpacked, the zip is one folder, VCRR\.
+$work = Join-Path $dist "$name.tmp"
+$stage = Join-Path $work 'VCRR'
+if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+New-Item -ItemType Directory -Force $stage | Out-Null
+Copy-Item -Path (Join-Path $repo 'package\*') -Destination $stage -Recurse
+New-Item -ItemType Directory -Force (Join-Path $stage 'bin\D3D12'), (Join-Path $stage 'bin\shader-replace'), (Join-Path $stage 'bin\dlss'), (Join-Path $stage 'bin\streamline'), (Join-Path $stage 'bin\fsr') | Out-Null
+Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $stage 'LICENSE.txt')
+Copy-Item -LiteralPath $Exe -Destination (Join-Path $stage 'bin\vcrr.exe')
+Copy-Item -Path (Join-Path $shaders '*') -Destination (Join-Path $stage 'bin\shader-replace') -Recurse
+foreach ($f in $runtimeFiles) { Copy-Item -LiteralPath (Join-Path $Runtime $f) -Destination (Join-Path $stage "bin\$f") }
+
+$commit = (& git -C $repo rev-parse --short HEAD).Trim()
+$dirty = @(& git -C $repo status --porcelain --untracked-files=no).Count
+$exeHash = (Get-FileHash -LiteralPath $Exe -Algorithm SHA256).Hash.ToLowerInvariant()
+@(
+    "VCRR v$Version (Windows, NVIDIA)"
+    "commit $commit$(if ($dirty) { " with $dirty uncommitted files" })"
+    "packed $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
+    "bin\vcrr.exe sha256 $exeHash"
+) | Set-Content -LiteralPath (Join-Path $stage 'BUILD.txt') -Encoding UTF8
+
+$zip = Join-Path $dist "$name.zip"
+if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+# Entries named with forward slashes, as the zip format has them (Windows PowerShell's
+# Compress-Archive writes backslashes, which other unpackers take as part of the name).
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+$archive = [System.IO.Compression.ZipFile]::Open($zip, 'Create')
+try {
+    foreach ($file in Get-ChildItem -LiteralPath $stage -Recurse -File) {
+        $entry = 'VCRR/' + $file.FullName.Substring($stage.Length + 1).Replace('\', '/')
+        $null = [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $entry, 'Optimal')
+    }
+} finally {
+    $archive.Dispose()
+}
+$zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+"$zipHash  $name.zip" | Set-Content -LiteralPath "$zip.sha256" -Encoding ASCII
+Remove-Item -LiteralPath $work -Recurse -Force
+Write-Host "$zip"
+Write-Host "sha256 $zipHash"

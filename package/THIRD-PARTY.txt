@@ -1,0 +1,31 @@
+Libraries in bin\ that are not VCRR's own. Each is its maker's unmodified file, redistributed
+under that maker's license; the license texts are at the addresses below.
+
+bin\dlss\nvngx_dlss.dll
+    NVIDIA DLSS 310.9.16, from https://github.com/NVIDIA/DLSS (lib/Windows_x86_64/rel).
+    NVIDIA RTX SDKs license: https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt
+    DLSS is a trademark of NVIDIA Corporation.
+
+bin\streamline\ (sl.interposer.dll, sl.common.dll, sl.dlss_g.dll, sl.reflex.dll, sl.pcl.dll,
+nvngx_dlssg.dll)
+    NVIDIA Streamline 2.14.16, from https://github.com/NVIDIA-RTX/Streamline/releases (bin/x64).
+    License: https://github.com/NVIDIA-RTX/Streamline/blob/main/license.txt
+    nvngx_dlssg.dll (DLSS Frame Generation) under the NVIDIA RTX SDKs license as above.
+
+bin\fsr\ (amd_fidelityfx_loader_dx12.dll, amd_fidelityfx_upscaler_dx12.dll,
+amd_fidelityfx_framegeneration_dx12.dll)
+    AMD FidelityFX SDK 2.4.0, from https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK
+    (Kits/FidelityFX/signedbin). MIT license:
+    https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/main/LICENSE.txt
+
+bin\D3D12\ (D3D12Core.dll, d3d12SDKLayers.dll)
+    Microsoft DirectX 12 Agility SDK 1.620.2, the NuGet package Microsoft.Direct3D.D3D12.
+    Redistributable under its license: https://www.nuget.org/packages/Microsoft.Direct3D.D3D12
+
+bin\SDL3.dll
+    SDL 3, https://github.com/libsdl-org/SDL. zlib license.
+
+bin\vcruntime140.dll, bin\vcruntime140_1.dll, bin\msvcp140.dll
+    Microsoft Visual C++ Redistributable, redistributable under the Visual Studio license terms.
+
+VCRR does not carry the game or any of its files.

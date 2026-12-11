@@ -5855,6 +5855,7 @@ impl State {
         let title = |k: u32| (k < in_heap).then_some(first + k);
         let handle = |k: u32| table + u64::from(k) * 32;
         if !stands {
+            let _build = vcrr_tracy::zone_fine!("stand: build");
             // Built from the list of the fill before at this root slot
             // ([`Built`]), where that list would stand now but for the new
             // fill: it stood when this fill was bound, in the same part of
@@ -5878,7 +5879,9 @@ impl State {
             std::mem::swap(&mut built.bytes, &mut built.before_bytes);
             built.entries.clear();
             built.bytes.clear();
+            let layout_read = vcrr_tracy::zone_fine!("build: layout");
             let count = tablefill::entries(described, &mut built.entries)?;
+            drop(layout_read);
             if from_before
                 && built.entries.len() == built.before.len()
                 && (built.records.len() != built.entries.len()
@@ -5963,7 +5966,11 @@ impl State {
                 if from_before {
                     built.found[k as usize / 64] |= 1 << (k % 64);
                 }
-                let entry = match title(k).and_then(|_| bytes_word(list, host, handle(k))) {
+                let as_bytes = vcrr_tracy::zone_fine!("build: bytes word");
+                let bytes = title(k).and_then(|_| bytes_word(list, host, handle(k)));
+                drop(as_bytes);
+                let _entry = vcrr_tracy::zone_fine!("build: entry");
+                let entry = match bytes {
                     Some(word) => {
                         built.bytes.push(slot);
                         Entry { word, owed: false, lasts: Lasts::List, own: Own::Place }
@@ -5978,6 +5985,7 @@ impl State {
                 built.records[i] = record;
                 built.entries[i] = walked(e, &entry);
             }
+            let _put = vcrr_tracy::zone_fine!("build: owe and put");
             built.owe();
             if changed {
                 (built.chunk, built.offset) = self.put(list, heap_key, host, &built.words)?;
@@ -6003,6 +6011,7 @@ impl State {
             // (a staged view's slot moved) is written with the rest anew, as
             // the draws recorded before read the list where it lies.
             tablefill::add(N::Retaken, 1);
+            let _retake = vcrr_tracy::zone_fine!("stand: retake");
             let mut changed = false;
             for e in &mut built.entries {
                 let k = *e & tablefill::INDEX;
@@ -6069,6 +6078,7 @@ impl State {
         }
         // The work owed by the entries this stage reads: those it names,
         // then those the bind selects beside them.
+        let _owed = vcrr_tracy::zone_fine!("stand: owed reads");
         let mut worked = 0;
         let mut work = |state: &mut Self, built: &mut Built, k: u32| {
             let i = usize::from(built.at[k as usize]) - 1;

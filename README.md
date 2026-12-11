@@ -43,33 +43,39 @@ after numbers.
 ## Where it stands
 
 Measured by the maintainer on an **RTX 4060 Laptop (8 GB) with a Ryzen 7 8845HS**, Series S
-profile, the same 4.5-minute drive through the city, alternating runs:
+profile at 1920x1080, a scripted 10-minute drive through the city:
 
-| Build | Average fps | Frames over 100 ms |
-|---|---|---|
-| Plain release build | 23.0 | 25 per run |
-| **VCRR fast build** (whole-program optimized, AVX2) | **24.9** | **7 per run** |
+| Build | Average fps | Slowest 10% of 5-s windows | 99th percentile frame |
+|---|---|---|---|
+| VCRR before v0.1.0 (stream budget 2500 MB) | 21.4 to 24.1 | 18.8 to 22.8 fps | 54 to 87 ms |
+| **VCRR v0.1.0** (stream budget picked for the card, 3300 MB) | **25.7** | **24.6 fps** | **47 ms** |
 
-The frame is held back by how fast the processor records the graphics work (one lighting pass
-is recorded on a single thread for about 21 ms of every frame). That is what VCRR works on next.
+Run-to-run noise is about 1 fps. The frame is held back by how fast the processor records the
+graphics work (one lighting pass is recorded on a single thread for about 20 ms of every frame),
+and the card is busy about 86% of the time. That is what VCRR works on next.
 
 ## Quick start
 
-1. **Extract the VCRR package** (the `Vcrr\` folder with `configure.cmd`, `series-s.cmd`,
-   `series-x.cmd` and `bin\vcrr.exe`).
-2. **Run `configure.cmd`** and select your unpacked game folder.
-3. **NVIDIA: set the shader heap once.** From an Administrator PowerShell in that folder:
+1. **Download and extract the VCRR package** from [Releases](https://github.com/sh4rron/vcrr/releases)
+   (`vcrr-vX.Y.Z-windows-nvidia-FULL.zip`: the `VCRR\` folder with `configure.cmd`,
+   `series-s.cmd`, `series-x.cmd` and `bin\vcrr.exe`).
+2. **Run `series-s.cmd`** (8 GB cards) or `series-x.cmd`. The first launch asks for your
+   unpacked game folder and the output size, and on NVIDIA sets the driver's shader heap for
+   `vcrr.exe` (Windows asks for administrator rights once). DLSS, Streamline and FSR come in the
+   package: nothing to download.
+3. **If the shader heap was not set** (you said no, or the game ends with `0x887A0005` a few
+   minutes in), set it by hand from an Administrator PowerShell in that folder:
    ```powershell
-   .\bin\vcrr.exe nv-profile --mb 2048
+   .\bin\vcrr.exe nv-profile --mb 1024
    ```
-   Use `--mb 1024` on 8–10 GB cards. **Coming from larp or another fork?** Run it again: the
-   driver's profile belongs to an executable by its name, so one made for `larp.exe` does not
-   cover `vcrr.exe`. Without it the driver keeps its 512 MiB heap and the game ends with
-   `0x887A0005` a few minutes in. `.\bin\vcrr.exe nv-profile` (no admin needed) shows what is set.
-4. **Laptops:** in **Windows Settings > System > Display > Graphics**, add `Vcrr\bin\vcrr.exe`
+   **Coming from larp or another fork?** The driver's profile belongs to an executable by its
+   name, so one made for `larp.exe` does not cover `vcrr.exe`. `.\bin\vcrr.exe nv-profile` (no
+   admin needed) shows what is set.
+4. **Laptops:** in **Windows Settings > System > Display > Graphics**, add `VCRR\bin\vcrr.exe`
    and set it to **High performance**.
-5. **Start `series-s.cmd`** (8–12 GB of video memory) or **`series-x.cmd`** (16 GB+), and wait for
-   the shader counter at the top of the window to reach 100 %: input is held until then.
+5. **On the first launch, wait** for the shader counter at the top of the window to reach
+   100 %: input is held until then. `series-s.cmd` suits 8 to 12 GB of video memory,
+   `series-x.cmd` 16 GB and more.
 
 Coming from an older build? Settings, saves and the shader cache carry over: old `LARP_*`
 variables are still read (as the `VCRR_*` they became), and settings exported by older builds
