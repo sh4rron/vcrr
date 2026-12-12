@@ -1341,6 +1341,10 @@ fn wake_decoder() {
                     // SAFETY: this thread's own priority.
                     unsafe { SetThreadPriority(GetCurrentThread(), priority) };
                 }
+                #[cfg(windows)]
+                if priority > 0 {
+                    pro_audio();
+                }
                 let mut busy = Vec::new();
                 loop {
                     DIRTY.store(false, Ordering::SeqCst);
@@ -1367,6 +1371,26 @@ fn wake_decoder() {
     if PARKED.load(Ordering::SeqCst) && PARKED.swap(false, Ordering::AcqRel) {
         thread.unpark();
     }
+}
+
+/// Joins the calling thread to the multimedia scheduler's "Pro Audio"
+/// task, as audio engines' threads do: the scheduler then gives it the CPU
+/// in its short slices ahead of the many below- and above-normal threads of
+/// the GPU's helpers and the title, so a voice's output ring is refilled on
+/// time even when every core is busy. Said in the log; where `avrt.dll`
+/// refuses, the thread keeps its plain priority.
+#[cfg(windows)]
+fn pro_audio() {
+    let joined = crate::host::function("avrt.dll", "AvSetMmThreadCharacteristicsW").is_some_and(|address| {
+        type Join = unsafe extern "system" fn(*const u16, *mut u32) -> *mut c_void;
+        let name: Vec<u16> = "Pro Audio\0".encode_utf16().collect();
+        let mut index = 0u32;
+        // SAFETY: the host's export with this signature; `name` is
+        // NUL-terminated and outlives the call; the task stays joined for the
+        // thread's life, which is the run's.
+        unsafe { !std::mem::transmute::<usize, Join>(address)(name.as_ptr(), &mut index).is_null() }
+    });
+    tracing::info!(joined, "XMA decoder: multimedia scheduler task Pro Audio");
 }
 
 /// The decoder thread `spawned`, if it started. One that did not start is
