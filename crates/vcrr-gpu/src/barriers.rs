@@ -182,6 +182,53 @@ struct TextureRecord {
 }
 /// A texture barrier's first mip level when it names every subresource.
 const ALL_SUBRESOURCES: u32 = u32::MAX;
+
+/// A title call's barrier groups with their records, copied at the call
+/// for a replay later (`crate::list::defer`): the title may reuse its
+/// batch as soon as the call returns.
+pub(crate) struct OwnedGroups {
+    groups: Vec<Group>,
+    /// Each group's records (8-byte aligned).
+    _records: Vec<Vec<u64>>,
+}
+
+impl OwnedGroups {
+    /// A copy of `count` groups at `groups`. Groups [`read`] would not read
+    /// keep a null record pointer, which it reads the same (all access).
+    pub(crate) fn copy(count: u32, groups: *const u8) -> Self {
+        let mut owned = Self { groups: Vec::new(), _records: Vec::new() };
+        if groups.is_null() || count > MOST_GROUPS {
+            return owned;
+        }
+        // SAFETY: the title passes `count` groups.
+        let title = unsafe { std::slice::from_raw_parts(groups.cast::<Group>(), count as usize) };
+        for g in title {
+            let size = match g.kind {
+                GROUP_TEXTURE => size_of::<TextureRecord>(),
+                GROUP_BUFFER => size_of::<BufferRecord>(),
+                0 => size_of::<Global>(),
+                _ => 0,
+            };
+            if size == 0 || g.records.is_null() || g.count == 0 || g.count > MOST_RECORDS {
+                owned.groups.push(Group { kind: g.kind, count: g.count, records: std::ptr::null() });
+                continue;
+            }
+            let bytes = size * g.count as usize;
+            let mut words = vec![0u64; bytes / 8];
+            // SAFETY: the group holds `count` records of `size` bytes.
+            unsafe { std::ptr::copy_nonoverlapping(g.records, words.as_mut_ptr().cast::<u8>(), bytes) };
+            owned.groups.push(Group { kind: g.kind, count: g.count, records: words.as_ptr().cast() });
+            owned._records.push(words);
+        }
+        owned
+    }
+
+    /// The copy as the title's call passed it: (count, groups); null
+    /// groups where the call's were not read.
+    pub(crate) fn as_call(&self, count: u32) -> (u32, *const u8) {
+        if self.groups.is_empty() { (count, std::ptr::null()) } else { (self.groups.len() as u32, self.groups.as_ptr().cast()) }
+    }
+}
 const _: () = assert!(size_of::<Group>() == 16);
 const _: () = assert!(size_of::<BufferRecord>() == 40);
 const _: () = assert!(size_of::<TextureRecord>() == 64);

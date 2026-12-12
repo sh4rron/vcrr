@@ -43,16 +43,26 @@ after numbers.
 ## Where it stands
 
 Measured by the maintainer on an **RTX 4060 Laptop (8 GB) with a Ryzen 7 8845HS**, Series S
-profile at 1920x1080, a scripted 10-minute drive through the city:
+profile at 1920x1080, a scripted 10-minute drive through the city. The fps is frames the game
+renders (generated frames not counted):
 
 | Build | Average fps | Slowest 10% of 5-s windows | 99th percentile frame |
 |---|---|---|---|
 | VCRR before v0.1.0 (stream budget 2500 MB) | 21.4 to 24.1 | 18.8 to 22.8 fps | 54 to 87 ms |
-| **VCRR v0.1.0** (stream budget picked for the card, 3300 MB) | **25.7** | **24.6 fps** | **47 ms** |
+| VCRR v0.1.0 (stream budget picked for the card, 3300 MB), laptop in Hybrid GPU mode | 25.7 | 24.6 fps | 47 ms |
+| VCRR v0.1.0, laptop in dGPU mode | 26.2 | 24.8 fps | 46.5 ms |
+| **In development: deferred translation** (dGPU mode) | **28.5 to 29.0** | **26.6 fps** | **42 to 43 ms** |
+| In development, DLSS Quality, no frame generation, no Reflex sleep before the game tick | **29.3** | **26.9 fps** | **36.9 ms** |
 
-Run-to-run noise is about 1 fps. The frame is held back by how fast the processor records the
-graphics work (one lighting pass is recorded on a single thread for about 20 ms of every frame),
-and the card is busy about 86% of the time. That is what VCRR works on next.
+Run-to-run noise is about 1 fps. All rows but the last used DLSS Balanced with 2x frame
+generation; DLSS Quality without frame generation costs about 0.6 fps and gives a sharper
+picture. Deferred translation is not in a release yet.
+
+Deferred translation moves the recording of the game's graphics work off the game's own threads
+onto replay threads. Cutting the work still left on the game's threads seven-fold did not change
+the frame rate, so recording is no longer what holds the frame back. The card's queues are now
+occupied about 99% of the time, and earlier card timings showed much of that is waiting rather
+than drawing (about 16 ms of real work in a 42 ms frame). That is what VCRR works on next.
 
 ## Quick start
 

@@ -136,6 +136,8 @@ struct List {
     /// (`cut` / `end_at_write`) preserve the event stack on the replacement host
     /// list and excess `EndEvent`s consume overflowed `BeginEvent`s first.
     open_events: std::sync::Mutex<OpenEvents>,
+    /// Calls captured for a replay later (`defer`, `VCRR_DEFER`).
+    deferred: defer::Queue,
 }
 
 #[derive(Default)]
@@ -154,6 +156,209 @@ impl OpenEvents {
 impl Drop for List {
     fn drop(&mut self) {
         crate::dlssfg::discard_recording(std::ptr::from_ref(self).cast());
+    }
+}
+
+/// Deferred translation (design 2026-12-11, `VCRR_DEFER`): the title's
+/// draw-state and draw calls are captured with their arguments and run
+/// later through the same code, so the title's recording threads spend
+/// little time in ours. A list's captured calls run at its close on one
+/// of a few replay threads, or on the calling thread at once when anything
+/// else needs the list (its host list, a cut, a submission, a reset):
+/// [`settle`]. The order of a list's calls is kept. What a call names in
+/// the title's memory (descriptor tables, upload memory, buffers) must stay
+/// as it is until the card runs the list, so reading it before submission
+/// reads what the card would; what it passes by pointer is copied when
+/// captured.
+pub(crate) mod defer {
+    use super::{List, This};
+    use crate::draw::State;
+    use crate::host::HostList;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Condvar, Mutex, OnceLock, mpsc};
+
+    type OpFn = dyn FnOnce(&HostList, &mut State);
+    /// A captured call. Its pointers name title objects and memory that
+    /// live until the list has run, and only one thread runs a list's calls
+    /// at a time.
+    struct Op(Box<OpFn>);
+    // SAFETY: see `Op`.
+    unsafe impl Send for Op {}
+
+    #[derive(Default)]
+    struct Inner {
+        ops: Vec<Op>,
+        /// A replay thread runs the list's calls and its close.
+        on_worker: bool,
+    }
+
+    #[derive(Default)]
+    pub(crate) struct Queue {
+        /// Calls are captured or a replay thread has the list.
+        has: AtomicBool,
+        inner: Mutex<Inner>,
+        idle: Condvar,
+    }
+
+    pub(crate) fn on() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            let on = vcrr_core::switch::on("VCRR_DEFER");
+            if on {
+                tracing::info!(workers = WORKERS, "command lists: deferred translation on (VCRR_DEFER)");
+            }
+            on
+        })
+    }
+
+    const WORKERS: usize = 4;
+    static INLINE: AtomicU64 = AtomicU64::new(0);
+    static ON_WORKER: AtomicU64 = AtomicU64::new(0);
+    static CLOSED_LATER: AtomicU64 = AtomicU64::new(0);
+    /// Calls run at once, by the line of list.rs that settled them (probe).
+    static BY_LINE: Mutex<std::collections::BTreeMap<u32, u64>> = Mutex::new(std::collections::BTreeMap::new());
+
+    std::thread_local! {
+        /// The list this thread replays now: a settle of it from inside its
+        /// own calls returns at once.
+        static REPLAYING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Captures `f` for the list `this`, or runs it now when deferral is
+    /// off.
+    pub(crate) fn capture(this: This, f: impl FnOnce(&HostList, &mut State) + 'static) {
+        if !on() {
+            super::with_state(this, f);
+            return;
+        }
+        if this.is_null() {
+            return;
+        }
+        // SAFETY: the title passes one of our lists; it records on one
+        // thread at a time.
+        let list = unsafe { &*this.cast::<List>() };
+        if list.host.is_none() {
+            return;
+        }
+        let mut inner = list.deferred.inner.lock().unwrap_or_else(|e| e.into_inner());
+        debug_assert!(!inner.on_worker);
+        inner.ops.push(Op(Box::new(f)));
+        list.deferred.has.store(true, Ordering::Release);
+    }
+
+    fn run(list: &List, ops: Vec<Op>) {
+        let Some(host) = list.host.as_ref() else { return };
+        let prev = REPLAYING.replace(std::ptr::from_ref(list) as usize);
+        {
+            let mut state = list.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.mark_used();
+            for op in ops {
+                (op.0)(host, &mut state);
+            }
+        }
+        REPLAYING.set(prev);
+    }
+
+    /// Runs the list's captured calls now, after waiting for a replay
+    /// thread that has it.
+    #[track_caller]
+    pub(super) fn settle(list: &List) {
+        if !list.deferred.has.load(Ordering::Acquire) || REPLAYING.get() == std::ptr::from_ref(list) as usize {
+            return;
+        }
+        let mut inner = list.deferred.inner.lock().unwrap_or_else(|e| e.into_inner());
+        while inner.on_worker {
+            inner = list.deferred.idle.wait(inner).unwrap_or_else(|e| e.into_inner());
+        }
+        let ops = std::mem::take(&mut inner.ops);
+        list.deferred.has.store(false, Ordering::Release);
+        drop(inner);
+        if !ops.is_empty() {
+            let _zone = vcrr_tracy::zone_fine!("defer: settle");
+            INLINE.fetch_add(ops.len() as u64, Ordering::Relaxed);
+            let at = std::panic::Location::caller().line();
+            *BY_LINE.lock().unwrap_or_else(|e| e.into_inner()).entry(at).or_default() += ops.len() as u64;
+            run(list, ops);
+        }
+    }
+
+    /// At the title's close of `this`: hands its captured calls and its
+    /// close to a replay thread. False when there is nothing captured.
+    pub(crate) fn close_later(this: This) -> bool {
+        if !on() {
+            return false;
+        }
+        // SAFETY: the title passes one of our lists.
+        let list = unsafe { &*this.cast::<List>() };
+        {
+            let mut inner = list.deferred.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.ops.is_empty() || inner.on_worker {
+                return false;
+            }
+            inner.on_worker = true;
+            list.deferred.has.store(true, Ordering::Release);
+        }
+        CLOSED_LATER.fetch_add(1, Ordering::Relaxed);
+        let sent = pool().lock().unwrap_or_else(|e| e.into_inner()).send(this as usize);
+        if sent.is_err() {
+            replay(this as usize);
+        }
+        true
+    }
+
+    fn replay(at: usize) {
+        let _zone = vcrr_tracy::zone!("defer: replay");
+        // SAFETY: a list handed over at its close; the title neither
+        // records, submits, resets nor releases it before `settle` returns.
+        let list = unsafe { &*(at as *const List) };
+        let ops = std::mem::take(&mut list.deferred.inner.lock().unwrap_or_else(|e| e.into_inner()).ops);
+        ON_WORKER.fetch_add(ops.len() as u64, Ordering::Relaxed);
+        run(list, ops);
+        super::close_now(list);
+        let mut inner = list.deferred.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.on_worker = false;
+        list.deferred.has.store(false, Ordering::Release);
+        drop(inner);
+        list.deferred.idle.notify_all();
+    }
+
+    fn pool() -> &'static Mutex<mpsc::Sender<usize>> {
+        static POOL: OnceLock<Mutex<mpsc::Sender<usize>>> = OnceLock::new();
+        POOL.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<usize>();
+            let rx = std::sync::Arc::new(Mutex::new(rx));
+            for i in 0..WORKERS {
+                let rx = rx.clone();
+                let _ = std::thread::Builder::new().name(format!("vcrr replay {i}")).spawn(move || {
+                    vcrr_tracy::title_thread_name("vcrr: replays lists");
+                    loop {
+                        let job = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                        match job {
+                            Ok(at) => replay(at),
+                            Err(_) => return,
+                        }
+                    }
+                });
+            }
+            Mutex::new(tx)
+        })
+    }
+
+    /// The window's line, per frame.
+    pub(crate) fn report(frames: f64) {
+        if !on() || frames <= 0.0 {
+            return;
+        }
+        let inline = INLINE.swap(0, Ordering::Relaxed) as f64 / frames;
+        let worker = ON_WORKER.swap(0, Ordering::Relaxed) as f64 / frames;
+        let lists = CLOSED_LATER.swap(0, Ordering::Relaxed) as f64 / frames;
+        let mut by: Vec<(u32, u64)> = std::mem::take(&mut *BY_LINE.lock().unwrap_or_else(|e| e.into_inner())).into_iter().collect();
+        by.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+        let by: Vec<String> = by.iter().take(10).map(|(l, n)| format!("line {l}: {:.0}", *n as f64 / frames)).collect();
+        tracing::info!(
+            "deferred translation per frame: {worker:.0} calls on replay threads ({lists:.0} lists), {inline:.0} run at once on the title's thread; settled by {}",
+            by.join(", ")
+        );
     }
 }
 
@@ -205,6 +410,7 @@ pub(crate) fn tables_done(lists: &[This]) {
         }
         // SAFETY: the title passes our lists.
         let list = unsafe { &*this.cast::<List>() };
+        defer::settle(list);
         if !waits_in(list) {
             list.state.lock().unwrap_or_else(|e| e.into_inner()).tables_done();
         }
@@ -222,18 +428,22 @@ pub(crate) fn host_parts(this: This) -> Vec<usize> {
     // SAFETY: the title passes one of our lists, closed: nothing records
     // into it.
     let list = unsafe { &*this.cast::<List>() };
+    defer::settle(list);
     (list.earlier.iter().map(|p| &p.host).chain(list.host.as_ref()))
         .map(|h| h.list.as_raw() as usize)
         .collect()
 }
 
 /// The host list behind a title list, if there is a host GPU.
+#[track_caller]
 pub(crate) fn host_list<'a>(this: This) -> Option<&'a crate::host::HostList> {
     if this.is_null() {
         return None;
     }
     // SAFETY: the title passes one of our lists.
-    unsafe { (*this.cast::<List>()).host.as_ref() }
+    let list = unsafe { &*this.cast::<List>() };
+    defer::settle(list);
+    list.host.as_ref()
 }
 
 /// All the host lists a closed title list was recorded into, in order: its
@@ -247,6 +457,7 @@ pub(crate) fn host_lists_of<'a>(this: This) -> Vec<&'a crate::host::HostList> {
     // SAFETY: the title passes one of our lists, closed: nothing records
     // into it.
     let list = unsafe { &*this.cast::<List>() };
+    defer::settle(list);
     list.earlier.iter().map(|p| &p.host).chain(list.host.as_ref()).collect()
 }
 
@@ -268,6 +479,7 @@ pub(crate) fn with_recording<R>(
     }
     // SAFETY: one of our lists, by its table.
     let list = unsafe { &*this.cast::<List>() };
+    defer::settle(list);
     let host = list.host.as_ref()?;
     let mut state = list.state.lock().unwrap_or_else(|e| e.into_inner());
     state.mark_used();
@@ -502,6 +714,7 @@ fn cut_with(
     // SAFETY: the title passes one of our lists; a list is recorded by one
     // thread at a time and is not submitted while it records.
     let list = unsafe { &mut *this.cast_mut().cast::<List>() };
+    defer::settle(list);
     let Some(current) = list.host.as_ref() else {
         return;
     };
@@ -610,6 +823,7 @@ fn end_at_write_with(
     // SAFETY: the title passes one of our lists; a list is recorded by one
     // thread at a time and is not submitted while it records.
     let list = unsafe { &mut *this.cast_mut().cast::<List>() };
+    defer::settle(list);
     let Some(current) = list.host.as_ref() else {
         return;
     };
@@ -676,7 +890,9 @@ pub(crate) fn cut_list(this: This) -> bool {
     }
     // SAFETY: one of our lists, closed and submitted: nothing records
     // into it.
-    waits_in(unsafe { &*this.cast::<List>() })
+    let list = unsafe { &*this.cast::<List>() };
+    defer::settle(list);
+    waits_in(list)
 }
 
 /// What a queue is given for submitted lists that were cut at their waits:
@@ -724,6 +940,7 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
         // SAFETY: one of our lists, closed and submitted: nothing records
         // into it until the title resets it.
         let list = unsafe { &mut *this.cast_mut().cast::<List>() };
+        defer::settle(list);
         let Some(host) = list.host.replace(fresh) else {
             continue;
         };
@@ -819,6 +1036,7 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
         // SAFETY: one of our lists, closed and submitted: nothing records
         // into it until the title resets it.
         let list = unsafe { &mut *this.cast_mut().cast::<List>() };
+        defer::settle(list);
         let Some(host) = list.host.replace(fresh) else {
             continue;
         };
@@ -949,6 +1167,7 @@ fn new_list(
         worked: std::sync::atomic::AtomicBool::new(false),
         syncs: std::sync::atomic::AtomicU32::new(0),
         open_events: std::sync::Mutex::new(OpenEvents::default()),
+        deferred: Default::default(),
     });
     object::hand_out(LIST, list, iid, &LIST_IIDS, out)
 }
@@ -969,6 +1188,10 @@ extern "system" fn list_query(this: This, iid: *const Iid, out: *mut This) -> HR
     object::answer(LIST, iid, object::is(iid, &LIST_IIDS).then_some(this), out)
 }
 extern "system" fn list_release(this: This) -> u32 {
+    if !this.is_null() {
+        // SAFETY: one of our lists, alive until this release.
+        defer::settle(unsafe { &*this.cast::<List>() });
+    }
     object::release_boxed::<List>(this)
 }
 extern "system" fn list_type(this: This) -> u32 {
@@ -977,15 +1200,31 @@ extern "system" fn list_type(this: This) -> u32 {
 }
 extern "system" fn close(this: This) -> HRESULT {
     let _zone = vcrr_tracy::zone!("list: close");
-    if let Some(host) = host_list(this) {
+    if this.is_null() {
+        return S_OK;
+    }
+    // SAFETY: the title passes one of our lists.
+    let list = unsafe { &*this.cast::<List>() };
+    if !defer::close_later(this) {
+        defer::settle(list);
+        close_now(list);
+    }
+    S_OK
+}
+/// The end of a list's recording: after its deferred calls, if any.
+fn close_now(list: &List) {
+    if let Some(host) = list.host.as_ref() {
         crate::descriptor::host::clear_list_memo(std::ptr::from_ref(host) as usize);
         host.close();
     }
-    S_OK
 }
 extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT {
     if allocator.is_null() {
         return E_INVALIDARG;
+    }
+    if !this.is_null() {
+        // SAFETY: the title passes one of our lists.
+        defer::settle(unsafe { &*this.cast::<List>() });
     }
     vcrr_tracy::title_thread_name("title: records lists");
     let _zone = vcrr_tracy::zone!("list: reset");
@@ -1000,6 +1239,7 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
         // SAFETY: the title passes one of our lists, and neither records
         // into it nor submits it during its reset.
         let list = unsafe { &mut *this.cast_mut().cast::<List>() };
+        defer::settle(list);
         list.earlier.clear();
         list.gate.clear();
         list.taken.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -1152,43 +1392,54 @@ const UAV_BARRIER: Barrier = Barrier {
 /// Returns the console's barrier "actions" (none).
 extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> u32 {
     let _zone = vcrr_tracy::zone_fine!("list: barrier");
+    if defer::on() {
+        if !barriers.is_null() && count > 0 {
+            // SAFETY: the title passes `count` barriers, copied as they are.
+            let copy: Vec<Barrier> = unsafe { std::slice::from_raw_parts(barriers, count as usize) }.to_vec();
+            defer::capture(this, move |list, _| barrier_on(list, &copy));
+        }
+        return 0;
+    }
     if let Some(list) = host_list(this)
         && !barriers.is_null()
     {
         // SAFETY: the title passes `count` barriers.
-        let barriers = unsafe { std::slice::from_raw_parts(barriers, count as usize) };
-        let mut host: Vec<Barrier> = barriers
-            .iter()
-            .filter_map(|b| host_barrier(list, b))
-            .collect();
-        // Buffers have host copies, not resources the barrier can name:
-        // a barrier on one waits for every shader write before it.
-        if barriers.iter().any(|b| {
-            b.kind != 1 && !b.first.is_null() && crate::resource::buffer_bytes(b.first).is_some()
-        }) {
-            host.push(UAV_BARRIER);
-            #[cfg(feature = "diagnostics")]
-            crate::copystat::add(crate::copystat::C::WaitsForBuffers, 1);
-        }
-        if !host.is_empty() {
-            list.noted_barrier();
-            #[cfg(feature = "diagnostics")]
-            crate::barriers::other_barrier(list);
-            use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER;
-            const _: () = assert!(size_of::<Barrier>() == size_of::<D3D12_RESOURCE_BARRIER>());
-            // SAFETY: the same layout; borrowed resource pointers, never
-            // released through this slice.
-            let host = unsafe {
-                std::slice::from_raw_parts(
-                    host.as_ptr().cast::<D3D12_RESOURCE_BARRIER>(),
-                    host.len(),
-                )
-            };
-            // SAFETY: an open list and live resources.
-            unsafe { list.list.ResourceBarrier(host) };
-        }
+        barrier_on(list, unsafe { std::slice::from_raw_parts(barriers, count as usize) });
     }
     0
+}
+/// The title's legacy barriers `barriers` recorded on `list`.
+fn barrier_on(list: &crate::host::HostList, barriers: &[Barrier]) {
+    let mut host: Vec<Barrier> = barriers
+        .iter()
+        .filter_map(|b| host_barrier(list, b))
+        .collect();
+    // Buffers have host copies, not resources the barrier can name:
+    // a barrier on one waits for every shader write before it.
+    if barriers.iter().any(|b| {
+        b.kind != 1 && !b.first.is_null() && crate::resource::buffer_bytes(b.first).is_some()
+    }) {
+        host.push(UAV_BARRIER);
+        #[cfg(feature = "diagnostics")]
+        crate::copystat::add(crate::copystat::C::WaitsForBuffers, 1);
+    }
+    if !host.is_empty() {
+        list.noted_barrier();
+        #[cfg(feature = "diagnostics")]
+        crate::barriers::other_barrier(list);
+        use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER;
+        const _: () = assert!(size_of::<Barrier>() == size_of::<D3D12_RESOURCE_BARRIER>());
+        // SAFETY: the same layout; borrowed resource pointers, never
+        // released through this slice.
+        let host = unsafe {
+            std::slice::from_raw_parts(
+                host.as_ptr().cast::<D3D12_RESOURCE_BARRIER>(),
+                host.len(),
+            )
+        };
+        // SAFETY: an open list and live resources.
+        unsafe { list.list.ResourceBarrier(host) };
+    }
 }
 
 /// A command of the title's about to be recorded into the list uses
@@ -2084,7 +2335,7 @@ static ALLOCATOR_FUNCTIONS: Table<24> = {
 extern "system" fn set_pipeline(this: This, pipeline: This) {
     let _zone = vcrr_tracy::zone_fine!("list: set pipeline");
     crate::pipeline::bound(pipeline);
-    with_state(this, |_, state| state.set_pipeline(pipeline));
+    defer::capture(this, move |_, state| state.set_pipeline(pipeline));
 }
 
 /// Pipeline syncs `(flags, control, address, size)`: the cache
@@ -2151,7 +2402,7 @@ extern "system" fn allocate_upload(this: This, size: u32, alignment: u32) -> *mu
     let uploads = unsafe { &(*this.cast::<List>()).uploads };
     // Moving the vector keeps its heap block where it is.
     uploads.lock().unwrap_or_else(|e| e.into_inner()).push(block);
-    with_state(this, |_, s| s.upload_block(at as u64, size));
+    defer::capture(this, move |_, s| s.upload_block(at as u64, size));
     at
 }
 
@@ -2163,7 +2414,8 @@ extern "system" fn ignored_state(_: This) {}
 /// The title's draw state (decision 0007, step 3), kept for its draws or
 /// set on the host list at once. Without a host GPU these do nothing.
 mod state {
-    use super::{This, with_state};
+    use super::This;
+    use super::defer::capture as with_state;
     use crate::draw::{IndexView, VertexView};
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT;
@@ -2178,7 +2430,7 @@ mod state {
     }
 
     pub(super) extern "system" fn topology(this: This, topology: u32) {
-        with_state(this, |list, s| s.set_topology(list, topology));
+        with_state(this, move |list, s| s.set_topology(list, topology));
     }
     pub(super) extern "system" fn viewports(
         this: This,
@@ -2187,39 +2439,47 @@ mod state {
     ) {
         // (Through the draw state, which keeps them for the host list
         // that continues this one after a cut: `State::replay`.)
-        with_state(this, |list, s| s.set_viewports(list, items(viewports, count)));
+        let viewports = items(viewports, count).to_vec();
+        with_state(this, move |list, s| s.set_viewports(list, &viewports));
     }
     pub(super) extern "system" fn scissors(this: This, count: u32, rects: *const RECT) {
-        with_state(this, |list, s| s.set_scissors(list, items(rects, count)));
+        let rects = items(rects, count).to_vec();
+        with_state(this, move |list, s| s.set_scissors(list, &rects));
     }
     pub(super) extern "system" fn blend_factor(this: This, factor: *const [f32; 4]) {
-        with_state(this, |list, s| {
-            // SAFETY: the title passes four floats or null.
-            s.set_blend_factor(list, unsafe { factor.as_ref() })
-        });
+        // SAFETY: the title passes four floats or null.
+        let factor = unsafe { factor.as_ref() }.copied();
+        with_state(this, move |list, s| s.set_blend_factor(list, factor.as_ref()));
     }
     pub(super) extern "system" fn stencil_ref(this: This, reference: u32) {
-        with_state(this, |list, s| s.set_stencil_ref(list, reference));
+        with_state(this, move |list, s| s.set_stencil_ref(list, reference));
     }
     pub(super) extern "system" fn depth_bounds(this: This, min: f32, max: f32) {
-        with_state(this, |list, s| s.set_depth_bounds(list, min, max));
+        with_state(this, move |list, s| s.set_depth_bounds(list, min, max));
     }
     pub(super) extern "system" fn quad_mask(this: This, mask: u64) {
-        with_state(this, |_, s| s.set_quad_mask(mask));
+        with_state(this, move |_, s| s.set_quad_mask(mask));
     }
     pub(super) extern "system" fn heaps(this: This, count: u32, heaps: *const This) {
-        with_state(this, |_, s| s.set_heaps(items(heaps, count)));
+        let heaps = items(heaps, count).to_vec();
+        with_state(this, move |_, s| s.set_heaps(&heaps));
     }
     pub(super) extern "system" fn compute_table(this: This, slot: u32, handle: u64) {
         let _zone = vcrr_tracy::zone_fine!("list: table");
-        with_state(this, |_, s| s.set_table(true, slot, handle));
+        let noted = if super::defer::on() { crate::tablefill::noted(handle) } else { None };
+        with_state(this, move |_, s| {
+            if super::defer::on() { s.set_table_noted(true, slot, handle, noted) } else { s.set_table(true, slot, handle) }
+        });
     }
     pub(super) extern "system" fn graphics_table(this: This, slot: u32, handle: u64) {
         let _zone = vcrr_tracy::zone_fine!("list: table");
-        with_state(this, |_, s| s.set_table(false, slot, handle));
+        let noted = if super::defer::on() { crate::tablefill::noted(handle) } else { None };
+        with_state(this, move |_, s| {
+            if super::defer::on() { s.set_table_noted(false, slot, handle, noted) } else { s.set_table(false, slot, handle) }
+        });
     }
     pub(super) extern "system" fn compute_constant(this: This, slot: u32, value: u32, offset: u32) {
-        with_state(this, |_, s| s.set_constants(true, slot, &[value], offset));
+        with_state(this, move |_, s| s.set_constants(true, slot, &[value], offset));
     }
     pub(super) extern "system" fn graphics_constant(
         this: This,
@@ -2227,7 +2487,7 @@ mod state {
         value: u32,
         offset: u32,
     ) {
-        with_state(this, |_, s| s.set_constants(false, slot, &[value], offset));
+        with_state(this, move |_, s| s.set_constants(false, slot, &[value], offset));
     }
     pub(super) extern "system" fn compute_constants(
         this: This,
@@ -2237,9 +2497,8 @@ mod state {
         offset: u32,
     ) {
         let _zone = vcrr_tracy::zone_fine!("list: constants");
-        with_state(this, |_, s| {
-            s.set_constants(true, slot, items(values, count), offset)
-        });
+        let values = items(values, count).to_vec();
+        with_state(this, move |_, s| s.set_constants(true, slot, &values, offset));
     }
     pub(super) extern "system" fn graphics_constants(
         this: This,
@@ -2249,22 +2508,21 @@ mod state {
         offset: u32,
     ) {
         let _zone = vcrr_tracy::zone_fine!("list: constants");
-        with_state(this, |_, s| {
-            s.set_constants(false, slot, items(values, count), offset)
-        });
+        let values = items(values, count).to_vec();
+        with_state(this, move |_, s| s.set_constants(false, slot, &values, offset));
     }
     /// Root constant buffer, shader resource and unordered access views.
     pub(super) extern "system" fn compute_view(this: This, slot: u32, address: u64) {
         let _zone = vcrr_tracy::zone_fine!("list: root view");
         #[cfg(feature = "diagnostics")]
         crate::writers::view(true, slot, address, false);
-        with_state(this, |_, s| s.set_view(true, slot, address, 0));
+        with_state(this, move |_, s| s.set_view(true, slot, address, 0));
     }
     pub(super) extern "system" fn graphics_view(this: This, slot: u32, address: u64) {
         let _zone = vcrr_tracy::zone_fine!("list: root view");
         #[cfg(feature = "diagnostics")]
         crate::writers::view(false, slot, address, false);
-        with_state(this, |_, s| s.set_view(false, slot, address, 0));
+        with_state(this, move |_, s| s.set_view(false, slot, address, 0));
     }
     /// The size the engine's setter stored for a root view bound now on
     /// this thread (`crate::rootsize::bound`; 0: none, and always 0 on a
@@ -2287,27 +2545,28 @@ mod state {
     pub(super) extern "system" fn compute_srv(this: This, slot: u32, address: u64) {
         let _zone = vcrr_tracy::zone_fine!("list: root view");
         let size = root_size(true, false, slot, address);
-        with_state(this, |_, s| s.set_view(true, slot, address, size));
+        with_state(this, move |_, s| s.set_view(true, slot, address, size));
     }
     pub(super) extern "system" fn graphics_srv(this: This, slot: u32, address: u64) {
         let _zone = vcrr_tracy::zone_fine!("list: root view");
         let size = root_size(false, false, slot, address);
-        with_state(this, |_, s| s.set_view(false, slot, address, size));
+        with_state(this, move |_, s| s.set_view(false, slot, address, size));
     }
     pub(super) extern "system" fn compute_uav(this: This, slot: u32, address: u64) {
         let _zone = vcrr_tracy::zone_fine!("list: root view");
         let size = root_size(true, true, slot, address);
-        with_state(this, |_, s| s.set_view(true, slot, address, size));
+        with_state(this, move |_, s| s.set_view(true, slot, address, size));
     }
     pub(super) extern "system" fn graphics_uav(this: This, slot: u32, address: u64) {
         let _zone = vcrr_tracy::zone_fine!("list: root view");
         let size = root_size(false, true, slot, address);
-        with_state(this, |_, s| s.set_view(false, slot, address, size));
+        with_state(this, move |_, s| s.set_view(false, slot, address, size));
     }
     pub(super) extern "system" fn index_buffer(this: This, view: *const IndexView) {
         let _zone = vcrr_tracy::zone_fine!("list: index buffer");
         // SAFETY: the title passes a view or null.
-        with_state(this, |_, s| s.set_index_buffer(unsafe { view.as_ref() }));
+        let view = unsafe { view.as_ref() }.copied();
+        with_state(this, move |_, s| s.set_index_buffer(view.as_ref()));
     }
     pub(super) extern "system" fn vertex_buffers(
         this: This,
@@ -2316,12 +2575,10 @@ mod state {
         views: *const VertexView,
     ) {
         let _zone = vcrr_tracy::zone_fine!("list: vertex buffers");
-        with_state(this, |_, s| {
-            if views.is_null() {
-                s.clear_vertex_buffers(start, count);
-            } else {
-                s.set_vertex_buffers(start, items(views, count));
-            }
+        let views = (!views.is_null()).then(|| items(views, count).to_vec());
+        with_state(this, move |_, s| match &views {
+            None => s.clear_vertex_buffers(start, count),
+            Some(views) => s.set_vertex_buffers(start, views),
         });
     }
     /// `(count, handles, one range, depth)`: with one range, the handles
@@ -2368,7 +2625,8 @@ mod state {
         };
         // SAFETY: the title passes a handle or null.
         let depth = unsafe { depth.as_ref() }.copied().unwrap_or(0);
-        with_state(this, |list, s| s.set_targets(list, &handles, depth));
+        let handles = handles.to_vec();
+        with_state(this, move |list, s| s.set_targets(list, &handles, depth));
     }
     pub(super) extern "system" fn draw(
         this: This,
@@ -2379,19 +2637,19 @@ mod state {
     ) {
         let _zone = vcrr_tracy::zone_fine!("list: draw");
         super::count_draw();
-        with_state(this, |list, s| {
+        with_state(this, move |list, s| {
             s.draw(list, vertices, instances, first, first_instance)
         });
     }
     pub(super) extern "system" fn dispatch(this: This, x: u32, y: u32, z: u32) {
         let _zone = vcrr_tracy::zone_fine!("list: dispatch");
         super::count_dispatch();
-        with_state(this, |list, s| s.dispatch(list, x, y, z, false));
+        with_state(this, move |list, s| s.dispatch(list, x, y, z, false));
     }
     /// `DispatchX`; `threads`: x, y and z count threads.
     pub(super) fn dispatch_x(this: This, x: u32, y: u32, z: u32, threads: bool) {
         super::count_dispatch();
-        with_state(this, |list, s| s.dispatch(list, x, y, z, threads));
+        with_state(this, move |list, s| s.dispatch(list, x, y, z, threads));
     }
     /// `DispatchMesh(x, y, z)` (the PC method of List6); the title's mesh
     /// programs take `x` groups only.
@@ -2402,7 +2660,7 @@ mod state {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!(x, y, z, "mesh dispatches: one with y or z groups; only x is run (said once)"));
         }
-        with_state(this, |list, s| s.dispatch_mesh(list, x));
+        with_state(this, move |list, s| s.dispatch_mesh(list, x));
     }
     /// `DispatchMeshX(x, flags, indirect arguments, payload)`.
     /// shortcut: dispatches whose group count is in GPU memory (indirect)
@@ -2421,7 +2679,7 @@ mod state {
             ONCE.call_once(|| tracing::warn!("mesh dispatches: an indirect one dropped (said once)"));
             return;
         }
-        with_state(this, |list, s| s.dispatch_mesh(list, x));
+        with_state(this, move |list, s| s.dispatch_mesh(list, x));
     }
     pub(super) extern "system" fn draw_indexed(
         this: This,
@@ -2433,7 +2691,7 @@ mod state {
     ) {
         let _zone = vcrr_tracy::zone_fine!("list: draw");
         super::count_draw();
-        with_state(this, |list, s| {
+        with_state(this, move |list, s| {
             s.draw_indexed(list, indices, instances, first, base, first_instance)
         });
     }
@@ -2478,6 +2736,19 @@ extern "system" fn execute_indirect(
         const DISPATCH: u32 = 2;
         const DISPATCH_SINGLE: u32 = 105;
         let kind = if *kind == DISPATCH_SINGLE { DISPATCH } else { *kind };
+        if defer::on() {
+            let args = args.to_vec();
+            defer::capture(this, move |list, s| {
+                let ran = s.execute_indirect(list, (kind, stride, max), address, counter);
+                if kind != DISPATCH {
+                    s.queried(list, ran);
+                }
+                if !ran {
+                    indirect_dropped(signature, stride, &args, max, Some(address), !count.is_null());
+                }
+            });
+            return;
+        }
         with_state(this, |list, s| {
             ran = s.execute_indirect(list, (kind, stride, max), address, counter);
             if kind != DISPATCH {
@@ -2495,6 +2766,11 @@ extern "system" fn execute_indirect(
     if ran {
         return;
     }
+    indirect_dropped(signature, stride, args, max, address, !count.is_null());
+}
+
+/// An indirect execution not run: counted, and said once per signature.
+fn indirect_dropped<A: std::fmt::Debug>(signature: This, stride: u32, args: &[A], max: u32, address: Option<u64>, counted: bool) {
     INDIRECT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     static SEEN: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -2505,7 +2781,7 @@ extern "system" fn execute_indirect(
             ?args,
             max,
             address = ?address.map(|a| format!("{a:#x}")),
-            counted = !count.is_null(),
+            counted,
             "indirect execution: dropped (said once per signature)"
         );
     }
@@ -2677,6 +2953,18 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     if count > 0 {
         crate::copystat::add(crate::copystat::C::WaitsForGroups, 1);
     }
+    if count > 0 && defer::on() {
+        let copy = crate::barriers::OwnedGroups::copy(count, groups);
+        defer::capture(this, move |list, _| {
+            let (count, groups) = copy.as_call(count);
+            let _orders = crate::barriers::title_groups(list, count, groups);
+            #[cfg(feature = "diagnostics")]
+            if _orders {
+                crate::barriers::title_ordered_indirect(list);
+            }
+        });
+        return;
+    }
     if count > 0
         && let Some(list) = host_list(this)
     {
@@ -2812,6 +3100,7 @@ fn apply_pix_marker_if(this: This, marker: crate::pix::DecodedMarker, forward: b
     }
     // SAFETY: `this` is non-null and points to one of our live `List`s.
     let list = unsafe { &*this.cast::<List>() };
+    defer::settle(list);
     let Some(host) = list.host.as_ref() else {
         return;
     };
@@ -3053,6 +3342,7 @@ mod pix_table_tests {
             worked: std::sync::atomic::AtomicBool::new(false),
             syncs: std::sync::atomic::AtomicU32::new(0),
             open_events: std::sync::Mutex::new(OpenEvents::default()),
+            deferred: Default::default(),
         })
     }
 
