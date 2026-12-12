@@ -17,6 +17,20 @@ pub fn on(name: &str) -> bool {
     value_on(name, std::env::var_os(name).as_deref())
 }
 
+/// Read the switch `name` for a feature that is on by default: off only for
+/// an off word (`0`, `off`, `false`, `no`, empty), on when unset, for an on
+/// word, and with a warning for any other value. Each call reads the
+/// variable again, so a caller that needs a fixed answer caches it.
+pub fn on_by_default(name: &str) -> bool {
+    value_on_by_default(name, std::env::var_os(name).as_deref())
+}
+
+/// Read a default-on switch from a value already read, as
+/// [`on_by_default`] does; `name` is only for the warning.
+fn value_on_by_default(name: &str, value: Option<&OsStr>) -> bool {
+    value.is_none() || value_on(name, value)
+}
+
 /// Read a switch from a value already read, as [`on`] does; `name` is only
 /// for the warning.
 fn value_on(name: &str, value: Option<&OsStr>) -> bool {
@@ -78,7 +92,7 @@ fn said(value: Option<&OsStr>) -> Said<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Said, said, value_on, word_in};
+    use super::{Said, said, value_on, value_on_by_default, word_in};
     use std::ffi::OsStr;
 
     fn said_str(value: &str) -> Said<'_> {
@@ -129,6 +143,17 @@ mod tests {
         assert!(!on(Some("")), "empty");
         assert!(on(Some("1")), "\"1\"");
         assert!(on(Some("garbage")), "an unknown word reads as on");
+    }
+
+    #[test]
+    fn on_by_default_reads_only_off_words_as_off() {
+        let on = |value: Option<&str>| value_on_by_default("VCRR_TEST", value.map(OsStr::new));
+        assert!(on(None), "unset is on");
+        assert!(on(Some("1")), "\"1\"");
+        assert!(on(Some("garbage")), "an unknown word reads as on");
+        assert!(!on(Some("0")), "\"0\" turns it off");
+        assert!(!on(Some(" off ")), "an off word with cmd's spaces");
+        assert!(!on(Some("")), "empty is an off word");
     }
 
     const WORDS: &[&str] = &["fast", "title", "free"];

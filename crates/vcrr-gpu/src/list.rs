@@ -203,9 +203,9 @@ pub(crate) mod defer {
     pub(crate) fn on() -> bool {
         static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| {
-            let on = vcrr_core::switch::on("VCRR_DEFER");
-            if on {
-                tracing::info!(workers = WORKERS, "command lists: deferred translation on (VCRR_DEFER)");
+            let on = vcrr_core::switch::on_by_default("VCRR_DEFER");
+            if !on {
+                tracing::info!("command lists: deferred translation off (VCRR_DEFER=0); calls are translated as the title records them");
             }
             on
         })
@@ -215,8 +215,6 @@ pub(crate) mod defer {
     static INLINE: AtomicU64 = AtomicU64::new(0);
     static ON_WORKER: AtomicU64 = AtomicU64::new(0);
     static CLOSED_LATER: AtomicU64 = AtomicU64::new(0);
-    /// Calls run at once, by the line of list.rs that settled them (probe).
-    static BY_LINE: Mutex<std::collections::BTreeMap<u32, u64>> = Mutex::new(std::collections::BTreeMap::new());
 
     std::thread_local! {
         /// The list this thread replays now: a settle of it from inside its
@@ -261,7 +259,6 @@ pub(crate) mod defer {
 
     /// Runs the list's captured calls now, after waiting for a replay
     /// thread that has it.
-    #[track_caller]
     pub(super) fn settle(list: &List) {
         if !list.deferred.has.load(Ordering::Acquire) || REPLAYING.get() == std::ptr::from_ref(list) as usize {
             return;
@@ -276,8 +273,6 @@ pub(crate) mod defer {
         if !ops.is_empty() {
             let _zone = vcrr_tracy::zone_fine!("defer: settle");
             INLINE.fetch_add(ops.len() as u64, Ordering::Relaxed);
-            let at = std::panic::Location::caller().line();
-            *BY_LINE.lock().unwrap_or_else(|e| e.into_inner()).entry(at).or_default() += ops.len() as u64;
             run(list, ops);
         }
     }
@@ -352,12 +347,8 @@ pub(crate) mod defer {
         let inline = INLINE.swap(0, Ordering::Relaxed) as f64 / frames;
         let worker = ON_WORKER.swap(0, Ordering::Relaxed) as f64 / frames;
         let lists = CLOSED_LATER.swap(0, Ordering::Relaxed) as f64 / frames;
-        let mut by: Vec<(u32, u64)> = std::mem::take(&mut *BY_LINE.lock().unwrap_or_else(|e| e.into_inner())).into_iter().collect();
-        by.sort_unstable_by(|a, b| b.1.cmp(&a.1));
-        let by: Vec<String> = by.iter().take(10).map(|(l, n)| format!("line {l}: {:.0}", *n as f64 / frames)).collect();
         tracing::info!(
-            "deferred translation per frame: {worker:.0} calls on replay threads ({lists:.0} lists), {inline:.0} run at once on the title's thread; settled by {}",
-            by.join(", ")
+            "deferred translation per frame: {worker:.0} calls on replay threads ({lists:.0} lists), {inline:.0} run at once on the title's thread"
         );
     }
 }
@@ -435,7 +426,6 @@ pub(crate) fn host_parts(this: This) -> Vec<usize> {
 }
 
 /// The host list behind a title list, if there is a host GPU.
-#[track_caller]
 pub(crate) fn host_list<'a>(this: This) -> Option<&'a crate::host::HostList> {
     if this.is_null() {
         return None;

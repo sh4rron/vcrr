@@ -51,12 +51,13 @@ renders (generated frames not counted):
 | VCRR before v0.1.0 (stream budget 2500 MB) | 21.4 to 24.1 | 18.8 to 22.8 fps | 54 to 87 ms |
 | VCRR v0.1.0 (stream budget picked for the card, 3300 MB), laptop in Hybrid GPU mode | 25.7 | 24.6 fps | 47 ms |
 | VCRR v0.1.0, laptop in dGPU mode | 26.2 | 24.8 fps | 46.5 ms |
-| **In development: deferred translation** (dGPU mode) | **28.5 to 29.0** | **26.6 fps** | **42 to 43 ms** |
-| In development, DLSS Quality, no frame generation, no Reflex sleep before the game tick | **29.3** | **26.9 fps** | **36.9 ms** |
+| **VCRR v0.2.0: deferred translation** (dGPU mode) | **28.5 to 29.0** | **26.6 fps** | **42 to 43 ms** |
+| VCRR v0.2.0, DLSS Quality, no frame generation | 28.7 | 27.1 fps | 43.4 ms |
+| VCRR v0.2.0, DLSS Quality, no frame generation, `VCRR_REFLEX_SLEEP=0` | **29.3** | **26.9 fps** | **36.9 ms** |
 
-Run-to-run noise is about 1 fps. All rows but the last used DLSS Balanced with 2x frame
-generation; DLSS Quality without frame generation costs about 0.6 fps and gives a sharper
-picture. Deferred translation is not in a release yet.
+Run-to-run noise is about 1 fps. The rows without a setting named used DLSS Balanced with 2x
+frame generation; DLSS Quality without frame generation is about as fast here and gives a
+sharper picture. Deferred translation is on by default from v0.2.0 (`VCRR_DEFER=0` turns it off).
 
 Deferred translation moves the recording of the game's graphics work off the game's own threads
 onto replay threads. Cutting the work still left on the game's threads seven-fold did not change

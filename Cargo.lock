@@ -547,7 +547,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vcrr"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -570,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "vcrr-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "thiserror",
@@ -580,11 +580,11 @@ dependencies = [
 
 [[package]]
 name = "vcrr-formats"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "vcrr-game"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "memchr",
  "thiserror",
@@ -598,7 +598,7 @@ dependencies = [
 
 [[package]]
 name = "vcrr-gpu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -616,7 +616,7 @@ dependencies = [
 
 [[package]]
 name = "vcrr-hle"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "opus-pure",
@@ -635,7 +635,7 @@ dependencies = [
 
 [[package]]
 name = "vcrr-loader"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -650,7 +650,7 @@ dependencies = [
 
 [[package]]
 name = "vcrr-pe"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "object",
  "thiserror",
@@ -658,7 +658,7 @@ dependencies = [
 
 [[package]]
 name = "vcrr-pipeline"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -669,7 +669,7 @@ dependencies = [
 
 [[package]]
 name = "vcrr-shader"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "thiserror",
@@ -681,7 +681,7 @@ dependencies = [
 
 [[package]]
 name = "vcrr-tracy"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tracy-client",
  "tracy-client-sys",
