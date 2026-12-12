@@ -41,7 +41,8 @@ if ($opt['resolution'] -ne 'default') { $env:VCRR_RESOLUTION = $opt['resolution'
 $env:VCRR_DLSS_PATH = Join-Path $bin 'dlss'
 $env:VCRR_FSR_PATH = Join-Path $bin 'fsr'
 # DLSS frame generation through NVIDIA Streamline (bin\streamline), when it is turned on in F10.
-$env:VCRR_FG_BACKEND = 'streamline'
+# Streamline needs NVIDIA's driver (nvapi64.dll); on other cards vcrr keeps its own backend.
+if (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32\nvapi64.dll')) { $env:VCRR_FG_BACKEND = 'streamline' }
 # Borderless full screen from the start, over the monitor the window opens on.
 $env:VCRR_DISPLAY_MODE = 'borderless'
 $absent = @(Get-LibrarySets | Where-Object { @(Get-MissingFiles $bin $_).Count } | ForEach-Object { $_.name })

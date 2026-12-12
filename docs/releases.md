@@ -19,7 +19,7 @@ Version numbers are `MAJOR.MINOR.PATCH`: patch = fixes, minor = new features, ma
 | `vcrr-vX.Y.Z-windows-nvidia-FULL.zip` | NVIDIA, any install: a complete ready-to-run `VCRR\` folder |
 | `vcrr-vX.Y.Z-windows-nvidia-FULL.zip.sha256` | its SHA-256, to check the download |
 
-The zip is plug and play: `series-x.cmd` / `series-s.cmd` (the first launch asks for the game's folder and sets NVIDIA's shader heap), `configure.cmd`, `options.ini`, `README.txt`, `LICENSE.txt`, `THIRD-PARTY.txt`, `BUILD.txt`, and in `bin\`: `vcrr.exe`, `shader-replace\`, DLSS (`dlss\`), Streamline (`streamline\`), FSR (`fsr\`), the Agility SDK (`D3D12\`) and the runtime libraries, each library its maker's unmodified file (`THIRD-PARTY.txt`). The game's files are never in it. Releases are packed with `tools\package.ps1`.
+The zip is plug and play: `series-x.cmd` / `series-s.cmd` (the first launch asks for the game's folder and sets NVIDIA's shader heap), `configure.cmd`, `options.ini`, `README.txt`, `LICENSE.txt`, `THIRD-PARTY.txt`, `BUILD.txt`, and in `bin\`: `vcrr.exe`, `shader-replace\`, DLSS (`dlss\`), Streamline (`streamline\`), FSR (`fsr\`), the Agility SDK (`D3D12\`) and the runtime libraries, each library its maker's unmodified file (`THIRD-PARTY.txt`). The game's files are never in it. Releases are packed with `tools\package.ps1`, from a clean checkout and an exe built with `VCRR_BUILD=nv-v<version>`; it refuses anything else, so a release's log never says `build dev` or `-dirty`.
 
 ## Updating without recompiling shaders
 

@@ -55,6 +55,9 @@ function Set-Option([string]$Ini, [string]$Key, [string]$Value) {
 # rights; writing needs an administrator, so it runs as one after a yes. Nothing on a PC without an
 # NVIDIA driver.
 function Confirm-ShaderHeap([string]$Bin) {
+    # On a PC without NVIDIA's driver, `vcrr nv-profile` says so on stderr; under the callers'
+    # 'Stop', Windows PowerShell 5.1 turns that line into an error that ends the launch.
+    $ErrorActionPreference = 'Continue'
     $vcrr = Join-Path $Bin 'vcrr.exe'
     $status = (& $vcrr nv-profile 2>&1 | Out-String)
     if ($status -match 'not an NVIDIA|no NVIDIA') { return }

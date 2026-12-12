@@ -11,6 +11,11 @@
 # AMD's libraries in dlss\, streamline\ and fsr\, each file checked first: DLSS's and FSR's by the
 # SHA-256 libraries.ps1 pins, Streamline's by a valid NVIDIA signature. The package then plays as
 # unpacked: nothing is downloaded.
+#
+# The exe must be built as this release, from the committed tree, so its log names it:
+#   $env:VCRR_BUILD = 'nv-v<Version>'; cargo build --profile fast -p vcrr   (on a clean checkout)
+# The script refuses an exe without that name or built from changed files, and a checkout with
+# uncommitted changes.
 param(
     [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)][string]$Runtime,
@@ -45,6 +50,12 @@ foreach ($set in Get-LibrarySets) {
 foreach ($f in @($Exe) + ($runtimeFiles | ForEach-Object { Join-Path $Runtime $_ })) {
     if (-not (Test-Path -LiteralPath $f)) { throw "missing: $f" }
 }
+# The build name and commit the exe carries (header.rs, build.rs), as plain bytes in it.
+$commit = (& git -C $repo rev-parse --short=12 HEAD).Trim()
+if (@(& git -C $repo status --porcelain --untracked-files=no).Count) { throw 'uncommitted changes: commit them, then build and pack' }
+$exeText = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($Exe))
+if (-not $exeText.Contains("nv-v$Version")) { throw "$Exe was not built as nv-v${Version}: set VCRR_BUILD and build again" }
+if ($exeText.Contains("$commit-dirty") -or -not $exeText.Contains($commit)) { throw "$Exe was not built from commit $commit with no changes: build again" }
 if (-not @(Get-ChildItem -LiteralPath $shaders -Filter *.dxil -ErrorAction SilentlyContinue).Count) {
     throw "no compiled replacement shaders in ${shaders}: build vcrr first"
 }
@@ -63,12 +74,10 @@ Copy-Item -LiteralPath $Exe -Destination (Join-Path $stage 'bin\vcrr.exe')
 Copy-Item -Path (Join-Path $shaders '*') -Destination (Join-Path $stage 'bin\shader-replace') -Recurse
 foreach ($f in $runtimeFiles) { Copy-Item -LiteralPath (Join-Path $Runtime $f) -Destination (Join-Path $stage "bin\$f") }
 
-$commit = (& git -C $repo rev-parse --short HEAD).Trim()
-$dirty = @(& git -C $repo status --porcelain --untracked-files=no).Count
 $exeHash = (Get-FileHash -LiteralPath $Exe -Algorithm SHA256).Hash.ToLowerInvariant()
 @(
     "VCRR v$Version (Windows, NVIDIA)"
-    "commit $commit$(if ($dirty) { " with $dirty uncommitted files" })"
+    "commit $commit"
     "packed $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
     "bin\vcrr.exe sha256 $exeHash"
 ) | Set-Content -LiteralPath (Join-Path $stage 'BUILD.txt') -Encoding UTF8
