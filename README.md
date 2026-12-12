@@ -169,6 +169,6 @@ VCRR stands on the work of these projects and the people behind them. Thank you.
 - **[LarpCity](https://github.com/larpcity/larp)** and its contributors (`GPL-3.0-or-later`): the direct source base of VCRR.
 - **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors (`GPL-3.0-or-later`).
 - **[Darner](https://github.com/tyr0nsur/Darner)** and contributors (`GPL-3.0-or-later`): DualSense, button prompts, `nv-profile`, HDR10 and more.
-- **[VODKA](https://github.com/skuza-oss/vodka)** by skuza (`GPL-3.0-or-later`): a fellow fork whose performance work showed the way.
+- **[VODKA](https://github.com/skuza-oss/vodka)** by skuza and contributors (`GPL-3.0-or-later`): a fellow fork whose performance work showed the way. Sixteen of VCRR's shader replacements (clouds, hair, terrain, foliage, global illumination and others) are adapted from VODKA's, and its finding that four Streamline buffers made frame generation's pacing uneven set VCRR's default of two.
 - **[XCL](https://github.com/ivall/xcl)** by ivall and contributors (`GPL-2.0-only`): a behavioural reference.
 - The forks and testers of the community: `larp-amd`, `VIda-LARP`, `larp-amd-linux`, gamingwithhomie's `larp`, and everyone who sent captures, logs and fixes upstream.
