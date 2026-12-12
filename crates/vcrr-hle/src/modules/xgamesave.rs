@@ -1241,7 +1241,9 @@ extern "system" fn submit_async(_: This, update: *const Update, block: *mut Asyn
     let identity = (&raw const SUBMIT).cast();
     let Some(update) = get(update).cloned() else { return xasync::finished(block, identity, E_INVALIDARG) };
     let (send, take) = mpsc::channel();
-    match queue_commit(update, move |hr| drop(send.send(hr))) {
+    match queue_commit(update, move |hr| {
+        let _ = send.send(hr);
+    }) {
         Ok(()) => xasync::pending_with(block, identity, move || match take.recv() {
             Ok(hr) if hr >= 0 => Ok(Vec::new()),
             Ok(hr) => Err(hr),
