@@ -825,11 +825,44 @@ pub(crate) fn quads() -> HashSet<String> {
     super::blobs::dir().map_or_else(HashSet::new, |dir| read_key_file(dir, QUADS_FILE))
 }
 
-/// The keys of the graphics pipelines draws of earlier runs asked for.
+/// The keys of the graphics pipelines draws of earlier runs asked for:
+/// this PC's runs, and the seed list beside the program ([`SEED_FILE`]).
 pub(crate) fn drawn() -> HashSet<String> {
-    super::blobs::dir()
+    let mut keys = super::blobs::dir()
         .and_then(|dir| std::fs::read(dir.join(DRAWN_FILE)).ok())
-        .map_or_else(HashSet::new, |bytes| drawn_index(&bytes).0)
+        .map_or_else(HashSet::new, |bytes| drawn_index(&bytes).0);
+    let seed = std::env::current_exe()
+        .ok()
+        .and_then(|exe| std::fs::read(exe.with_file_name(SEED_FILE)).ok())
+        .map_or_else(HashSet::new, |bytes| seed_index(&bytes));
+    if !seed.is_empty() {
+        let before = keys.len();
+        keys.extend(seed.iter().cloned());
+        tracing::info!(
+            seed = seed.len(),
+            this_pc = before,
+            together = keys.len(),
+            "pipelines: drawn pipelines of earlier runs, with the seed list beside the program"
+        );
+    }
+    keys
+}
+
+/// Keys of the graphics pipelines long drives drew, shipped beside
+/// `vcrr.exe`: a first run keeps them made, as this PC's own later runs do
+/// with theirs, instead of making each again from its blob at its first draw,
+/// on the drawing thread, many at once in a new part of the map (hitches of
+/// a tenth of a second to a second). Only whole keys (32 hex digits) count.
+const SEED_FILE: &str = "seed-drawn-pipelines.txt";
+
+fn seed_index(bytes: &[u8]) -> HashSet<String> {
+    bytes
+        .split(|&b| b == b'\n')
+        .filter_map(|line| std::str::from_utf8(line).ok())
+        .map(str::trim)
+        .filter(|key| key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// make::key_of emits 32 hex digits. Only a short hex suffix is a torn key.
@@ -1184,6 +1217,14 @@ mod tests {
         assert!(stored.resolve("pixel", short_hash(blake3::hash(b"absent"))).is_none());
         assert!(stored.resolve_hex("pixel", "not in the file").is_none());
         for _ in 0..2 { assert!(Arc::ptr_eq(&live, &stored.resolve_hex("pixel", &live.hash).unwrap())); }
+    }
+
+    #[test]
+    fn seed_list_takes_only_whole_keys() {
+        let keys = seed_index(b"1b1a66a9f74087d3e80be848d64cb94e\r\n\nnot a key\n141b3a075f85a0471dd722ec55842e2\nab4b73c1be61a0d536b618f83398d697");
+        assert_eq!(keys.len(), 2);
+        assert!(keys.contains("1b1a66a9f74087d3e80be848d64cb94e"));
+        assert!(keys.contains("ab4b73c1be61a0d536b618f83398d697"));
     }
 
     #[test]

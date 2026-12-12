@@ -246,6 +246,7 @@ pub extern "system" fn XDspSubmitCommand(
     }
     // SAFETY: a stream from `XDspActivate`, the title's command.
     let (stream, command) = unsafe { (&mut *stream, &*command) };
+    let _zone = vcrr_tracy::zone!("audio: dsp command");
     if !command.output.is_null() {
         if let Some(conv) = stream.convolution.as_mut()
             && !command.input.is_null()

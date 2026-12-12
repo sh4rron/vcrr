@@ -1272,6 +1272,32 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
     }
 }
 
+/// The 5 s line ([`crate::host`]): pipelines made in play since the last
+/// line, from their blobs or compiled, with the driver's time, and how long
+/// draws and dispatches waited for pipelines; said only when there were any
+/// (a new part of the map, where many are drawn for the first time at once).
+pub(crate) fn first_draw_line() {
+    static LAST: Mutex<[f64; 5]> = Mutex::new([0.0; 5]);
+    let (from_blob, compiled) = super::blobs::in_play_counts();
+    let now = [from_blob.n as f64, from_blob.total_ms, compiled.n as f64, compiled.total_ms, blocked_ms()];
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let d: Vec<f64> = now.iter().zip(last.iter()).map(|(n, l)| n - l).collect();
+    *last = now;
+    if let Some(text) = first_draw_text(&d) {
+        tracing::info!("{text}");
+    }
+}
+
+fn first_draw_text(d: &[f64]) -> Option<String> {
+    let [blob_n, blob_ms, compiled_n, compiled_ms, waited_ms] = d else { return None };
+    (*blob_n + *compiled_n >= 1.0 || *waited_ms >= 1.0).then(|| {
+        format!(
+            "  pipelines made in play since the last line: {blob_n:.0} from their blobs ({blob_ms:.1} ms in the driver), \
+             {compiled_n:.0} compiled ({compiled_ms:.1} ms); draws and dispatches waited {waited_ms:.1} ms for pipelines"
+        )
+    })
+}
+
 /// A wait for a pipeline long enough to be seen as a hitch.
 const LONG_WAIT: Duration = Duration::from_millis(250);
 
@@ -2931,6 +2957,14 @@ fn flushed(queued: u64, waited: Duration, limit: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_draw_line_is_quiet_without_pipeline_work() {
+        assert_eq!(first_draw_text(&[0.0, 0.0, 0.0, 0.0, 0.4]), None);
+        let text = first_draw_text(&[12.0, 30.5, 1.0, 80.0, 140.2]).unwrap();
+        assert!(text.contains("12 from their blobs (30.5 ms"), "{text}");
+        assert!(text.contains("waited 140.2 ms"), "{text}");
+    }
 
     #[test]
     fn a_paused_guard_is_sampled_with_every_retention_setting_off() {

@@ -1157,9 +1157,37 @@ extern "system" fn delete_blob(_: This, update: *mut Update, name: *const c_char
 }
 
 extern "system" fn submit_async(_: This, update: *const Update, block: *mut AsyncBlock) -> HRESULT {
+    let _zone = vcrr_tracy::zone!("save: submit");
+    let started = std::time::Instant::now();
     let hr = get(update).map_or(E_INVALIDARG, Update::submit);
+    note_submit(started.elapsed(), hr);
     xasync::finished(block, (&raw const SUBMIT).cast(), hr)
 }
+/// A save's commit runs on the title's thread that submits it: said in the
+/// log with its time when it took long enough to show as a hitch (the first
+/// 16 and then every 16th), so a player's log tells whether saves stall frames.
+fn note_submit(took: std::time::Duration, hr: HRESULT) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LONG: AtomicU64 = AtomicU64::new(0);
+    if took < SLOW_SUBMIT {
+        return;
+    }
+    let nth = LONG.fetch_add(1, Ordering::Relaxed) + 1;
+    if nth <= 16 || nth % 16 == 0 {
+        let thread = std::thread::current();
+        tracing::info!(
+            ms = took.as_millis() as u64,
+            hr = format_args!("{hr:#x}"),
+            thread = thread.name().unwrap_or("title"),
+            nth,
+            "save: a submission took long on the submitting thread"
+        );
+    }
+}
+
+/// A submission this long or longer is said ([`note_submit`]).
+const SLOW_SUBMIT: std::time::Duration = std::time::Duration::from_millis(20);
+
 extern "system" fn submit_result(_: This, block: *mut AsyncBlock) -> HRESULT {
     let none = std::ptr::null_mut();
     xasync::XAsyncGetResult(block, (&raw const SUBMIT).cast(), 0, none, none.cast())

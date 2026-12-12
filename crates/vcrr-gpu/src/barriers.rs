@@ -1092,6 +1092,27 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
 
 /// One `Barrier` call of the global barriers `globals` and the texture
 /// barriers `textures` (not both empty), a group of each kind there is.
+/// Programs that Intel Arc runs wrong unless all work before them has
+/// finished: a full barrier goes ahead of each bind of them there. A
+/// community fix for Arc (reported as the "ARC shader fix"); on other cards
+/// nothing is added.
+const ARC_WAIT_FIRST: &[&str] = &["214cae4f6e1ef745"];
+
+/// Whether pipeline `name` (its shaders' hashes, `HostPipeline::name`) holds
+/// a program of [`ARC_WAIT_FIRST`].
+fn arc_waits_first(name: &str) -> bool {
+    ARC_WAIT_FIRST.iter().any(|h| name.to_ascii_lowercase().contains(h))
+}
+
+/// On an Intel adapter, a full barrier ahead of a bind of a pipeline whose
+/// shaders [`arc_waits_first`] names.
+pub(crate) fn arc_wait_first(list: &crate::host::HostList, name: &str) {
+    static INTEL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *INTEL.get_or_init(|| crate::host::host().is_some_and(|h| h.is_intel())) && arc_waits_first(name) {
+        record(&list.list7, &[FULL], &[]);
+    }
+}
+
 fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
     let mut groups = [D3D12_BARRIER_GROUP::default(), D3D12_BARRIER_GROUP::default()];
     let mut count = 0;
@@ -1817,6 +1838,12 @@ pub(crate) mod stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arc_fix_names_only_its_program() {
+        assert!(arc_waits_first("compute 214CAE4F6E1EF745"));
+        assert!(!arc_waits_first("vertex 7affbd5bbaa830f3 + pixel 6318f669e4f17d65"));
+    }
 
     #[test]
     fn sync_none_is_kept_only_with_no_access() {

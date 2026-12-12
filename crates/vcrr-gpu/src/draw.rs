@@ -3564,6 +3564,7 @@ impl State {
     /// False if the draw or dispatch must not run: a root SRV it reads
     /// could not be given a view.
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
+        crate::barriers::arc_wait_first(list, &p.name);
         let _zone = vcrr_tracy::zone_fine!("draw: bind (pipeline, roots, tables)");
         // Scope thread-local weak shadow lookups (`descriptor::host::find_in_list`)
         // to this list while binding this draw/dispatch (zero TLS traffic when off).

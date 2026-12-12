@@ -15699,6 +15699,7 @@ impl Meter {
                 tracing::info!("{line}");
             }
             crate::reflex::line();
+            crate::pipeline::first_draw_line();
             crate::cardzones::report();
             crate::shadow::memory_line();
             crate::descriptor::fill_line();
@@ -18349,6 +18350,11 @@ impl Host {
             .as_ref()
             .and_then(|a| unsafe { a.GetDesc1() }.ok())
             .map_or(0, |d| d.DedicatedVideoMemory as u64)
+    }
+
+    /// Whether the host GPU adapter is Intel's (PCI vendor 0x8086).
+    pub(crate) fn is_intel(&self) -> bool {
+        self.adapter.as_ref().and_then(|a| unsafe { a.GetDesc1() }.ok()).is_some_and(|d| d.VendorId == 0x8086)
     }
 
     /// Whether the host GPU adapter is an AMD GPU ([`amd_adapter`]).

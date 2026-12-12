@@ -263,6 +263,7 @@ pub extern "system" fn XApuEnqueueCommand(
     }
     // SAFETY: a connection from `XApuConnect`; every command starts with an id.
     let (connection, id) = unsafe { (&*handle, command.read_unaligned()) };
+    let _zone = vcrr_tracy::zone!("audio: decoder command");
     let mut state = lock(connection);
     let stream = id.stream as usize;
     if stream >= state.streams.len() {

@@ -23,8 +23,10 @@
 //! `<exe>\streamline` and `<exe>\dlss` that
 //! holds `sl.interposer.dll`. `VCRR_STREAMLINE_VERIFY=0` skips the
 //! signature check of the interposer. `VCRR_STREAMLINE_LOG=<folder>`:
-//! Streamline's own verbose log there. `VCRR_SL_BUFFERS` (2..8, default 4):
-//! back buffers of the swap chain while Streamline owns it.
+//! Streamline's own verbose log there. `VCRR_SL_BUFFERS` (2..8, default 2):
+//! back buffers of the swap chain while Streamline owns it. Two, as NVIDIA's
+//! own samples use: with four, generated and real frames went out in uneven
+//! pairs (as VODKA found and undid in its 0.5.2).
 //!
 //! How many frames are generated follows the layer's frame generation
 //! setting (its menu: 2x to 6x), within what DLSS-G says this card gives.
@@ -187,12 +189,20 @@ pub(crate) fn reflex_ready() -> bool {
     REFLEX_READY.load(Acquire)
 }
 
+/// Back buffers of a swap chain Streamline owns, without `VCRR_SL_BUFFERS`.
+const DEFAULT_BUFFERS: u32 = 2;
+
 /// The back buffers of a swap chain Streamline owns.
 pub(crate) fn buffers() -> u32 {
     static N: OnceLock<u32> = OnceLock::new();
     *N.get_or_init(|| {
-        std::env::var("VCRR_SL_BUFFERS").ok().and_then(|v| v.trim().parse::<u32>().ok()).filter(|n| (2..=8).contains(n)).unwrap_or(4)
+        buffers_from(std::env::var("VCRR_SL_BUFFERS").ok().as_deref())
     })
+}
+
+/// `VCRR_SL_BUFFERS` as [`buffers`] takes it: 2 to 8, else the default.
+fn buffers_from(value: Option<&str>) -> u32 {
+    value.and_then(|v| v.trim().parse::<u32>().ok()).filter(|n| (2..=8).contains(n)).unwrap_or(DEFAULT_BUFFERS)
 }
 
 /// The folder Streamline is loaded from: `VCRR_STREAMLINE_DIR`, else the
@@ -1228,6 +1238,15 @@ pub(crate) fn line(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streamline_swap_chain_takes_two_buffers_unless_told() {
+        assert_eq!(buffers_from(None), 2);
+        assert_eq!(buffers_from(Some(" 4 ")), 4);
+        assert_eq!(buffers_from(Some("9")), 2);
+        assert_eq!(buffers_from(Some("1")), 2);
+        assert_eq!(buffers_from(Some("x")), 2);
+    }
 
     #[test]
     fn a_barred_picture_is_its_part_of_the_back_buffer() {

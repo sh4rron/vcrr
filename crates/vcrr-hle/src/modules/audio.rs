@@ -1346,7 +1346,9 @@ fn wake_decoder() {
                     DIRTY.store(false, Ordering::SeqCst);
                     #[cfg(feature = "diagnostics")]
                     voice_log(&xma());
+                    let zone = vcrr_tracy::zone!("audio: xma pump");
                     xma().pump(&mut busy);
+                    drop(zone);
                     if DIRTY.load(Ordering::Acquire) {
                         continue;
                     }
