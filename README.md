@@ -42,6 +42,9 @@ after numbers.
 
 ## Where it stands
 
+**v0.2.0: 28 to 32 fps on an RTX 4060 Laptop, no frame generation.** Over the 10-minute city
+drive below it averages 28.5 to 29.3 fps, and its best minute reaches 32.9 fps.
+
 Measured by the maintainer on an **RTX 4060 Laptop (8 GB) with a Ryzen 7 8845HS**, Series S
 profile at 1920x1080, a scripted 10-minute drive through the city. The fps is frames the game
 renders (generated frames not counted):
