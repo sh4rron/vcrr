@@ -25,7 +25,7 @@
 use std::ffi::{CString, c_char, c_void};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex, MutexGuard, mpsc};
 
 use super::xasync::{self, AsyncBlock, E_INVALIDARG};
 use super::xgameruntime::{
@@ -77,8 +77,85 @@ const READABLE: usize = 100;
 /// Every save operation, so none sees another's half-made version.
 static SAVES: Mutex<()> = Mutex::new(());
 
-fn saves_lock() -> std::sync::MutexGuard<'static, ()> {
+/// The lock of [`SAVES`] for a read, a deletion or a listing: taken once
+/// every submission accepted before it is committed ([`queue_commit`]), so it
+/// sees them as a title expects.
+fn saves_lock() -> MutexGuard<'static, ()> {
+    wait_committed();
+    commit_lock()
+}
+
+/// The lock of [`SAVES`] for committing an update.
+fn commit_lock() -> MutexGuard<'static, ()> {
     SAVES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Submissions accepted and not yet committed, and the change of that count.
+static QUEUED: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
+
+fn queued_add(n: i64) {
+    let (count, changed) = &QUEUED;
+    let mut count = count.lock().unwrap_or_else(|e| e.into_inner());
+    *count = count.saturating_add_signed(n);
+    changed.notify_all();
+}
+
+/// Waits until every submission accepted so far is committed.
+fn wait_committed() {
+    let (count, changed) = &QUEUED;
+    let count = count.lock().unwrap_or_else(|e| e.into_inner());
+    drop(changed.wait_while(count, |n| *n > 0).unwrap_or_else(|e| e.into_inner()));
+}
+
+type Commit = Box<dyn FnOnce() + Send>;
+
+/// The thread that commits submitted updates, one at a time in the order they
+/// were submitted, so the title's thread does not wait for the disk (26 to 61
+/// ms an autosave on an NVMe drive, a hitch each time). `None` if it did not
+/// start: updates are then committed on the submitting thread as before.
+fn writer() -> Option<&'static mpsc::Sender<Commit>> {
+    static WRITER: std::sync::OnceLock<Option<mpsc::Sender<Commit>>> = std::sync::OnceLock::new();
+    WRITER
+        .get_or_init(|| {
+            let (send, take) = mpsc::channel::<Commit>();
+            let started = std::thread::Builder::new().name("vcrr save writer".into()).spawn(move || {
+                for commit in take {
+                    commit();
+                }
+            });
+            match started {
+                Ok(_) => Some(send),
+                Err(e) => {
+                    tracing::warn!(error = %e, "save: the writer thread did not start; updates are committed on the title's thread");
+                    None
+                }
+            }
+        })
+        .as_ref()
+}
+
+/// Queues `update` to be committed after every update queued before it; `done`
+/// gets its result once its files are written. Gives `update` back if there
+/// is no writer thread.
+fn queue_commit(update: Update, done: impl FnOnce(HRESULT) + Send + 'static) -> Result<(), Update> {
+    let Some(writer) = writer() else { return Err(update) };
+    queued_add(1);
+    let update = std::sync::Arc::new(Mutex::new(Some(update)));
+    let queued = update.clone();
+    let sent = writer.send(Box::new(move || {
+        let Some(update) = queued.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+        let started = std::time::Instant::now();
+        let hr = update.submit();
+        note_submit(started.elapsed(), hr);
+        queued_add(-1);
+        done(hr);
+    }));
+    if sent.is_err() {
+        queued_add(-1);
+        let update = update.lock().unwrap_or_else(|e| e.into_inner()).take();
+        return update.map_or(Ok(()), Err);
+    }
+    Ok(())
 }
 
 /// `name` as a file name: letters, digits, `-` and `_` stay, every other
@@ -401,6 +478,7 @@ struct Container {
     name: String,
     dir: PathBuf,
 }
+#[derive(Clone)]
 struct Update {
     name: String,
     dir: PathBuf,
@@ -487,7 +565,7 @@ fn io_error(dir: &Path, e: &std::io::Error) -> HRESULT {
 impl Update {
     /// Applies the update as one new version of the container.
     fn submit(&self) -> HRESULT {
-        let _saves = saves_lock();
+        let _saves = commit_lock();
         let current = match current(&self.dir) {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -1156,16 +1234,30 @@ extern "system" fn delete_blob(_: This, update: *mut Update, name: *const c_char
     }
 }
 
+/// Copies the update and has the writer thread commit it ([`queue_commit`]):
+/// the call completes, through the block, once its files are written.
 extern "system" fn submit_async(_: This, update: *const Update, block: *mut AsyncBlock) -> HRESULT {
     let _zone = vcrr_tracy::zone!("save: submit");
-    let started = std::time::Instant::now();
-    let hr = get(update).map_or(E_INVALIDARG, Update::submit);
-    note_submit(started.elapsed(), hr);
-    xasync::finished(block, (&raw const SUBMIT).cast(), hr)
+    let identity = (&raw const SUBMIT).cast();
+    let Some(update) = get(update).cloned() else { return xasync::finished(block, identity, E_INVALIDARG) };
+    let (send, take) = mpsc::channel();
+    match queue_commit(update, move |hr| drop(send.send(hr))) {
+        Ok(()) => xasync::pending_with(block, identity, move || match take.recv() {
+            Ok(hr) if hr >= 0 => Ok(Vec::new()),
+            Ok(hr) => Err(hr),
+            Err(_) => Err(NO_ACCESS),
+        }),
+        Err(update) => {
+            let started = std::time::Instant::now();
+            let hr = update.submit();
+            note_submit(started.elapsed(), hr);
+            xasync::finished(block, identity, hr)
+        }
+    }
 }
-/// A save's commit runs on the title's thread that submits it: said in the
-/// log with its time when it took long enough to show as a hitch (the first
-/// 16 and then every 16th), so a player's log tells whether saves stall frames.
+/// A save's commit: said in the log with its time and thread when it took
+/// long enough to be a hitch on a title's thread (the first 16 and then every
+/// 16th), so a player's log tells how long saves take and where.
 fn note_submit(took: std::time::Duration, hr: HRESULT) {
     use std::sync::atomic::{AtomicU64, Ordering};
     static LONG: AtomicU64 = AtomicU64::new(0);
@@ -1180,7 +1272,7 @@ fn note_submit(took: std::time::Duration, hr: HRESULT) {
             hr = format_args!("{hr:#x}"),
             thread = thread.name().unwrap_or("title"),
             nth,
-            "save: a submission took long on the submitting thread"
+            "save: committing an update took long"
         );
     }
 }
@@ -1287,6 +1379,31 @@ mod crash_tests {
 
     fn old_state() -> Option<(String, Vec<(String, String)>)> {
         Some(("one".into(), vec![("a".into(), "old a".into()), ("b".into(), "old b".into())]))
+    }
+
+    /// Updates queued for the writer thread are committed in the order they
+    /// were submitted, each result reaches its caller, and a read waits for
+    /// all of them.
+    #[test]
+    fn queued_updates_commit_in_order_before_a_read() {
+        let root = scratch("queue");
+        let slot = |display: &str, b: &str| Update {
+            name: "Slot".into(),
+            dir: container_dir(&root, "Slot"),
+            display: Some(display.into()),
+            changes: vec![("b".into(), Some(b.as_bytes().to_vec()))],
+        };
+        let (send, take) = mpsc::channel();
+        for (i, b) in ["first", "second", "third"].into_iter().enumerate() {
+            let send = send.clone();
+            assert!(queue_commit(slot(&format!("v{i}"), b), move |hr| send.send((i, hr)).unwrap()).is_ok());
+        }
+        drop(send);
+        wait_committed();
+        assert_eq!(state(&root), Some(("v2".into(), vec![("b".into(), "third".into())])));
+        let done: Vec<_> = take.iter().collect();
+        assert_eq!(done, [(0, S_OK), (1, S_OK), (2, S_OK)]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Run by the crash test in a child process; does nothing otherwise.
