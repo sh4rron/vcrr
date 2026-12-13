@@ -126,7 +126,7 @@ function go(step) {
   if (step === 'folder') showFolder();
   if (step === 'parts') showParts();
   if (step === 'preset') showPresets();
-  if (step === 'prepare') { S.prepFrom = 'setup'; showPrepare(); }
+  if (step === 'prepare') { S.prepFrom = 'setup'; $('prep-step').classList.remove('hidden'); showPrepare(); }
 }
 $$('[data-go]').forEach(b => b.addEventListener('click', () => go(b.dataset.go)));
 
@@ -474,12 +474,14 @@ function renderHome() {
   $('facts').innerHTML = facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
 }
 $('play').onclick = () => {
-  if (S.preparing) { S.prepFrom = 'main'; mode('setup'); $$('.step').forEach(s => s.classList.toggle('on', s.id === 'st-prepare')); $('steps').classList.add('off'); return; }
+  if (S.preparing) { S.prepFrom = 'main'; $('prep-step').classList.add('hidden'); mode('setup'); $$('.step').forEach(s => s.classList.toggle('on', s.id === 'st-prepare')); $('steps').classList.add('off'); return; }
   if (S.prepared && S.prepared.state === 'ready') return doPlay();
   openPrepare();
 };
 function openPrepare() {
   S.prepFrom = 'main';
+  // Opened from Home, not the first-run steps: no "Step 4 of 4".
+  $('prep-step').classList.add('hidden');
   mode('setup');
   S.step = 'prepare';
   $$('.step').forEach(s => s.classList.toggle('on', s.id === 'st-prepare'));
