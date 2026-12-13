@@ -371,7 +371,8 @@ fn flag_on(value: Option<&std::ffi::OsStr>) -> bool {
         })
 }
 
-fn enabled() -> bool {
+/// Whether the session watch writes its lines (`VCRR_SESSION_WATCH`).
+pub(crate) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| flag_on(std::env::var_os("VCRR_SESSION_WATCH").as_deref()))
 }

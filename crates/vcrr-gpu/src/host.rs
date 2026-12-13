@@ -3407,6 +3407,7 @@ fn say_card(adapter: Option<&IDXGIAdapter3>) {
         let desc = adapter.GetDesc1().ok()?;
         let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
         let name = String::from_utf16_lossy(&desc.Description[..end]);
+        crate::cardstate::adapter(desc.VendorId, desc.DeviceId);
         let driver = adapter.CheckInterfaceSupport(&IDXGIDevice::IID).ok().map(|v| v as u64);
         let mut own = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
         let budget = adapter
@@ -15683,6 +15684,7 @@ impl Meter {
         crate::overlay::perf::second(busy, copy_mb);
         crate::hostmem::second();
         crate::sessionwatch::second(elapsed.as_secs_f64(), fps, gpu, draws);
+        crate::cardstate::second();
         crate::heapfeed::line(frames);
         copy_line(frames);
         presents_ahead_line();
