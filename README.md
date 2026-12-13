@@ -42,8 +42,11 @@ after numbers.
 
 ## Where it stands
 
-**v0.2.0: 28 to 32 fps on an RTX 4060 Laptop, no frame generation.** Over the 10-minute city
-drive below it averages 28.5 to 29.3 fps, and its best minute reaches 32.9 fps.
+**v0.2.1: 28 to 30 fps on an RTX 4060 Laptop, no frame generation, and a steadier frame.** Over
+the city drive below it averages 28.8 to 29.3 fps; in play the maintainer sees 28.8 to 30 on
+average, at times up to 35 on lighter roads such as the highway, and lower in packed downtown
+streets. v0.2.1 also ends the audio stutter, takes autosaves off the game's thread and evens out
+frame pacing.
 
 Measured by the maintainer on an **RTX 4060 Laptop (8 GB) with a Ryzen 7 8845HS**, Series S
 profile at 1920x1080, a scripted 10-minute drive through the city. The fps is frames the game
@@ -57,6 +60,7 @@ renders (generated frames not counted):
 | **VCRR v0.2.0: deferred translation** | **28.5 to 29.0** | **26.6 fps** | **42 to 43 ms** |
 | VCRR v0.2.0, DLSS Quality, no frame generation | 28.7 | 27.1 fps | 43.4 ms |
 | VCRR v0.2.0, DLSS Quality, no frame generation, `VCRR_REFLEX_SLEEP=0` | **29.3** | **26.9 fps** | **36.9 ms** |
+| **VCRR v0.2.1**, DLSS Quality, no frame generation | **28.8 to 29.3** | **27.0 to 27.3 fps** | **42.6 to 44.8 ms** |
 
 Run-to-run noise is about 1 fps. Every row ran with the monitor on a laptop port wired to the
 integrated GPU, so each frame was copied across to it, even with the laptop set to dGPU mode; on
@@ -70,6 +74,14 @@ onto replay threads. Cutting the work still left on the game's threads seven-fol
 the frame rate, so recording is no longer what holds the frame back. The card's queues are now
 occupied about 99% of the time, and earlier card timings showed much of that is waiting rather
 than drawing (about 16 ms of real work in a 42 ms frame). That is what VCRR works on next.
+
+## What you need
+
+- **Windows 10 or 11, 64-bit**, and your own copy of the game, unpacked.
+- **A graphics card with 8 GB of video memory or more.** VCRR is tuned on an NVIDIA RTX 4060
+  Laptop; AMD and Intel cards start too but are not tested with VCRR releases yet.
+- **16 GB of RAM runs it:** players report it playable, and VCRR uses about 10 GB in the city.
+  32 GB leaves room for everything else. On 16 GB keep Windows' page file on, on an SSD.
 
 ## Quick start
 
