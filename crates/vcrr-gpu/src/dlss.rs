@@ -165,6 +165,40 @@ fn asked_for() -> u64 {
     u64::from(ASKED_SCALE.load(Relaxed)) | u64::from(asked_upscaler()) << UPSCALER_SHIFT
 }
 
+/// The default upscaler was asked for and neither DLSS nor FSR is there,
+/// so the title's own runs and the upscaler mode has no effect. A player
+/// ran a source build from its target folder, with no `dlss` or `fsr`
+/// folder beside it, set the mode to performance and saw no change: the
+/// default's fall back to the title's own was said nowhere.
+fn none_loaded(asked: u32, dlss: bool, fsr: bool) -> bool {
+    asked == DEFAULT && !dlss && !fsr
+}
+
+/// Why DLSS and FSR are both not there, for [`none_loaded`]'s line and the
+/// menu's status.
+fn whys_missing() -> (&'static str, &'static str) {
+    let not_readied = || vcrr_core::i18n::text("status.not_readied");
+    (why_missing(DLSS).unwrap_or_else(not_readied), why_missing(FSR).unwrap_or_else(not_readied))
+}
+
+#[cfg(test)]
+mod none_loaded_tests {
+    use super::{none_loaded, DEFAULT, DITTO, DLSS, FSR, OWN};
+
+    #[test]
+    fn only_the_default_with_neither_dlss_nor_fsr_is_none_loaded() {
+        assert!(none_loaded(DEFAULT, false, false));
+        assert!(!none_loaded(DEFAULT, true, false));
+        assert!(!none_loaded(DEFAULT, false, true));
+        assert!(!none_loaded(DEFAULT, true, true));
+        // One asked by name has its own line when it is not there, and the
+        // title's own asked for is no surprise.
+        for asked in [OWN, DLSS, FSR, DITTO] {
+            assert!(!none_loaded(asked, false, false), "{asked}");
+        }
+    }
+}
+
 /// Asks for an upscaler: [`OWN`], [`DLSS`] or [`FSR`]; `None` (or any other
 /// number) for the default. From any thread, taken at the title's frame
 /// reset (module comment).
@@ -224,6 +258,10 @@ pub fn status() -> String {
     }
     let mut said = Vec::new();
     let asked = ASKED_UPSCALER.load(Relaxed);
+    if none_loaded(asked, ready(DLSS), ready(FSR)) {
+        let (dlss, fsr) = whys_missing();
+        said.push(vcrr_core::i18n::format("status.no_upscaler_loaded", &[&dlss, &fsr]));
+    }
     if matches!(asked, DLSS | FSR | DITTO) && !ready(asked) {
         let why = MISSING[asked as usize - 1]
             .get()
@@ -257,7 +295,18 @@ pub fn status() -> String {
 fn taken() -> u64 {
     let asked = asked_for();
     match TAKEN.compare_exchange(NOT_TAKEN, asked, Relaxed, Relaxed) {
-        Ok(_) => asked,
+        Ok(_) => {
+            if none_loaded(ASKED_UPSCALER.load(Relaxed), ready(DLSS), ready(FSR)) {
+                let (dlss, fsr) = whys_missing();
+                tracing::warn!(
+                    dlss,
+                    fsr,
+                    "upscaler: neither DLSS nor FSR is there, so the title's own upscaler runs and the upscaler mode \
+                     does nothing; run vcrr.exe from the package's bin folder, beside its dlss and fsr folders"
+                );
+            }
+            asked
+        }
         Err(taken) => taken,
     }
 }

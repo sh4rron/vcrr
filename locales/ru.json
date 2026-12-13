@@ -549,6 +549,7 @@
     "status.fg_next_present": "{0}: применится на следующем кадре.",
     "status.fsr_answers": "FSR активен.",
     "status.fsr_version_answers": "FSR {0} активен.",
+    "status.no_upscaler_loaded": "Нет ни DLSS ({0}), ни FSR ({1}): работает собственный апскейлер игры, и режим апскейлера ничего не меняет. Запускайте vcrr.exe из папки bin пакета, рядом с его папками dlss и fsr.",
     "status.not_readied": "не готово",
     "status.not_there": "Не найдено: {0}.",
     "status.reflex_next_frame": "Передано драйверу на следующем кадре.",

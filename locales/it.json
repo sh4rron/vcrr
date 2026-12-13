@@ -547,6 +547,7 @@
         "status.fg_next_present": "{0}: preso al prossimo present del gioco.",
         "status.fsr_answers": "FSR risponde.",
         "status.fsr_version_answers": "FSR {0} risponde.",
+        "status.no_upscaler_loaded": "Né DLSS ({0}) né FSR ({1}) è disponibile: viene usato l'upscaler del titolo e la modalità dell'upscaler non ha effetto. Avvia vcrr.exe dalla cartella bin del pacchetto, accanto alle sue cartelle dlss e fsr.",
         "status.not_readied": "non pronto",
         "status.not_there": "Non presente: {0}.",
         "status.reflex_next_frame": "Dato al driver al prossimo frame del gioco.",

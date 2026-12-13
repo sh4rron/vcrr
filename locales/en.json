@@ -547,6 +547,7 @@
         "status.fg_next_present": "{0}: taken at the title's next present.",
         "status.fsr_answers": "FSR answers.",
         "status.fsr_version_answers": "FSR {0} answers.",
+        "status.no_upscaler_loaded": "Neither DLSS ({0}) nor FSR ({1}) is there: the title's own upscaler runs and the upscaler mode does nothing. Run vcrr.exe from the package's bin folder, beside its dlss and fsr folders.",
         "status.not_readied": "not readied",
         "status.not_there": "Not there: {0}.",
         "status.reflex_next_frame": "Given to the driver at the title's next frame.",

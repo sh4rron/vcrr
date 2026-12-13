@@ -549,6 +549,7 @@
         "status.fg_next_present": "{0}：將在遊戲下一幀生效。",
         "status.fsr_answers": "FSR 運作中。",
         "status.fsr_version_answers": "FSR {0} 運作中。",
+        "status.no_upscaler_loaded": "DLSS（{0}）和 FSR（{1}）都無法使用：正在使用遊戲本身的超解析度，超解析度模式不會生效。請從套件的 bin 資料夾執行 vcrr.exe，與其中的 dlss 和 fsr 資料夾放在一起。",
         "status.not_readied": "尚未就緒",
         "status.not_there": "不可用：{0}。",
         "status.reflex_next_frame": "將在遊戲下一幀提交給驅動程式。",
