@@ -866,6 +866,9 @@ static PRESENTS: AtomicU64 = AtomicU64::new(0);
 /// Presents in a row with frame generation on at which DLSS-G said it showed
 /// no generated frame ([`quiet_step`]).
 static QUIET: AtomicU32 = AtomicU32::new(0);
+/// Whether DLSS-G has shown a generated frame in this run: the generator
+/// started on this card, so a later quiet stretch is one where it stopped.
+static EVER_SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// So many presents in a row with frame generation on and no generated frame
 /// shown: the generator did not start (about ten seconds of play; DLSS-G
@@ -884,19 +887,37 @@ fn quiet_step(quiet: u32, shown: u32) -> (u32, bool) {
     (quiet, quiet == QUIET_PRESENTS)
 }
 
-/// Frame generation is on through Streamline, yet no generated frame has
-/// been shown for [`QUIET_PRESENTS`] presents: whatever answers for DLSS-G
-/// accepted the options and generates nothing. That is what MFG Unlocker
-/// does on RTX 20/30 when its own start fails ("DLSS frame generation could
-/// not start on this GPU", #4478): Streamline says supported, the options
-/// are taken, and every present shows the title's frame alone. Never said
-/// with OptiScaler beside `vcrr.exe`: the frames are then its generator's,
-/// and DLSS-G's count of them is not its account.
-fn refused(quiet: u32, optiscaler: bool) -> bool {
-    quiet >= QUIET_PRESENTS && !optiscaler
+/// What `quiet` presents in a row with frame generation on and no
+/// generated frame shown are.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Quiet {
+    /// Fewer than [`QUIET_PRESENTS`], or OptiScaler beside `vcrr.exe`: the
+    /// frames are then its generator's, and DLSS-G's count of them is not
+    /// its account.
+    No,
+    /// No generated frame shown in this run at all: whatever answers for
+    /// DLSS-G accepted the options and generates nothing. That is what MFG
+    /// Unlocker does on RTX 20/30 when its own start fails ("DLSS frame
+    /// generation could not start on this GPU", #4478): Streamline says
+    /// supported, the options are taken, and every present shows the
+    /// title's frame alone.
+    NeverStarted,
+    /// Generated frames were shown earlier in the run, then none: the
+    /// generator works on this card, so the unlocker's advice is not for it.
+    Stopped,
 }
 
-/// What to do about [`refused`], for the log and the menu's status.
+fn quiet_kind(quiet: u32, optiscaler: bool, ever_shown: bool) -> Quiet {
+    if quiet < QUIET_PRESENTS || optiscaler {
+        Quiet::No
+    } else if ever_shown {
+        Quiet::Stopped
+    } else {
+        Quiet::NeverStarted
+    }
+}
+
+/// What to do about [`Quiet::NeverStarted`], for the log and the menu's status.
 const REFUSED_ADVICE: &str = "with MFG Unlocker on an RTX 20/30 card add OptiScaler (FGInput=dlssg, FGOutput=xefg), or set the frame generator to FSR and remove the unlocker: docs/frame-generation.md";
 
 /// Where the picture is in a back buffer of `size`: the part `bars` (the
@@ -1141,14 +1162,34 @@ pub(crate) fn after_present() {
         return;
     }
     FG_PER.store(state.num_frames_actually_presented.max(1), Relaxed);
-    let (quiet, say) = quiet_step(QUIET.load(Relaxed), state.num_frames_actually_presented);
+    let quiet_before = QUIET.load(Relaxed);
+    let (quiet, say) = quiet_step(quiet_before, state.num_frames_actually_presented);
     QUIET.store(quiet, Relaxed);
-    if say && refused(quiet, crate::mfg::optiscaler().is_some()) {
-        tracing::warn!(
-            presents = quiet,
-            external_unlocker = crate::mfg::external_loaded(),
-            "Streamline: DLSS Frame Generation is on, but no generated frame was shown: the generator did not start; {REFUSED_ADVICE}"
-        );
+    if state.num_frames_actually_presented > 1 {
+        // The end of a stretch said as stopped, so the frame lines around it
+        // can be read against it.
+        if quiet_kind(quiet_before, false, EVER_SHOWN.load(Relaxed)) == Quiet::Stopped {
+            tracing::info!(
+                presents = quiet_before,
+                "Streamline: DLSS Frame Generation shows generated frames again, after presents without any"
+            );
+        }
+        EVER_SHOWN.store(true, Relaxed);
+    }
+    if say {
+        match quiet_kind(quiet, crate::mfg::optiscaler().is_some(), EVER_SHOWN.load(Relaxed)) {
+            Quiet::No => {}
+            Quiet::NeverStarted => tracing::warn!(
+                presents = quiet,
+                external_unlocker = crate::mfg::external_loaded(),
+                "Streamline: DLSS Frame Generation is on, but no generated frame was shown: the generator did not start; {REFUSED_ADVICE}"
+            ),
+            Quiet::Stopped => tracing::warn!(
+                presents = quiet,
+                "Streamline: DLSS Frame Generation is on and showed generated frames earlier in this run, but has shown \
+                 none since: it stopped generating (a line follows when it shows them again)"
+            ),
+        }
     }
     SHOWN.fetch_add(u64::from(state.num_frames_actually_presented), Relaxed);
     let before = FG_STATUS.swap(state.status, Relaxed);
@@ -1200,10 +1241,16 @@ pub(crate) fn status() -> Option<String> {
     }
     let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let mut said = match state.as_ref() {
-        Some(s) if s.on && refused(QUIET.load(Relaxed), crate::mfg::optiscaler().is_some()) => format!(
-            "DLSS-G through Streamline: {}x asked, but no generated frame is shown (the generator did not start: {REFUSED_ADVICE}).",
-            s.generated + 1
-        ),
+        Some(s)
+            if s.on
+                && quiet_kind(QUIET.load(Relaxed), crate::mfg::optiscaler().is_some(), EVER_SHOWN.load(Relaxed))
+                    == Quiet::NeverStarted =>
+        {
+            format!(
+                "DLSS-G through Streamline: {}x asked, but no generated frame is shown (the generator did not start: {REFUSED_ADVICE}).",
+                s.generated + 1
+            )
+        }
         Some(s) if s.on => format!("DLSS-G through Streamline: {}x (shown {}x).", s.generated + 1, FG_PER.load(Relaxed)),
         _ => "DLSS-G through Streamline: off (on at the next frame with the upscaler's inputs).".to_owned(),
     };
@@ -1293,15 +1340,25 @@ mod tests {
             said += u32::from(say);
         }
         assert_eq!(said, 1, "said once");
-        assert!(refused(quiet, false));
-        assert!(!refused(quiet, true), "OptiScaler's frames are not in DLSS-G's count");
-        assert!(!refused(QUIET_PRESENTS - 1, false));
+        assert_eq!(quiet_kind(quiet, false, false), Quiet::NeverStarted);
+        assert_eq!(quiet_kind(quiet, true, false), Quiet::No, "OptiScaler's frames are not in DLSS-G's count");
+        assert_eq!(quiet_kind(QUIET_PRESENTS - 1, false, false), Quiet::No);
         // DLSS-G says 0 before its first present: counted like 1.
         assert_eq!(quiet_step(5, 0), (6, false));
         // A generated frame shown starts the count anew, and it is said again later.
         assert_eq!(quiet_step(quiet, 3), (0, false));
         assert_eq!(quiet_step(QUIET_PRESENTS - 1, 1), (QUIET_PRESENTS, true));
         assert_eq!(quiet_step(u32::MAX, 1), (u32::MAX, false));
+    }
+
+    /// An RTX 5060 log: DLSS-G showed generated frames for twelve minutes,
+    /// then none; the warning gave the RTX 20/30 unlocker's advice.
+    #[test]
+    fn a_generator_that_showed_frames_and_went_quiet_is_stopped_not_never_started() {
+        assert_eq!(quiet_kind(QUIET_PRESENTS, false, true), Quiet::Stopped);
+        assert_eq!(quiet_kind(u32::MAX, false, true), Quiet::Stopped);
+        assert_eq!(quiet_kind(QUIET_PRESENTS - 1, false, true), Quiet::No);
+        assert_eq!(quiet_kind(QUIET_PRESENTS, true, true), Quiet::No);
     }
 
     #[test]
