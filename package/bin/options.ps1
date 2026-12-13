@@ -4,7 +4,9 @@
 #
 # The file is `key = value` lines; `;` or `#` starts a comment. A key left out has the value here.
 # It is read and written as UTF-8, so a folder's name keeps its characters.
-$OptionDefaults = [ordered]@{ game_dir = ''; frame_rate = '60'; resolution = 'default'; stream_budget = 'default' }
+$OptionDefaults = [ordered]@{ game_dir = ''; data_dir = 'default'; frame_rate = '60'; resolution = 'default'; stream_budget = 'default' }
+# The keys that name a folder: their value is the rest of the line as written, case kept.
+$FolderOptions = 'game_dir', 'data_dir'
 # The output sizes the game has a display mode for: what the program's VCRR_RESOLUTION takes.
 $Resolutions = '3840x2160', '2560x1440', '1920x1080', '1664x936', '1280x720'
 # The options of $Ini as a table by key, every value checked but the game's folder, which may not
@@ -19,9 +21,9 @@ function Read-Options([string]$Ini) {
             $k, $v = $t -split '=', 2 | ForEach-Object { $_.Trim() }
             $k = $k.ToLowerInvariant()
             if ($null -eq $v -or -not $opt.ContainsKey($k)) { throw "${Ini}: not an option: $line" }
-            # The folder's name is the rest of its line as written (it may hold a ; or a #); any
+            # A folder's name is the rest of its line as written (it may hold a ; or a #); any
             # other value ends where a comment starts.
-            if ($k -eq 'game_dir') { $v = $v.Trim('"') } else { $v = ($v -replace '[;#].*$', '').Trim().ToLowerInvariant() }
+            if ($k -in $FolderOptions) { $v = $v.Trim('"') } else { $v = ($v -replace '[;#].*$', '').Trim().ToLowerInvariant() }
             $opt[$k] = $v
         }
     }
@@ -34,7 +36,16 @@ function Read-Options([string]$Ini) {
     if ($opt['stream_budget'] -notmatch '^(default|[1-9][0-9]{0,6})$') {
         throw "${Ini}: stream_budget is default or a number of MB (as 2000), not $($opt['stream_budget'])"
     }
+    if (-not $opt['data_dir']) { $opt['data_dir'] = 'default' }
     $opt
+}
+
+# The folder for the game's saves and settings from data_dir: default is data\ in the package's
+# folder ($Here); a path that is not whole is taken from there too (as ..\saves).
+function Resolve-DataDir([string]$DataDir, [string]$Here) {
+    if ($DataDir -eq 'default') { return Join-Path $Here 'data' }
+    if ([System.IO.Path]::IsPathRooted($DataDir)) { return [System.IO.Path]::GetFullPath($DataDir) }
+    [System.IO.Path]::GetFullPath((Join-Path $Here $DataDir))
 }
 
 # Writes `key = value` into $Ini in place of the key's line, every other line and comment kept; a key

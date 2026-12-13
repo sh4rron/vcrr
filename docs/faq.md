@@ -93,7 +93,8 @@ On foot, `controls.ini` bindings are independent, not context-sensitive override
 
 ### 12. Where are the cache and data folders, and can I move them?
 - **Defaults:** a direct `vcrr.exe` run uses `%LOCALAPPDATA%\vcrr\cache` for derived data and `%LOCALAPPDATA%\vcrr\data` for saves and settings; on Linux both default under `$XDG_CACHE_HOME/vcrr`, else `~/.cache/vcrr`. The packaged Windows launchers set them to `Vcrr\cache` and `Vcrr\data`.
-- **Moving them:** set `VCRR_CACHE_DIR` and `VCRR_DATA_DIR` in the environment that starts `vcrr.exe`, or launch `vcrr.exe` directly. The compiled pipeline cache can be moved separately with `VCRR_PIPELINE_CACHE_DIR` or `pipeline_cache_dir` in `data\<title id>\settings.ini`. `vcrr.exe config` prints the paths actually in use.
+- **Moving the saves with the package's launchers:** set `data_dir` in `Vcrr\options.ini` to a folder (as `data_dir = D:\Saves\VCRR`; a path that is not whole is taken from the `Vcrr` folder). Close the game and move the old `data` folder's contents there first. The launchers start from a clean environment, so `VCRR_DATA_DIR` set in Windows does not reach them.
+- **Moving them for a direct run:** set `VCRR_CACHE_DIR` and `VCRR_DATA_DIR` in the environment that starts `vcrr.exe`. The compiled pipeline cache can be moved separately with `VCRR_PIPELINE_CACHE_DIR` or `pipeline_cache_dir` in `data\<title id>\settings.ini`. `vcrr.exe config` prints the paths actually in use.
 - **What is safe:** `cache` is derived data and can be recreated; `data` holds saves and must be kept. Both must stay outside the vcrr source tree, which refuses game-derived output inside it.
 ---
 
