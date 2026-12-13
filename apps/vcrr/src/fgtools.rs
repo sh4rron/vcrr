@@ -393,7 +393,7 @@ pub fn plan(optiscaler: Option<Option<&OptiScaler>>, run: Run) -> Plan {
     let route = optiscaler.flatten().map_or(Route::Off, OptiScaler::route);
     let names_other_backend = run
         .backend
-        .is_some_and(|b| !matches!(b.trim().to_ascii_lowercase().as_str(), "streamline" | "sl"));
+        .is_some_and(|b| !matches!(b.trim().to_ascii_lowercase().as_str(), "streamline" | "sl" | "skodar"));
     match optiscaler {
         None => {}
         Some(None) => {

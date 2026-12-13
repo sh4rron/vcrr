@@ -135,7 +135,7 @@
         "look.start.ds_trigger_strength.label": "Siła spustów DualSense",
         "look.start.ds_triggers.about": "Przesyła efekty spustów i wibracje spustów z gry do kontrolera DualSense.",
         "look.start.ds_triggers.label": "Adaptacyjne spusty DualSense",
-        "look.start.fg_backend.about": "Co wyświetla klatki generowane przez DLSS i rozkłada je w czasie: własny mechanizm VCRR albo NVIDIA Streamline (równiejsze czasy klatek). Streamline potrzebuje swoich bibliotek DLL (sl.interposer.dll i jego wtyczek) w folderze streamline obok vcrr.exe lub w miejscu wskazanym przez VCRR_STREAMLINE_DIR. Działa od następnego uruchomienia.",
+        "look.start.fg_backend.about": "Co wyświetla klatki generowane przez DLSS i rozkłada je w czasie: własny mechanizm VCRR albo NVIDIA Streamline (równiejsze czasy klatek). Streamline potrzebuje swoich bibliotek DLL (sl.interposer.dll i jego wtyczek) w folderze streamline obok vcrr.exe lub w miejscu wskazanym przez VCRR_STREAMLINE_DIR. Działa od następnego uruchomienia. Skodar: Streamline z trzema buforami tylnymi, jak używa go Skodar z SFL-Larp (przepuszcza więcej generowanych klatek, od 3x).",
         "look.start.fg_backend.label": "Wyświetlanie generowanych klatek",
         "look.start.fixed": "Ustawione przez środowisko lub wiersz poleceń: nie można tego zmienić tutaj.",
         "look.start.fixed_by": "Ustawione przez {0}: wybór z menu nie jest używany.",

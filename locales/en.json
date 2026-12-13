@@ -136,7 +136,7 @@
         "look.start.ds_trigger_strength.label": "DualSense trigger intensity",
         "look.start.ds_triggers.about": "Sends the game’s trigger effects and trigger rumble to a DualSense.",
         "look.start.ds_triggers.label": "DualSense adaptive triggers",
-        "look.start.fg_backend.about": "Who presents and paces DLSS's generated frames: VCRR's own pacer, or NVIDIA Streamline (steadier frame times). Streamline needs its DLLs (sl.interposer.dll and its plugins) in a streamline folder beside vcrr.exe or where VCRR_STREAMLINE_DIR says. Takes effect at the next start.",
+        "look.start.fg_backend.about": "Who presents and paces DLSS's generated frames: VCRR's own pacer, or NVIDIA Streamline (steadier frame times). Streamline needs its DLLs (sl.interposer.dll and its plugins) in a streamline folder beside vcrr.exe or where VCRR_STREAMLINE_DIR says. Takes effect at the next start. Skodar: Streamline with three back buffers, as SFL-Larp's Skodar runs it (lets more generated frames through, 3x and up).",
         "look.start.fg_backend.label": "Frame generation pacing",
         "look.start.fixed": "Fixed by the environment or the command line: not changed here.",
         "look.start.fixed_by": "Fixed by {0}: the menu’s choice is not used.",

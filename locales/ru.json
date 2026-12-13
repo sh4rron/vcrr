@@ -138,7 +138,7 @@
     "look.start.ds_trigger_strength.label": "Сила курков DualSense",
     "look.start.ds_triggers.about": "Передаёт эффекты и вибрацию курков игры на геймпад DualSense.",
     "look.start.ds_triggers.label": "Адаптивные курки DualSense",
-    "look.start.fg_backend.about": "Кто выводит и синхронизирует кадры DLSS FG: собственный пейсер VCRR или NVIDIA Streamline (ровнее фреймтаймы). Для Streamline нужны его DLL (sl.interposer.dll и плагины) в папке streamline рядом с vcrr.exe или по пути VCRR_STREAMLINE_DIR. Применяется при следующем запуске.",
+    "look.start.fg_backend.about": "Кто выводит и синхронизирует кадры DLSS FG: собственный пейсер VCRR или NVIDIA Streamline (ровнее фреймтаймы). Для Streamline нужны его DLL (sl.interposer.dll и плагины) в папке streamline рядом с vcrr.exe или по пути VCRR_STREAMLINE_DIR. Применяется при следующем запуске. Skodar: Streamline с тремя задними буферами, как в Skodar из SFL-Larp (пропускает больше сгенерированных кадров, от 3x).",
     "look.start.fg_backend.label": "Бэкенд генерации кадров",
     "look.start.fixed": "Задано переменной среды или командной строкой: здесь не меняется.",
     "look.start.fixed_by": "Задано через {0}: выбор в меню не используется.",

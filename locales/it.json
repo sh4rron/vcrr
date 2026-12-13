@@ -136,7 +136,7 @@
         "look.start.ds_trigger_strength.label": "Intensità trigger DualSense",
         "look.start.ds_triggers.about": "Invia a un DualSense gli effetti dei grilletti del gioco e la vibrazione dei grilletti.",
         "look.start.ds_triggers.label": "Grilletti adattivi DualSense",
-        "look.start.fg_backend.about": "Chi presenta e cadenza i frame generati da DLSS: il cadenzatore di VCRR o NVIDIA Streamline (tempi dei frame più stabili). Streamline richiede le sue DLL (sl.interposer.dll e i suoi plugin) in una cartella streamline accanto a vcrr.exe o dove indica VCRR_STREAMLINE_DIR. Ha effetto al prossimo avvio.",
+        "look.start.fg_backend.about": "Chi presenta e cadenza i frame generati da DLSS: il cadenzatore di VCRR o NVIDIA Streamline (tempi dei frame più stabili). Streamline richiede le sue DLL (sl.interposer.dll e i suoi plugin) in una cartella streamline accanto a vcrr.exe o dove indica VCRR_STREAMLINE_DIR. Ha effetto al prossimo avvio. Skodar: Streamline con tre back buffer, come lo usa Skodar di SFL-Larp (lascia passare più fotogrammi generati, da 3x in su).",
         "look.start.fg_backend.label": "Cadenza della generazione di frame",
         "look.start.fixed": "Fissato dall'ambiente o dalla riga di comando: non modificabile qui.",
         "look.start.fixed_by": "Fissato da {0}: la scelta del menu non viene usata.",

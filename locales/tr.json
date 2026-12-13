@@ -136,7 +136,7 @@
         "look.start.ds_trigger_strength.label": "DualSense tetik şiddeti",
         "look.start.ds_triggers.about": "Oyunun tetik efektlerini ve titreşimini DualSense’e gönderir.",
         "look.start.ds_triggers.label": "DualSense uyarlanabilir tetikleri",
-        "look.start.fg_backend.about": "DLSS’in ürettiği kareleri kimin sunduğu ve ritmini kimin verdiği: VCRR’ın kendi ritim ayarlayıcısı veya NVIDIA Streamline (daha dengeli kare süreleri). Streamline’ın DLL’lerine (sl.interposer.dll ve eklentileri) vcrr.exe’nin yanındaki bir streamline klasöründe veya VCRR_STREAMLINE_DIR’in gösterdiği yerde ihtiyacı vardır. Bir sonraki başlatmada uygulanır.",
+        "look.start.fg_backend.about": "DLSS’in ürettiği kareleri kimin sunduğu ve ritmini kimin verdiği: VCRR’ın kendi ritim ayarlayıcısı veya NVIDIA Streamline (daha dengeli kare süreleri). Streamline’ın DLL’lerine (sl.interposer.dll ve eklentileri) vcrr.exe’nin yanındaki bir streamline klasöründe veya VCRR_STREAMLINE_DIR’in gösterdiği yerde ihtiyacı vardır. Bir sonraki başlatmada uygulanır. Skodar: SFL-Larp'ın Skodar'ı gibi üç arka arabellekli Streamline (3x ve üzeri için daha fazla üretilmiş kare geçirir).",
         "look.start.fg_backend.label": "Kare üretimi ritmi",
         "look.start.fixed": "Ortam veya komut satırı tarafından sabitlendi: burada değiştirilmez.",
         "look.start.fixed_by": "{0} ile sabitlendi: menü seçimi kullanılmaz.",

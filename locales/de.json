@@ -139,7 +139,7 @@
         "look.start.ds_trigger_strength.label": "DualSense-Triggerstärke",
         "look.start.ds_triggers.about": "Sendet die Trigger-Effekte und -Vibration des Spiels an einen DualSense.",
         "look.start.ds_triggers.label": "Adaptive Trigger des DualSense",
-        "look.start.fg_backend.about": "Wer die von DLSS erzeugten Bilder ausgibt und taktet: VCRRs eigener Taktgeber oder NVIDIA Streamline (gleichmäßigere Bildzeiten). Streamline braucht seine DLLs (sl.interposer.dll und seine Plugins) in einem Ordner streamline neben vcrr.exe oder dort, wohin VCRR_STREAMLINE_DIR zeigt. Gilt ab dem nächsten Start.",
+        "look.start.fg_backend.about": "Wer die von DLSS erzeugten Bilder ausgibt und taktet: VCRRs eigener Taktgeber oder NVIDIA Streamline (gleichmäßigere Bildzeiten). Streamline braucht seine DLLs (sl.interposer.dll und seine Plugins) in einem Ordner streamline neben vcrr.exe oder dort, wohin VCRR_STREAMLINE_DIR zeigt. Gilt ab dem nächsten Start. Skodar: Streamline mit drei Backbuffern, wie Skodar aus SFL-Larp es betreibt (lässt mehr erzeugte Bilder durch, ab 3x).",
         "look.start.fg_backend.label": "Takt der Bildgenerierung",
         "look.start.fixed": "Durch Umgebung oder Befehlszeile festgelegt: hier nicht geändert.",
         "look.start.fixed_by": "Durch {0} festgelegt: die Wahl im Menü wird nicht verwendet.",

@@ -1036,7 +1036,11 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             _ => None,
         }),
         ("mfg_unlocker", "VCRR_MFG_UNLOCKER", |v| (v == "1").then_some("1")),
-        ("fg_backend", "VCRR_FG_BACKEND", |v| (v == "streamline").then_some("streamline")),
+        ("fg_backend", "VCRR_FG_BACKEND", |v| match v {
+            "streamline" => Some("streamline"),
+            "skodar" => Some("skodar"),
+            _ => None,
+        }),
         ("perf_overlay", "VCRR_PERF_OVERLAY", |v| match v {
             "mini" => Some("mini"),
             "1" | "medium" => Some("medium"),

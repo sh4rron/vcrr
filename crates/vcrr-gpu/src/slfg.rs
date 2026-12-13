@@ -90,9 +90,23 @@ pub fn backend_streamline() -> bool {
 /// `VCRR_FG_BACKEND` names Streamline (`streamline` or `sl`), as
 /// [`vcrr_core::switch::word`] reads it.
 fn asks_streamline(value: Option<&std::ffi::OsStr>) -> bool {
-    let backends = ["ngx", "streamline", "sl"];
-    let backend = vcrr_core::switch::word_in("VCRR_FG_BACKEND", value, &backends);
-    matches!(backend, Some("streamline" | "sl"))
+    matches!(backend_word(value), Some("streamline" | "sl" | "skodar"))
+}
+
+/// `VCRR_FG_BACKEND` as [`vcrr_core::switch::word_in`] reads it.
+fn backend_word(value: Option<&std::ffi::OsStr>) -> Option<&'static str> {
+    let backends = ["ngx", "streamline", "sl", "skodar"];
+    vcrr_core::switch::word_in("VCRR_FG_BACKEND", value, &backends)
+}
+
+/// `VCRR_FG_BACKEND=skodar`: the Streamline backend as SFL-Larp's Skodar
+/// drives it (GPL-3.0, from the same Darner line): three back buffers in
+/// Streamline's swap chain instead of two ([`buffers`]). With two, DLSS-G's
+/// `slDLSSGGetState` offered one generated frame on an RTX 4060 Laptop
+/// (`native_most=1`) and 3x was refused ("invalid state").
+pub fn skodar() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| backend_word(std::env::var_os("VCRR_FG_BACKEND").as_deref()) == Some("skodar"))
 }
 
 /// [`prefer`] was called.
@@ -192,17 +206,22 @@ pub(crate) fn reflex_ready() -> bool {
 /// Back buffers of a swap chain Streamline owns, without `VCRR_SL_BUFFERS`.
 const DEFAULT_BUFFERS: u32 = 2;
 
+/// The same with Skodar ([`skodar`]), as the larp-framegen build gave
+/// Streamline's swap chain.
+const SKODAR_BUFFERS: u32 = 3;
+
 /// The back buffers of a swap chain Streamline owns.
 pub(crate) fn buffers() -> u32 {
     static N: OnceLock<u32> = OnceLock::new();
     *N.get_or_init(|| {
-        buffers_from(std::env::var("VCRR_SL_BUFFERS").ok().as_deref())
+        let default = if skodar() { SKODAR_BUFFERS } else { DEFAULT_BUFFERS };
+        buffers_from(std::env::var("VCRR_SL_BUFFERS").ok().as_deref(), default)
     })
 }
 
-/// `VCRR_SL_BUFFERS` as [`buffers`] takes it: 2 to 8, else the default.
-fn buffers_from(value: Option<&str>) -> u32 {
-    value.and_then(|v| v.trim().parse::<u32>().ok()).filter(|n| (2..=8).contains(n)).unwrap_or(DEFAULT_BUFFERS)
+/// `VCRR_SL_BUFFERS` as [`buffers`] takes it: 2 to 8, else `default`.
+fn buffers_from(value: Option<&str>, default: u32) -> u32 {
+    value.and_then(|v| v.trim().parse::<u32>().ok()).filter(|n| (2..=8).contains(n)).unwrap_or(default)
 }
 
 /// The folder Streamline is loaded from: `VCRR_STREAMLINE_DIR`, else the
@@ -1288,11 +1307,12 @@ mod tests {
 
     #[test]
     fn streamline_swap_chain_takes_two_buffers_unless_told() {
-        assert_eq!(buffers_from(None), 2);
-        assert_eq!(buffers_from(Some(" 4 ")), 4);
-        assert_eq!(buffers_from(Some("9")), 2);
-        assert_eq!(buffers_from(Some("1")), 2);
-        assert_eq!(buffers_from(Some("x")), 2);
+        assert_eq!(buffers_from(None, DEFAULT_BUFFERS), 2);
+        assert_eq!(buffers_from(None, SKODAR_BUFFERS), 3);
+        assert_eq!(buffers_from(Some(" 4 "), SKODAR_BUFFERS), 4);
+        assert_eq!(buffers_from(Some("9"), DEFAULT_BUFFERS), 2);
+        assert_eq!(buffers_from(Some("1"), DEFAULT_BUFFERS), 2);
+        assert_eq!(buffers_from(Some("x"), DEFAULT_BUFFERS), 2);
     }
 
     #[test]
@@ -1322,6 +1342,8 @@ mod tests {
         assert!(asks("sl"));
         assert!(asks("SL"));
         assert!(asks(" Streamline\r"));
+        assert!(asks("skodar"), "Skodar is the Streamline backend too");
+        assert_eq!(backend_word(Some(std::ffi::OsStr::new(" Skodar "))), Some("skodar"));
         assert!(!asks_streamline(None), "unset");
         for v in ["ngx", "NGX", "", "streamlin", "1"] {
             assert!(!asks(v), "{v:?}");
