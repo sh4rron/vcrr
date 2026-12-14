@@ -2898,9 +2898,7 @@ fn amd_glass_left_out(shaders: &[Arc<Shader>]) -> bool {
     if *KEEP.get_or_init(|| std::env::var_os("VCRR_AMD_GLASS_PREPASS").is_some_and(|v| v == "1")) {
         return false;
     }
-    static IS_AMD: OnceLock<bool> = OnceLock::new();
-    let is_amd = *IS_AMD.get_or_init(|| crate::host::host().is_some_and(|h| h.is_amd()));
-    is_amd && shaders.iter().any(|s| s.hash.eq_ignore_ascii_case(AMD_GLASS_PREPASS))
+    crate::host::host_is_amd() && shaders.iter().any(|s| s.hash.eq_ignore_ascii_case(AMD_GLASS_PREPASS))
 }
 
 fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {

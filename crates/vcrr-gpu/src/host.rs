@@ -14967,6 +14967,17 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+/// Whether the host GPU adapter is AMD's ([`Host::is_amd`]), asked of DXGI
+/// once: the adapter does not change for the process. False while there is
+/// no host device (and then not remembered).
+pub(crate) fn host_is_amd() -> bool {
+    static IS_AMD: OnceLock<bool> = OnceLock::new();
+    if let Some(&amd) = IS_AMD.get() {
+        return amd;
+    }
+    host().is_some_and(|h| *IS_AMD.get_or_init(|| h.is_amd()))
+}
+
 /// Whether we run under Wine (ntdll exports `wine_get_version`).
 pub(crate) fn on_wine() -> bool {
     static WINE: OnceLock<bool> = OnceLock::new();

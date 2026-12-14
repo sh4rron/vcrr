@@ -960,6 +960,7 @@ static FUNCTIONS: Table<24> = {
 mod blobs;
 pub(crate) use blobs::{WindowsIdentity, set_windows_identity};
 mod created;
+mod guard;
 pub(crate) mod host;
 mod known;
 mod make;
