@@ -967,14 +967,20 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         }
     }
     if p.made.get().is_none() {
-        start(p, REQUESTED);
-        match budgeted_wait(
+        let how = budgeted_wait(
             p.lasting(),
             p.base.is_some(),
             p.dropped_once.load(Ordering::Relaxed),
             pipeline_wait_budget(),
             quad_variant_waits(),
-        ) {
+        );
+        // A thread that waits until it is made takes it before a worker
+        // can ([`claim_asked`]); every other ask queues it ahead of the queued.
+        let taken = how == BudgetedWait::DefaultPath && waits_for_all() && claim_asked(p);
+        if !taken {
+            start(p, REQUESTED);
+        }
+        match how {
             BudgetedWait::SkipQuadVariant => {
                 // `quad_mask` variant: `draw::State::quad_pipeline` seamlessly falls
                 // back to the already-compiled `base` pipeline while workers compile
@@ -992,7 +998,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             }
             BudgetedWait::DefaultPath => {
                 if waits_for_all() {
-                    wait_for(p, frame);
+                    wait_for(p, frame, taken);
                 } else {
                     wait(p, frame);
                     if p.made.get().is_none() && p.lasting() && p.asked.load(Ordering::Relaxed) == frame {
@@ -1180,7 +1186,9 @@ fn blocked_ms() -> f64 {
 /// here, the title's next need is a compiler of its own beside the
 /// workers. (The budgeted waits leave compute to the workers: a compile
 /// can take many seconds, and those waits can end.)
-fn wait_for(p: &Arc<Pending>, frame: u64) {
+///
+/// `taken`: [`claim_asked`] took it for this thread already.
+fn wait_for(p: &Arc<Pending>, frame: u64, taken: bool) {
     let _zone = vcrr_tracy::zone!("pipeline: wait until made");
     feeder();
     if IN_WAIT.fetch_add(1, Ordering::Relaxed) == 0 {
@@ -1202,7 +1210,9 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let started = Instant::now();
-    let here = claim(p);
+    let here = taken || claim(p);
+    // Whether a worker made it, not another title thread (said in the log).
+    let mut by_worker = false;
     if here {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineMake, frame);
         make_here(p);
@@ -1211,6 +1221,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         // A worker took it ([`claim`] saw it taken, and [`Queue::pop`] set
         // its maker under the same lock): it runs below normal, this thread
         // does not, so it is raised for as long as it makes it.
+        by_worker = p.maker.load(Ordering::SeqCst) != 0;
         boost_maker(p);
         let (lock, done) = &DONE;
         let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -1240,6 +1251,8 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
             tracing::info!(
                 ms = waited.as_millis() as u64,
                 made_by_this_thread = here,
+                made_by_a_worker = by_worker,
+                warmed = p.warmed.load(Ordering::Relaxed),
                 compute = p.computes(),
                 lasting = p.lasting(),
                 shaders = ?p.shaders,
@@ -1479,13 +1492,37 @@ fn bump(p: &Arc<Pending>) {
 /// and no worker has taken it ([`Queue::pop`] passes it over then); whether
 /// it did.
 fn claim(p: &Pending) -> bool {
-    let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-    let state = p.queue_state.load(Ordering::Relaxed);
-    if state != QUEUED && state != REQUESTED {
+    QUEUE.lock().unwrap_or_else(|e| e.into_inner()).take(p, false).is_some()
+}
+
+/// Takes `p` for the title thread that asks for it and waits until it is
+/// made ([`wait_for`]), before it is handed to the workers: queued, asked
+/// for, or not queued at all (one warmed from its blob and released, which
+/// is what nearly every first draw in play asks for). Whether it did; if
+/// so the caller makes it ([`make_here`]) and does not queue it.
+///
+/// Queued first ([`start`]), it woke an idle worker, which often took it
+/// before the asking thread reached [`claim`]: the pipeline was then made
+/// below the title's threads' priority while a frame of the world stood
+/// for it. In one 17-minute run on a 16 GB PC, half of the 35 s that draws
+/// waited for pipelines in play fell in stretches in which no title thread
+/// made one (17.9 s), and the waits on a worker took 0.28 to 2.53 s
+/// (1.0 s on average) against 0.29 to 0.81 s (0.43 s) for those the
+/// waiting thread made itself. With no workers
+/// ([`workers`]) [`start`] makes it on the calling thread already.
+fn claim_asked(p: &Arc<Pending>) -> bool {
+    if !workers() {
         return false;
     }
-    p.queue_state.store(MAKING, Ordering::Relaxed);
-    true
+    let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    match queue.take(p, true) {
+        Some(true) => {
+            note_queued();
+            true
+        }
+        Some(false) => true,
+        None => false,
+    }
 }
 
 /// Makes `p` on this thread ([`claim`]ed): counted as a worker counts it,
@@ -1598,7 +1635,7 @@ static KEPT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static KEPT_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Waits until `p` is made or `left` has passed. At each wake the worker
-/// making it, once one has taken it, is raised to normal priority
+/// making it, once one has taken it, is raised above normal ([`WAITED_PRIORITY`])
 /// ([`boost_maker`]), outside `DONE`'s lock; `made` is looked at under the
 /// lock before each wait, and set before the lock is taken to notify, so no
 /// notification is missed. A pipeline still queued when the wait begins has
@@ -2259,6 +2296,23 @@ impl Queue {
         Some(prev == NOT_QUEUED)
     }
 
+    /// Takes `p` for a title thread to make ([`claim`], [`claim_asked`]):
+    /// marked as being made, so [`Queue::pop`] passes over the entry it
+    /// may still have in a lane. One queued or asked for, and with
+    /// `unqueued` one not queued too. `Some(true)` for one new to the
+    /// makers (counted then, [`note_queued`]), `Some(false)` for a queued
+    /// one, `None` if a worker or another thread makes it or made it.
+    fn take(&mut self, p: &Pending, unqueued: bool) -> Option<bool> {
+        let state = p.queue_state.load(Ordering::Relaxed);
+        let new = match state {
+            QUEUED | REQUESTED => false,
+            NOT_QUEUED if unqueued => true,
+            _ => return None,
+        };
+        p.queue_state.store(MAKING, Ordering::Relaxed);
+        Some(new)
+    }
+
     /// The next pipeline for worker `worker` to make, marked as being made
     /// by it ([`Pending::maker`]) under the queue's lock.
     fn pop(&mut self, worker: usize) -> Option<Arc<Pending>> {
@@ -2336,12 +2390,19 @@ fn start(p: &Arc<Pending>, priority: u8) {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(new) = queue.push(p, priority) {
         if new {
-            let waiting = WAITING.fetch_add(1, Ordering::Relaxed) + 1;
-            PEAK.fetch_max(waiting, Ordering::Relaxed);
-            HOLD_PEAK.fetch_max(waiting, Ordering::Relaxed);
+            note_queued();
         }
         AVAILABLE.notify_one();
     }
+}
+
+/// Counts a pipeline new to the makers ([`WAITING`], made down by
+/// [`finished`]): queued ([`start`]) or taken by the thread that asks for
+/// it ([`claim_asked`]). Under the queue's lock.
+fn note_queued() {
+    let waiting = WAITING.fetch_add(1, Ordering::Relaxed) + 1;
+    PEAK.fetch_max(waiting, Ordering::Relaxed);
+    HOLD_PEAK.fetch_max(waiting, Ordering::Relaxed);
 }
 
 fn next(worker: usize) -> Arc<Pending> {
@@ -2502,7 +2563,7 @@ fn workers() -> bool {
                         // ([`until_made`] raises at each wake, and the next
                         // wake may be this pipeline made). Raised from the
                         // start, and set back after it ([`after_made`]).
-                        if boost_on_pop(lock, mark, &p, || set_own_thread_priority(true)) {
+                        if boost_on_pop(lock, mark, &p, raise_own_for_waiter) {
                             BOOSTS.fetch_add(1, Ordering::Relaxed);
                         }
                         // Below the title's own threads (loading, recording),
@@ -2577,7 +2638,7 @@ const BOOSTABLE: usize = 64;
 static WORKER_HANDLES: [AtomicUsize; BOOSTABLE] = [const { AtomicUsize::new(0) }; BOOSTABLE];
 
 /// Boost state per worker in [`BOOSTED`]: unboosted, provisionally
-/// checking ownership under [`PRIORITY_LOCKS`], or raised to normal priority.
+/// checking ownership under [`PRIORITY_LOCKS`], or raised ([`WAITED_PRIORITY`]).
 /// Separating `BOOST_CHECKING` from `BOOST_RAISED` keeps `after_made`
 /// lock-free when unboosted without letting a stale waiter's provisional
 /// check make a live waiter (or `boost_on_pop`) skip raising on its
@@ -2586,7 +2647,7 @@ const BOOST_NONE: u8 = 0;
 const BOOST_CHECKING: u8 = 1;
 const BOOST_RAISED: u8 = 2;
 
-/// Workers raised to normal priority by a thread waiting for the pipeline
+/// Workers raised ([`WAITED_PRIORITY`]) by a thread waiting for the pipeline
 /// they make ([`boost_maker`]), until they set themselves back
 /// ([`after_made`]). Set and cleared only under the worker's lock
 /// ([`PRIORITY_LOCKS`]); read without it only to skip taking it.
@@ -2614,6 +2675,26 @@ fn set_own_thread_priority(normal: bool) -> bool {
     let priority = if normal { THREAD_PRIORITY_NORMAL } else { THREAD_PRIORITY_BELOW_NORMAL };
     // SAFETY: a plain call on our own thread's pseudo handle.
     unsafe { SetThreadPriority(GetCurrentThread(), priority) != 0 }
+}
+
+/// The priority a worker is raised to while it makes a pipeline a title
+/// thread waits for ([`boost_maker`], [`boost_on_pop`]): above normal, the
+/// title's own render and recording threads' level (base 10 in the normal
+/// class; the main and submit threads run at 15). Raised only to normal,
+/// the worker stayed below some twenty title threads at 10 and 15 on a
+/// 12-thread PC, and waited for the scheduler's starvation boost while a
+/// frame of the world stood for it: in one 17-minute run the waits on a
+/// worker took 1.0 s on average and up to 2.53 s, against 0.43 s for those
+/// made on the waiting thread. Kept for the one pipeline
+/// only ([`after_made`] sets the worker back).
+const WAITED_PRIORITY: i32 = windows_sys::Win32::System::Threading::THREAD_PRIORITY_HIGHEST;
+
+/// Raises the calling worker for a pipeline a title thread asked for
+/// ([`boost_on_pop`]), to [`WAITED_PRIORITY`]. Whether it was set.
+fn raise_own_for_waiter() -> bool {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+    // SAFETY: a plain call on our own thread's pseudo handle.
+    unsafe { SetThreadPriority(GetCurrentThread(), WAITED_PRIORITY) != 0 }
 }
 
 /// Keeps worker `i`'s thread handle for [`boost_maker`] (on the worker's own thread).
@@ -2746,7 +2827,7 @@ fn boost_maker_in(p: &Pending, locks: &[Mutex<()>], marks: &[AtomicU8], raise: i
     raise_marked(lock, mark, || target() == Some(i), || raise(i))
 }
 
-/// Raises the worker making `p` to normal priority, for a thread that waits
+/// Raises the worker making `p` to [`WAITED_PRIORITY`], for a thread that waits
 /// for it: a below-normal worker is otherwise preempted by the title's own
 /// threads while the title's render thread waits on it (priority
 /// inversion). Once per worker until it sets itself back ([`after_made`]);
@@ -2757,8 +2838,8 @@ fn boost_maker(p: &Pending) {
         // SAFETY: a handle of ours with the right to set the priority, never closed.
         handle != 0
             && unsafe {
-                use windows_sys::Win32::System::Threading::{SetThreadPriority, THREAD_PRIORITY_NORMAL};
-                SetThreadPriority(handle as windows_sys::Win32::Foundation::HANDLE, THREAD_PRIORITY_NORMAL) != 0
+                use windows_sys::Win32::System::Threading::SetThreadPriority;
+                SetThreadPriority(handle as windows_sys::Win32::Foundation::HANDLE, WAITED_PRIORITY) != 0
             }
     });
     if raised {
@@ -3356,6 +3437,43 @@ mod tests {
         queue.push(&b, QUEUED);
         a.queue_state.store(MAKING, Ordering::Relaxed);
         assert_eq!(drained(&mut queue), ["b"]);
+    }
+
+    #[test]
+    fn a_waiting_asker_takes_its_pipeline_before_any_worker() {
+        let mut queue = Queue::new();
+        // Warmed and released (not queued): taken as new to the makers,
+        // and never handed to a worker.
+        let released = pending("vertex", "released");
+        assert_eq!(queue.take(&released, true), Some(true));
+        assert_eq!(released.queue_state.load(Ordering::Relaxed), MAKING);
+        assert!(queue.pop(0).is_none());
+        // Queued or asked for: taken, and the entry left in a lane is passed over.
+        let [queued, asked, other] = [pending("vertex", "queued"), pending("compute", "asked"), pending("vertex", "other")];
+        queue.push(&queued, QUEUED);
+        queue.push(&asked, REQUESTED);
+        queue.push(&other, QUEUED);
+        assert_eq!(queue.take(&queued, true), Some(false));
+        assert_eq!(queue.take(&asked, false), Some(false));
+        assert_eq!(drained(&mut queue), ["other"]);
+        // Being made by a worker or another thread: not taken again.
+        assert_eq!(queue.take(&other, true), None);
+        assert_eq!(queue.take(&released, true), None);
+    }
+
+    #[test]
+    fn a_claim_never_takes_one_that_is_not_queued() {
+        let mut queue = Queue::new();
+        let released = pending("vertex", "released");
+        assert_eq!(queue.take(&released, false), None);
+        assert_eq!(released.queue_state.load(Ordering::Relaxed), NOT_QUEUED);
+    }
+
+    #[test]
+    fn a_waited_for_worker_is_raised_to_the_title_render_threads_level() {
+        use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_TIME_CRITICAL};
+        const { assert!(WAITED_PRIORITY > THREAD_PRIORITY_NORMAL) };
+        const { assert!(WAITED_PRIORITY < THREAD_PRIORITY_TIME_CRITICAL) };
     }
 
     #[test]
