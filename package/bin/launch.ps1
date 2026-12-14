@@ -30,7 +30,11 @@ if (-not $title -or -not (Test-Path -LiteralPath $title)) {
     Confirm-ShaderHeap $bin
 }
 
-# Only these switches: none taken over from the shell this is started in.
+# The package's own switches below; a VCRR_* switch set in the shell this is started in (as
+# `set VCRR_FRAME_GENERATION=off` before series-s.cmd) is kept and wins over the package's value
+# for the same switch, and is listed at the start. LARP_* switches of other builds are dropped.
+$shell = @{}
+Get-ChildItem env:VCRR_* | ForEach-Object { $shell[$_.Name] = $_.Value }
 Get-ChildItem env:VCRR_*, env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
 $env:VCRR_CACHE_DIR = Join-Path $here 'cache'
 $env:VCRR_DATA_DIR = Resolve-DataDir $opt['data_dir'] $here
@@ -46,6 +50,7 @@ $env:VCRR_FSR_PATH = Join-Path $bin 'fsr'
 if (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32\nvapi64.dll')) { $env:VCRR_FG_BACKEND = 'streamline' }
 # Borderless full screen from the start, over the monitor the window opens on.
 $env:VCRR_DISPLAY_MODE = 'borderless'
+foreach ($name in $shell.Keys) { Set-Item "env:$name" $shell[$name] }
 $absent = @(Get-LibrarySets | Where-Object { @(Get-MissingFiles $bin $_).Count } | ForEach-Object { $_.name })
 
 $logs = Join-Path $here 'logs'
@@ -59,6 +64,7 @@ $args_ += '--'
 if (-not $Intro) { $args_ += '-skipToIIS' }
 Write-Host "game: $title, as an Xbox Series $(if ($SeriesS) { 'S' } else { 'X' })"
 Write-Host "options.ini: $($opt['frame_rate']) frames a second, output size $($opt['resolution']), stream budget $($opt['stream_budget'])"
+if ($shell.Count) { Write-Host "from the shell: $(($shell.Keys | Sort-Object | ForEach-Object { "$_=$($shell[$_])" }) -join ', ')" }
 if ($absent.Count) { Write-Host "not in bin\: $($absent -join ', ') (the game runs without; configure.cmd downloads them)" }
 Write-Host "log:  $log"
 $p = Start-Process -FilePath (Join-Path $bin 'vcrr.exe') -ArgumentList $args_ -NoNewWindow -PassThru `
