@@ -57,6 +57,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
 use crate::host::{CopyClass, CopyRef};
+use crate::spinlock::{SpinGuard, SpinLock};
 use crate::shadow::Shadow;
 use crate::staging::{Made, Piece, Staging, Want};
 
@@ -512,7 +513,12 @@ struct Feed {
     follow: Follow,
 }
 
-static FEED: Mutex<Feed> = Mutex::new(Feed {
+/// Ported from SFL-Larp (Skodar): the feed's lock spins and yields instead
+/// of sleeping in the kernel ([`crate::spinlock`]). Every recording thread's
+/// announcements take it in bursts, each section short; under the standard
+/// lock a waiter slept in the kernel and each unlock woke one, which cost
+/// more than the sections waited for.
+static FEED: SpinLock<Feed> = SpinLock::new(Feed {
     heap: None,
     queued: Vec::new(),
     pending_small: Vec::new(),
@@ -549,14 +555,14 @@ pub(crate) fn check_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("VCRR_HEAP_CHECK").is_some_and(|v| v == "1"))
 }
 
-fn feed() -> std::sync::MutexGuard<'static, Feed> {
-    FEED.lock().unwrap_or_else(|e| e.into_inner())
+fn feed() -> SpinGuard<'static, Feed> {
+    FEED.lock()
 }
 
 pub(crate) fn trim_uploads(finished: u64, now: u64) {
     let released = match FEED.try_lock() {
-        Ok(mut feed) => feed.staging.trim(finished, now),
-        Err(_) => return,
+        Some(mut feed) => feed.staging.trim(finished, now),
+        None => return,
     };
     if !released.is_empty() {
         tracing::debug!(arenas = released.len(), "fed graphics heap: released idle upload arenas");
@@ -1110,6 +1116,12 @@ pub fn written(address: usize, len: usize, event: Event) {
         let (start, from, to) = (heap.start, at.max(heap.start), end.min(heap.end));
         // The range that wants upload memory, and where it begins.
         let mut wanted: Option<(Want, usize)> = None;
+        // Copies queued in this section and their bytes, counted once the
+        // lock is let go (ported from SFL-Larp (Skodar): the feed's
+        // counters added after the lock, not under it).
+        let (mut queued_n, mut queued_bytes) = (0u64, 0u64);
+        // The card's own bytes passed over in this section.
+        let mut refused_bytes = 0u64;
         if from < to {
             let pieces = outside(from, to, &feed.cards_own);
             let mut kept = 0;
@@ -1117,8 +1129,8 @@ pub fn written(address: usize, len: usize, event: Event) {
                 match feed.queue(start, a, b, &mut made) {
                     Ok(()) => {
                         kept += b - a;
-                        count(2 * event as usize, 1);
-                        count(2 * event as usize + 1, (b - a) as u64);
+                        queued_n += 1;
+                        queued_bytes += (b - a) as u64;
                         // With the check: the differing runs this covers are stated.
                         #[cfg(feature = "diagnostics")]
                         if let Feed { follow, model: Some(model), .. } = &mut *feed {
@@ -1131,18 +1143,22 @@ pub fn written(address: usize, len: usize, event: Event) {
                     }
                 }
             }
-            // The card's own bytes passed over in this section.
             let passed = wanted.as_ref().map_or(to, |w| w.1) - from;
-            if kept < passed {
-                if !refused {
-                    count(REFUSED, 1);
-                    refused = true;
-                }
-                count(REFUSED + 1, (passed - kept) as u64);
-            }
+            refused_bytes = passed.saturating_sub(kept) as u64;
         }
         drop(feed);
         count(HELD_US, held.elapsed().as_micros() as u64);
+        if queued_n > 0 {
+            count(2 * event as usize, queued_n);
+            count(2 * event as usize + 1, queued_bytes);
+        }
+        if refused_bytes > 0 {
+            if !refused {
+                count(REFUSED, 1);
+                refused = true;
+            }
+            count(REFUSED + 1, refused_bytes);
+        }
         // Made for a range that came out otherwise: dropped unlocked.
         drop(made.take());
         let Some((want, a)) = wanted else { return };
@@ -2252,7 +2268,11 @@ fn drain_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
     let out = if guard.queued.is_empty() {
         None
     } else {
-        let queued = std::mem::take(&mut guard.queued);
+        // The next queue starts with this one's room (up to 64 Ki copies),
+        // so the announcements that fill it do not grow it again under the
+        // lock, one doubling at a time (as in SFL-Larp (Skodar)).
+        let room = guard.queued.len().min(1 << 16);
+        let queued = std::mem::replace(&mut guard.queued, Vec::with_capacity(room));
         take_queued_pieces(&queued, |q| (q.arena, q.pieces), |arena| guard.staging.taken(arena, number));
         guard.heap.as_ref().map(|h| (queued, h.shadow.buffer.clone()))
     };

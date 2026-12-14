@@ -36,6 +36,8 @@ mod poolheap;
 mod ownedslab;
 mod copyheaps;
 pub mod heapfeed;
+/// A lock that spins and yields for short, bursty sections (the fed heap's).
+mod spinlock;
 /// What ends the host's render passes, counted.
 #[cfg(feature = "diagnostics")]
 mod passes;

@@ -1776,6 +1776,13 @@ struct Picks<T = crate::shadow::Shadow> {
     by_entry: std::collections::BTreeSet<(u32, u32)>,
     /// The slots of each watched range.
     by_watch: crate::host::FastMap<(u64, u64), std::collections::BTreeSet<u32>>,
+    /// The watched ranges of [`Picks::by_watch`] in order of their
+    /// beginnings, and the longest there has been: a change of host copies
+    /// looks up only the ranges that can meet it ([`Picks::add_watched`]).
+    /// Ported from SFL-Larp (Skodar): asking every range at every pass was
+    /// 2.7 ms a frame on the thread that ran it (CPU sample, 2026-12-09).
+    watches: std::collections::BTreeSet<(u64, u64)>,
+    longest: u64,
     /// Per host copy that slots' views read (by the copy's address): what
     /// they read of it ([`Span`]). Kept as slots are taken and put: a pass
     /// refreshes each copy over the span its views cover, and working the
@@ -1801,6 +1808,8 @@ impl<T> Default for Picks<T> {
             slots: Default::default(),
             by_entry: Default::default(),
             by_watch: Default::default(),
+            watches: Default::default(),
+            longest: 0,
             spans: Default::default(),
             views: 0,
             published: None,
@@ -1939,6 +1948,7 @@ impl<T> Picks<T> {
             at.remove(&slot);
             if at.is_empty() {
                 self.by_watch.remove(&was.watch);
+                self.watches.remove(&was.watch);
             }
         }
         Some(was)
@@ -1974,7 +1984,12 @@ impl<T> Picks<T> {
             }
             self.views += 1;
         }
-        self.by_watch.entry(picked.watch).or_default().insert(slot);
+        let at = self.by_watch.entry(picked.watch).or_default();
+        if at.is_empty() {
+            self.watches.insert(picked.watch);
+            self.longest = self.longest.max(picked.watch.1.saturating_sub(picked.watch.0));
+        }
+        at.insert(slot);
         self.slots.insert(slot, picked);
     }
 
@@ -2002,6 +2017,49 @@ impl<T> Picks<T> {
             std::sync::Arc::from(built)
         });
         snapshot.clone()
+    }
+
+    /// Adds to `slots` the slots of every watched range that meets one of
+    /// `changes` ([`joined`]): for each change, the ranges that begin less
+    /// than the longest range's length before it and before its end, in
+    /// [`Picks::watches`]. Where that would look at more ranges than there
+    /// are, every range is asked instead ([`Picks::add_watched_all`]).
+    /// Ported from SFL-Larp (Skodar).
+    fn add_watched(&self, changes: &[(u64, u64)], slots: &mut Vec<u32>) {
+        let most = self.watches.len();
+        let mut met = Vec::new();
+        let mut looked = 0;
+        for &(start, end) in changes {
+            // A range that ends past `start` begins after `start - longest`.
+            let low = start.saturating_sub(self.longest).min(end);
+            for &(from, to) in self.watches.range((low, 0)..(end, 0)) {
+                looked += 1;
+                if looked > most {
+                    self.add_watched_all(changes, slots);
+                    return;
+                }
+                if to > start {
+                    met.push((from, to));
+                }
+            }
+        }
+        // A range that meets two changes is found twice.
+        met.sort_unstable();
+        met.dedup();
+        for watch in met {
+            if let Some(at) = self.by_watch.get(&watch) {
+                slots.extend(at.iter().copied());
+            }
+        }
+    }
+
+    /// [`Picks::add_watched`] by asking every watched range.
+    fn add_watched_all(&self, changes: &[(u64, u64)], slots: &mut Vec<u32>) {
+        for (watch, at) in &self.by_watch {
+            if meets(changes, *watch) {
+                slots.extend(at.iter().copied());
+            }
+        }
     }
 
     /// What a look at a slot no event named found changed, as an index of
@@ -2037,6 +2095,100 @@ fn joined(mut ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
     }
     ranges.truncate(write);
     ranges
+}
+
+#[cfg(test)]
+mod watch_lookup_tests {
+    //! Ported from SFL-Larp (Skodar): the sorted index of watched ranges
+    //! ([`Picks::add_watched`]) finds what asking every range finds.
+    use super::{Picked, Picks, joined};
+
+    fn picks(watches: &[(u64, u64)]) -> Picks<()> {
+        let mut p = Picks::<()>::default();
+        for (slot, &watch) in watches.iter().enumerate() {
+            p.put(slot as u32, Picked { copy: None, watch, entry: None });
+        }
+        p
+    }
+
+    /// The slots the lookup finds and those asking every range finds.
+    fn both(p: &Picks<()>, changes: &[(u64, u64)]) -> (Vec<u32>, Vec<u32>) {
+        let changes = joined(changes.to_vec());
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        p.add_watched(&changes, &mut a);
+        p.add_watched_all(&changes, &mut b);
+        for v in [&mut a, &mut b] {
+            v.sort_unstable();
+            v.dedup();
+        }
+        (a, b)
+    }
+
+    /// Ranges of mixed lengths, nested, empty and shared by two slots.
+    #[test]
+    fn the_lookup_finds_what_asking_every_range_finds() {
+        let mut watches: Vec<(u64, u64)> = (0..400u64)
+            .map(|i| {
+                let start = i * 0x1000 + (i % 7) * 0x10;
+                (start, start + [0x40, 0x800, 0x1000, 0x2400, 0x10][(i % 5) as usize])
+            })
+            .collect();
+        watches.push((0x5000, 0x5000));
+        watches.push(watches[10]);
+        watches.push((0x3000, 0x3010));
+        let p = picks(&watches);
+        let cases: [&[(u64, u64)]; 7] = [
+            &[(0x5000, 0x5001)],
+            &[(0x4FFF, 0x5001)],
+            &[(0x0, 0x10)],
+            &[(0x1234, 0x1300), (0x8000, 0x9000), (0x9_0000, 0x9_0010)],
+            &[(0x1_8FFF, 0x1_9001), (0x1_9000, 0x1_A000)],
+            &[(0x1000_0000, 0x1000_0100)],
+            &[(0xA000, 0xA000)],
+        ];
+        for c in cases {
+            let (a, b) = both(&p, c);
+            assert_eq!(a, b, "{c:x?}");
+        }
+        assert!(both(&p, &[(0xA000, 0xA040)]).0.contains(&401), "the shared range's second slot");
+        assert!(!both(&p, &[(0x1234, 0x1300)]).0.is_empty());
+    }
+
+    /// One range as long as all the others together: the lookup falls
+    /// back to asking every range once.
+    #[test]
+    fn a_long_range_falls_back_to_asking_every_one() {
+        let mut watches: Vec<(u64, u64)> = (0..50u64).map(|i| (i * 0x100, i * 0x100 + 0x80)).collect();
+        watches.push((0, 1 << 40));
+        let p = picks(&watches);
+        let (a, b) = both(&p, &[(0x1000, 0x1001), (0x2000, 0x2001), (0x3000, 0x3001)]);
+        assert_eq!(a, b);
+        assert!(a.contains(&50));
+    }
+
+    /// A range leaves the lookup with its last slot.
+    #[test]
+    fn a_taken_slot_leaves_its_range() {
+        let mut p = picks(&[(0x100, 0x200), (0x100, 0x200), (0x300, 0x400)]);
+        p.take(0);
+        assert_eq!(both(&p, &[(0x150, 0x160)]).0, vec![1]);
+        p.take(1);
+        assert!(both(&p, &[(0x150, 0x160)]).0.is_empty());
+        assert_eq!(p.watches.len(), 1);
+    }
+
+    /// An unchanged binding is kept; a moved watch moves in the index.
+    #[test]
+    fn an_update_moves_the_watch_in_the_index() {
+        let mut p = picks(&[(0x100, 0x200)]);
+        p.update(0, Some(Picked { copy: None, watch: (0x100, 0x200), entry: None }));
+        assert_eq!(p.watches.len(), 1);
+        p.update(0, Some(Picked { copy: None, watch: (0x900, 0xA00), entry: None }));
+        assert!(both(&p, &[(0x150, 0x160)]).0.is_empty());
+        assert_eq!(both(&p, &[(0x950, 0x960)]).0, vec![0]);
+        p.update(0, None);
+        assert!(p.watches.is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -4172,11 +4324,7 @@ impl State {
                 let released = slots.len();
                 if !changes.is_empty() {
                     let changes = joined(changes);
-                    for (watch, at) in &picks.by_watch {
-                        if meets(&changes, *watch) {
-                            slots.extend(at.iter().copied());
-                        }
-                    }
+                    picks.add_watched(&changes, &mut slots);
                 }
                 why[0] = written as u64;
                 why[1] = (released - written) as u64;
