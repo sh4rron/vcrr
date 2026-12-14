@@ -717,9 +717,11 @@ fn rules_digest_with_scoped(
         f.bytes(scoped_own_bits);
         any = true;
     }
+    // (and a group of one console wave on a 32-lane host, whose emit may take lane pairs for
+    // a hazard of the split form, VODKA v0.7.1 0585b40: `emit_forms`)
     if host_wave32
-        && rule_of(h) == Some(Rule::LanePairs)
-        && program.is_none_or(|p| p.stage == crate::native::HwStage::Cs && p.wave64)
+        && (rule_of(h) == Some(Rule::LanePairs) && program.is_none_or(|p| p.stage == crate::native::HwStage::Cs && p.wave64)
+            || program.is_some_and(|p| p.stage == crate::native::HwStage::Cs && super::one_console_wave(p)))
     {
         push_tag!(14);
         f.bytes(scoped_pairs);
@@ -854,7 +856,7 @@ mod tests {
         let aux = crate::aux_sources();
         assert!(!core.is_empty());
         assert_eq!(scoped.len(), 8);
-        assert_eq!(aux.len(), 5);
+        assert_eq!(aux.len(), 6);
         for s in scoped {
             assert!(!core.contains(s), "scoped source leaked into core sources");
             assert!(!aux.contains(s), "scoped source overlapped aux sources");
@@ -974,6 +976,14 @@ mod tests {
         tags.clear();
         let _ = rules_digest(h_pairs, Some(&cs64), Rules::default(), false, Some(&mut tags));
         assert!(!tags.contains(&14), "wave64 host must not emit tag 14: {tags:?}");
+        // A group of one console wave may take lane pairs on a 32-lane host without a rule
+        // (VODKA 0585b40); a wave64 host, or a group of two console waves, does not.
+        for (wave32, threads, expect) in [(true, [64, 1, 1], true), (false, [64, 1, 1], false), (true, [128, 1, 1], false)] {
+            let p = cs_program(true, threads);
+            tags.clear();
+            let _ = rules_digest(UNLISTED, Some(&p), Rules::default(), wave32, Some(&mut tags));
+            assert_eq!(tags.contains(&14), expect, "wave32 {wave32}, threads {threads:?}: {tags:?}");
+        }
 
         // Tag 15: BVH opcode (`image_bvh64_intersect_ray`: MIMG op 0xE7 => bit 7 in bit 0).
         let mut p_bvh = cs_program(false, [64, 1, 1]);
@@ -1042,8 +1052,9 @@ mod tests {
         let ref_out = eval(&base);
         // Expected changed indices when each scoped module digest flips:
         // 0:rayquery -> [0], 1:sites/plan -> [0], 2:alike -> [1], 3:own_bits -> [2],
-        // 4:pairs -> [3], 5:intersect -> [4], 6:perm -> [5], 7:counted -> [0, 6]
-        let expected: [&[usize]; 8] = [&[0], &[0], &[1], &[2], &[3], &[4], &[5], &[0, 6]];
+        // 4:pairs -> [2, 3] (2: a group of one console wave, VODKA 0585b40), 5:intersect -> [4],
+        // 6:perm -> [5], 7:counted -> [0, 6]
+        let expected: [&[usize]; 8] = [&[0], &[0], &[1], &[2], &[2, 3], &[4], &[5], &[0, 6]];
         for (slot, want_changed) in expected.iter().enumerate() {
             let mut mutated = base;
             mutated[slot][0] ^= 1;

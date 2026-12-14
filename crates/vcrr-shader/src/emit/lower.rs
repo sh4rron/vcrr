@@ -58,6 +58,18 @@ enum Val {
 }
 
 pub(crate) struct Lowered {
+    /// A console wave64 program split into two 32-lane host waves whose group barriers (the
+    /// lowering's meetings) stand in a loop each lane leaves on its own: the two halves can
+    /// reach different numbers of them and wait for each other forever. Of this attempt only;
+    /// another form may have no such loop. Ported from VODKA v0.7.1 (skuza-oss/vodka
+    /// 0585b40), after LarpCity #6131 (lysergia25, christopear) and #6509 (Yahiake).
+    pub loop_barriers: bool,
+    /// A console wave64 program of one wave split into two 32-lane host waves that makes
+    /// several returning LDS counter atomics (`ds_add_rtn_u32`, `ds_sub_rtn_u32`): the two
+    /// host waves race at each of them on their own, so the order of the lanes can differ from
+    /// one counter to the next where the console keeps the one wave's lane order. Ported from
+    /// VODKA v0.7.1 (skuza-oss/vodka 0585b40).
+    pub split_lds_atomics: bool,
     pub dxil: Vec<u8>,
     #[cfg(all(test, windows))]
     pub(super) typed_buffer_accesses: Vec<(String, [i64; 2], Option<i64>)>,
@@ -3244,6 +3256,23 @@ pub(super) fn own_loop_tests(st: &Structured) -> Option<Vec<bool>> {
     Some(tests)
 }
 
+/// Per IR block: the test of a loop each lane leaves on its own ([`own_loop_tests`]), or a block
+/// of its region, which only the lanes still going around run (the loop's other blocks). The
+/// threads of a group pass through each of them a different number of times. None with an
+/// indirect exit. Ported from VODKA v0.7.1 (skuza-oss/vodka 0585b40).
+pub(super) fn own_loop_blocks(st: &Structured) -> Option<Vec<bool>> {
+    let tests = own_loop_tests(st)?;
+    let mut blocks = tests.clone();
+    for (d, region) in lane_regions(st)? {
+        if tests[d] {
+            for (b, &inside) in region.iter().enumerate() {
+                blocks[b] |= inside;
+            }
+        }
+    }
+    Some(blocks)
+}
+
 /// Per IR block: the lanes of a quad are in it together, all of them or none, so quad reads
 /// there see the whole quad. No per-lane branch whose lanes can differ within a quad
 /// separates the block from the entry: branches on uniform conditions, those the wave takes
@@ -5048,8 +5077,10 @@ impl<'a> Lower<'a> {
                     || matches!(&i.fields, Fields::Valu(v) if v.dpp.is_some())
                     || reads_mask_as_data(x.st, i)
             }) || lane_constant_masks(x.st)
-                // (a branch the wave takes together asks the wave)
-                || !x.st.wide.is_empty();
+                // (a branch the wave takes together asks the wave; lane pairs map every thread
+                // id through `FLAT_THREAD_ID` / `WAVE_LANE_INDEX`, VODKA 0585b40)
+                || !x.st.wide.is_empty()
+                || LANE_PAIRS.get();
             let mut wave = if x.native.wave64 { 64 } else { 32 };
             let group = cs.threads.iter().product::<u32>();
             let one_wave = group <= wave;
@@ -6195,6 +6226,33 @@ impl<'a> Lower<'a> {
         if LANE_PAIRS.get() {
             self.s.pair_lanes(MEETING_MODE).map_err(|w| unsupported(0, w))?;
         }
+        // Ported from VODKA v0.7.1 (skuza-oss/vodka 0585b40), after LarpCity #6131
+        // (lysergia25, christopear) and #6509 (Yahiake). When lanes leave a loop on their own,
+        // the two host waves of a console wave can wait for each other forever at a meeting in
+        // the loop, its test included. Only for a split console wave (`halves`), so a host of
+        // 64-lane waves is never flagged.
+        let loop_barriers = self.halves.is_some()
+            && !self.meets.is_empty()
+            && super::one_console_wave(self.x.native)
+            && own_loop_blocks(self.x.st)
+                .is_some_and(|blocks| self.meets.iter().any(|&b| blocks.get(b) == Some(&true)));
+        // Two 32-lane host waves running one 64-lane console wave race on each returning LDS
+        // counter atomic on their own, so successive atomics can interleave in different orders
+        // (CS_Visibility 369cbe906ea72764 assigns emitter sort-key prefixes and sorted-buffer
+        // base offsets with two `ds_add_rtn_u32`: particle cards took another emitter's texture
+        // and position).
+        let split_lds_atomics = self.halves.is_some()
+            && self.split_lds
+            && super::one_console_wave(self.x.native)
+            && self
+                .x
+                .p
+                .blocks
+                .iter()
+                .flat_map(|blk| &blk.insts)
+                .filter(|inst| matches!(inst.name(), "ds_add_rtn_u32" | "ds_sub_rtn_u32"))
+                .count()
+                >= 2;
         let user_data = self.user_reads.values().copied().collect();
         self.s.samplers = self.samplers.len() as u32;
         let root_cbvs = self.s.root_cbvs.iter().map(|r| r.0).collect();
@@ -6213,6 +6271,8 @@ impl<'a> Lower<'a> {
             self.s.finish()
         };
         Ok(Lowered {
+            loop_barriers,
+            split_lds_atomics,
             #[cfg(all(test, windows))]
             typed_buffer_accesses,
             #[cfg(test)]
