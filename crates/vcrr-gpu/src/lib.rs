@@ -107,6 +107,7 @@ pub mod queue;
 mod queues;
 mod record_stats;
 pub mod reflex;
+mod refill;
 pub mod regions;
 mod residency;
 pub mod resource;

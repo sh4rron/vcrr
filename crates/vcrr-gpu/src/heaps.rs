@@ -36,21 +36,34 @@
 //! otherwise make and release a heap at the boundary, also while the card's
 //! use is past the layer's target, where it stays on a small card. So
 //! memory the reserved buffers give back is the card's again, but for one
-//! heap. A heap's number stays its own while it lives (pieces name it); a released
+//! heap. Upload heaps keep a bounded burst reserve instead of one spare
+//! ([`UPLOAD_LIMIT`], trimmed when idle or under memory pressure,
+//! [`second`]). A heap's number stays its own while it lives (pieces name it); a released
 //! one's number is taken by the next heap made. Releasing is safe once every
 //! piece is free: a buffer's piece is given back when the host destroys the
 //! buffer, and a [`Tiles`] only once no tile is mapped to it and no
 //! submission may use it.
 //!
+//! **Growth.** One thread at a time makes a heap of a kind; the others short
+//! of room wait for it and then look again, so a burst of takes makes one
+//! heap, not one each. Upload heaps are made ahead on a thread of their own
+//! when their room runs low, so a texture streaming burst (aiming down
+//! sights) rarely waits for a 128 MiB creation. A failed creation for lack
+//! of memory is tried again a second later; any other failure leaves the
+//! kind committed for the session, as before. Ported from VODKA v0.6.1
+//! (skuza-oss/vodka a3afc7a), adapted from iPixzl/larp; the bounded upload
+//! wait ([`crate::refill`]) from VODKA v0.7.0, adapted from otormund's
+//! vodka #677.
+//!
 //! **The lock.** `POOLS` protects the table of heaps and their free pieces.
-//! The driver call that makes a heap is made with no lock held; the heap is
+//! The driver call that makes a heap is made outside the pool lock; the heap is
 //! installed under the lock afterwards, its number looked for again there
 //! ([`take`]). A heap is released after the lock is let go ([`put_back`]).
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
@@ -95,6 +108,8 @@ impl Kind {
 struct Heap {
     heap: ID3D12Heap,
     free: Free,
+    /// When an upload heap became completely free, cleared on reuse.
+    empty_since: Option<u64>,
 }
 
 impl Heap {
@@ -168,18 +183,43 @@ impl Free {
 struct Pool {
     /// By number; `None`: released, the number free for the next heap made.
     heaps: Vec<Option<Heap>>,
-    /// Said once: no more heaps of this kind can be made.
-    refused: bool,
+    /// Whether a heap of this kind may be made now.
+    growth: Growth,
 }
 // SAFETY: D3D12 heaps are free-threaded.
 unsafe impl Send for Pool {}
 
-static POOLS: Mutex<[Pool; 4]> = Mutex::new([
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-]);
+/// Whether a pool may make a heap: always, again after a deadline (a
+/// creation refused for lack of memory), or never (any other refusal).
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+enum Growth {
+    #[default]
+    Ready,
+    RetryAfter(u64),
+    Unsupported,
+}
+
+impl Growth {
+    fn allowed(self, now: u64) -> bool {
+        match self {
+            Self::Ready => true,
+            Self::RetryAfter(deadline) => now >= deadline,
+            Self::Unsupported => false,
+        }
+    }
+
+    /// After a creation failed with `error` at `now`: a transient lack of
+    /// memory must not leave a kind committed for the whole session.
+    fn failed(self, error: Option<windows::core::HRESULT>, now: u64) -> Self {
+        if self != Self::Unsupported && error == Some(windows::Win32::Foundation::E_OUTOFMEMORY) {
+            Self::RetryAfter(now.saturating_add(1_000))
+        } else {
+            Self::Unsupported
+        }
+    }
+}
+
+static POOLS: Mutex<[Pool; 4]> = Mutex::new([const { Pool { heaps: Vec::new(), growth: Growth::Ready } }; 4]);
 
 /// Buffers placed, buffers given back, pieces lost (a buffer that took no
 /// private data), heaps released.
@@ -189,22 +229,159 @@ fn pools() -> std::sync::MutexGuard<'static, [Pool; 4]> {
     POOLS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// One heap creation at a time for each kind but uploads ([`take_or_grow`]).
+static GROWTH: [Mutex<()>; 4] = [const { Mutex::new(()) }; 4];
+/// Upload heaps: the takes short of room and the thread that makes them
+/// ahead share one bounded gate, independent of the texture events' arena
+/// coordination (making an arena can enter this one).
+static UPLOAD_GROWTH: crate::refill::Refill = crate::refill::Refill::new();
+/// How long a take short of upload room waits for another's creation
+/// before its caller commits the buffer, as when no heap can be made.
+const UPLOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// Empty upload heaps kept for the next burst (each [`HEAP`] bytes).
+const UPLOAD_LIMIT: usize = 8;
+/// How long an empty upload heap beyond two stays before [`second`] lets it go.
+const UPLOAD_IDLE_MS: u64 = 10_000;
+/// The card's memory or the PC's is short ([`second`]): no upload heap is
+/// made ahead, and empty ones are let go down to one spare.
+static LEAN: AtomicBool = AtomicBool::new(false);
+
+fn lean() -> bool {
+    LEAN.load(Ordering::Relaxed)
+}
+
+/// Whether an upload pool should have a heap made ahead: fewer than two
+/// whole largest pieces free in it, and growth allowed.
+fn needs_room(pool: &Pool) -> bool {
+    pool.growth == Growth::Ready && !lean() && room_for_most(pool.heaps.iter().flatten().map(|h| &h.free)) < 2
+}
+
+/// Largest pieces ([`MOST`]) that fit in the free pieces of `heaps`.
+fn room_for_most<'a>(heaps: impl Iterator<Item = &'a Free>) -> u64 {
+    heaps.flat_map(|f| f.pieces.values()).map(|n| n / MOST).sum()
+}
+
+/// Asks the upload heap thread (started at the first ask) to make a heap
+/// ahead if the pool still needs one then. An ask while one is pending is
+/// dropped: that one looks at the pool when it runs.
+fn request_growth(device: &ID3D12Device) {
+    use std::sync::{OnceLock, mpsc};
+    static WORKER: OnceLock<Option<mpsc::SyncSender<()>>> = OnceLock::new();
+    let worker = WORKER.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let device = device.clone();
+        let work = move || {
+            while rx.recv().is_ok() {
+                let Some(_growth) = UPLOAD_GROWTH.begin(UPLOAD_WAIT) else { continue };
+                let needed = needs_room(&pools()[Kind::Upload as usize]);
+                if needed {
+                    let _ = grow(&device, Kind::Upload, 0);
+                }
+            }
+        };
+        std::thread::Builder::new().name("vcrr-upload-heaps".into()).spawn(work).ok().map(|_| tx)
+    });
+    if let Some(tx) = worker {
+        let _ = tx.try_send(());
+    }
+}
+
+/// Whether [`second`] lets an empty upload heap go: one of `empty` empty
+/// ones, empty since `since`. Under pressure down to one spare (the rule
+/// for every other kind); otherwise only past two, once idle for
+/// [`UPLOAD_IDLE_MS`].
+fn trim_upload(empty: usize, since: Option<u64>, now: u64, pressure: bool) -> bool {
+    if pressure {
+        empty > 1
+    } else {
+        empty > 2 && since.is_some_and(|t| now.saturating_sub(t) >= UPLOAD_IDLE_MS)
+    }
+}
+
+/// Whether memory is short: the PC's memory shared with the card, where
+/// upload heaps lie, past three quarters of its budget (`video` as
+/// `Host::video_memory` gives it), or the PC's available memory under 2 GiB
+/// (3 GiB to leave that state, so it does not flip every second).
+fn short_of_memory(was: bool, video: Option<[u64; 4]>, avail_ram: Option<u64>) -> bool {
+    const GIB: u64 = 1 << 30;
+    let shared = video.is_some_and(|[_, _, budget, used]| budget > 0 && used > budget / 4 * 3);
+    let ram = avail_ram.map_or(was, |avail| avail < if was { 3 * GIB } else { 2 * GIB });
+    shared || ram
+}
+
+/// Every second (`crate::host` `Meter`): judges the memory pressure and
+/// lets one cold spare upload heap go, or every empty one but one under
+/// pressure. Freeing a heap can enter the driver, so it is released after
+/// the table is unlocked, off this thread ([`retire_uploads`]).
+pub(crate) fn second() {
+    let video = crate::host::host_if_initialized().and_then(|h| h.video_memory());
+    let pressure = short_of_memory(lean(), video, crate::host::available_physical_ram());
+    LEAN.store(pressure, Ordering::Relaxed);
+    let now = crate::host::now_ms();
+    let mut retired = Vec::new();
+    {
+        let mut pools = pools();
+        let pool = &mut pools[Kind::Upload as usize];
+        let mut empty = pool.heaps.iter().flatten().filter(|h| h.empty()).count();
+        for slot in &mut pool.heaps {
+            if slot.as_ref().is_some_and(|h| h.empty() && trim_upload(empty, h.empty_since, now, pressure)) {
+                retired.extend(slot.take());
+                empty -= 1;
+                if !pressure {
+                    break;
+                }
+            }
+        }
+    }
+    if !retired.is_empty() {
+        retire_uploads(retired);
+    }
+}
+
+/// Releasing a 128 MiB heap may block in the driver: off the presenting
+/// thread, with a bounded backlog and a release on this thread past it.
+fn retire_uploads(heaps: Vec<Heap>) {
+    use std::sync::{OnceLock, mpsc};
+    static REAPER: OnceLock<Option<mpsc::SyncSender<Vec<Heap>>>> = OnceLock::new();
+    let release_all = |batch: Vec<Heap>| {
+        for heap in batch {
+            release(Kind::Upload as usize, Some(heap));
+        }
+    };
+    let worker = REAPER.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("vcrr-upload-release".into())
+            .spawn(move || rx.into_iter().for_each(release_all))
+            .ok()
+            .map(|_| tx)
+    });
+    match worker {
+        Some(tx) => match tx.try_send(heaps) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(batch) | mpsc::TrySendError::Disconnected(batch)) => release_all(batch),
+        },
+        None => release_all(heaps),
+    }
+}
+
 /// A piece of `len` bytes of a heap of `kind`: the heap, its number and the
 /// offset. Taken from the fullest heap with a free piece that long (module
 /// comment, "Heaps go back"), first fit within it; a heap is made when none
 /// has room.
 ///
-/// `POOLS` protects the table only: the heap is made with no lock held, so
+/// `POOLS` protects the table only: the heap is made outside the pool lock, so
 /// that a creation (a driver call of 128 MiB) never holds up the buffers the
 /// host gives back ([`put_back`]) or another take that finds room. The made
 /// heap is then installed under the lock, in a free number looked for again
 /// (one may have been released meanwhile), with its first piece cut from it.
 /// A heap is in `POOLS` only once installed, so nothing cuts from it or
-/// releases it before. Two takes short of room at once make a heap each; one
-/// that empties goes by the rule for empty heaps, as any other.
+/// releases it before. Only misses wait for each other, and only within the
+/// same kind ([`take_or_grow`]).
 #[track_caller]
 fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
-    {
+    // `Some(None)`: refused (the kind may not grow now), not short of room.
+    let available = || {
         let mut pools = pools();
         let pool = &mut pools[kind as usize];
         let fullest = pool
@@ -221,12 +398,43 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
             && let Some(h) = pool.heaps[i].as_mut()
         {
             h.free.take(at, n, len);
-            return Some((h.heap.clone(), i, at));
+            h.empty_since = None;
+            let result = (h.heap.clone(), i, at);
+            let ahead = kind == Kind::Upload && len >= MOST / 2 && needs_room(pool);
+            return Some(Some((result, ahead)));
         }
-        if pool.refused {
-            return None;
-        }
+        (!pool.growth.allowed(crate::host::now_ms())).then_some(None)
+    };
+    let make = || {
+        let made = grow(device, kind, len)?;
+        let ahead = kind == Kind::Upload && len >= MOST / 2 && HEAP - len < 2 * MOST;
+        Some((made, ahead))
+    };
+    let (piece, ahead) = take_or_grow(kind, available, make)?;
+    if ahead && !lean() {
+        request_growth(device);
     }
+    Some(piece)
+}
+
+/// What `available` finds, else what `make` makes, with one creation of a
+/// kind at a time: a take short of room waits for the one making a heap and
+/// looks again. Uploads wait at most [`UPLOAD_WAIT`] ([`crate::refill`]).
+fn take_or_grow<T>(kind: Kind, available: impl Fn() -> Option<Option<T>>, make: impl FnOnce() -> Option<T>) -> Option<T> {
+    if kind == Kind::Upload {
+        UPLOAD_GROWTH.get_or_grow(UPLOAD_WAIT, available, make)
+    } else {
+        available().unwrap_or_else(|| {
+            let _growth = GROWTH[kind as usize].lock().unwrap_or_else(|e| e.into_inner());
+            available().unwrap_or_else(make)
+        })
+    }
+}
+
+/// Makes a heap of `kind` with its first `len` bytes taken and installs it;
+/// `len` 0 installs a whole spare made ahead, whose failure changes nothing
+/// for the takes to come.
+fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: HEAP,
         Properties: match kind {
@@ -246,12 +454,25 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     let mut heap: Option<ID3D12Heap> = None;
     // SAFETY: plain creation.
     let made = unsafe { device.CreateHeap(&desc, &mut heap) };
+    let error = made.as_ref().err().map(|e| e.code());
     let Some(heap) = made.ok().and(heap) else {
+        if len == 0 {
+            return None;
+        }
         let mut pools = pools();
         let pool = &mut pools[kind as usize];
-        if !pool.refused {
-            pool.refused = true;
-            tracing::warn!(kind = kind as usize, "no heap for placed buffers: buffers of this kind are committed from now on");
+        let previous = pool.growth;
+        pool.growth = previous.failed(error, crate::host::now_ms());
+        let state = pool.growth;
+        drop(pools);
+        if previous == Growth::Ready || (previous != state && state == Growth::Unsupported) {
+            tracing::warn!(
+                kind = kind as usize,
+                ?error,
+                ?state,
+                "no heap for placed buffers: buffers of this kind are committed (again tried a second later where the \
+                 card's memory was short)"
+            );
         }
         return None;
     };
@@ -266,9 +487,20 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     let made = Heap {
         heap: heap.clone(),
         free: Free::first_taken(HEAP, len),
+        empty_since: (len == 0).then(crate::host::now_ms),
     };
     let mut pools = pools();
     let pool = &mut pools[kind as usize];
+    // Memory went short while a spare was being made ahead ([`second`]):
+    // it is let go rather than kept. (From VODKA v0.7.2.)
+    if len == 0 && kind == Kind::Upload && lean() {
+        drop(pools);
+        release(kind as usize, Some(made));
+        return None;
+    }
+    if len != 0 && matches!(pool.growth, Growth::RetryAfter(_)) {
+        pool.growth = Growth::Ready;
+    }
     let number = match pool.heaps.iter().position(Option::is_none) {
         Some(i) => {
             pool.heaps[i] = Some(made);
@@ -288,23 +520,37 @@ fn give(kind: usize, heap: usize, at: u64, len: u64) {
     COUNT[1].fetch_add(1, Ordering::Relaxed);
 }
 
+/// Whether a heap of `kind` that `put_back` just left empty, with `empty`
+/// empty heaps in its pool (it among them), is released: past one spare,
+/// or for uploads past [`UPLOAD_LIMIT`] (one spare while memory is short).
+fn release_on_return(kind: usize, empty: usize, lean: bool) -> bool {
+    if kind == Kind::Upload as usize && !lean { empty > UPLOAD_LIMIT } else { empty > 1 }
+}
+
 /// A piece free again: joined with the free pieces beside it. A heap it
-/// leaves empty is released unless it is its kind's spare (module comment,
-/// "Heaps go back").
+/// leaves empty is released unless it is a spare its kind keeps (module
+/// comment, "Heaps go back").
 fn put_back(kind: usize, heap: usize, at: u64, len: u64) {
     let released = {
         let mut pools = pools();
         let pool = &mut pools[kind];
         let Some(Some(h)) = pool.heaps.get_mut(heap) else { return };
         h.free.give_back(at, len);
-        let other_empty = || pool.heaps.iter().enumerate().any(|(i, h)| i != heap && h.as_ref().is_some_and(Heap::empty));
-        if pool.heaps[heap].as_ref().is_some_and(Heap::empty) && other_empty() {
-            pool.heaps[heap].take()
-        } else {
-            None
+        if !h.empty() {
+            return;
         }
+        if kind == Kind::Upload as usize {
+            h.empty_since = Some(crate::host::now_ms());
+        }
+        let empty = pool.heaps.iter().flatten().filter(|h| h.empty()).count();
+        if release_on_return(kind, empty, lean()) { pool.heaps[heap].take() } else { None }
     };
     // Dropped outside the lock: the host's release of the heap.
+    release(kind, released);
+}
+
+/// Releases a heap taken out of its pool (none: nothing), counted.
+fn release(kind: usize, released: Option<Heap>) {
     if let Some(h) = released {
         let place = if kind == Kind::Card as usize { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc };
         crate::hostmem::heap_of_pieces_gone(place, HEAP);
@@ -513,6 +759,67 @@ pub(crate) fn counts() -> [u64; 5] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lack_of_memory_does_not_disable_a_pool_for_the_session() {
+        let oom = Some(windows::Win32::Foundation::E_OUTOFMEMORY);
+        let cooling = Growth::Ready.failed(oom, 100);
+        assert!(!cooling.allowed(1099));
+        assert!(cooling.allowed(1100));
+        let unsupported = cooling.failed(None, 1100);
+        assert!(!unsupported.allowed(u64::MAX));
+        assert_eq!(unsupported.failed(oom, 1200), Growth::Unsupported);
+        assert_eq!(Growth::Ready.failed(Some(windows::Win32::Foundation::E_INVALIDARG), 5), Growth::Unsupported);
+    }
+
+    #[test]
+    fn upload_bursts_hold_spares_only_while_useful() {
+        assert!(!trim_upload(3, Some(20), UPLOAD_IDLE_MS + 19, false));
+        assert!(trim_upload(3, Some(20), UPLOAD_IDLE_MS + 20, false));
+        assert!(!trim_upload(2, Some(20), UPLOAD_IDLE_MS + 20, false));
+        assert!(!trim_upload(3, None, u64::MAX, false));
+        // Under pressure: down to one spare, however recent.
+        assert!(trim_upload(2, Some(20), 20, true));
+        assert!(!trim_upload(1, Some(20), u64::MAX, true));
+    }
+
+    #[test]
+    fn an_emptied_heap_goes_past_its_kinds_spares() {
+        let upload = Kind::Upload as usize;
+        assert!(!release_on_return(upload, UPLOAD_LIMIT, false));
+        assert!(release_on_return(upload, UPLOAD_LIMIT + 1, false));
+        assert!(!release_on_return(upload, 1, true));
+        assert!(release_on_return(upload, 2, true));
+        for kind in [Kind::Card, Kind::ReadBack, Kind::Shared] {
+            assert!(!release_on_return(kind as usize, 1, false));
+            assert!(release_on_return(kind as usize, 2, false));
+        }
+    }
+
+    #[test]
+    fn memory_is_short_past_three_quarters_of_the_shared_budget_or_under_2_gib() {
+        const GIB: u64 = 1 << 30;
+        assert!(!short_of_memory(false, Some([0, 0, 100, 75]), Some(8 * GIB)));
+        assert!(short_of_memory(false, Some([0, 0, 100, 76]), Some(8 * GIB)));
+        assert!(!short_of_memory(false, Some([0, 0, 0, 76]), None));
+        assert!(short_of_memory(false, None, Some(2 * GIB - 1)));
+        // Left only past 3 GiB; an unread figure keeps the state.
+        assert!(short_of_memory(true, None, Some(2 * GIB + 1)));
+        assert!(!short_of_memory(true, None, Some(3 * GIB)));
+        assert!(short_of_memory(true, None, None));
+        assert!(!short_of_memory(false, None, None));
+    }
+
+    #[test]
+    fn room_ahead_counts_whole_largest_pieces() {
+        assert_eq!(room_for_most([].into_iter()), 0);
+        // A heap with one largest piece and a little more free, and a whole
+        // spare made ahead.
+        let used = Free::first_taken(HEAP, HEAP - MOST - STEP);
+        assert_eq!(room_for_most([&used].into_iter()), 1);
+        let spare = Free::first_taken(HEAP, 0);
+        assert_eq!(room_for_most([&used, &spare].into_iter()), 1 + HEAP / MOST);
+    }
 
     #[test]
     fn a_piece_is_whole_steps_up_to_the_largest() {
