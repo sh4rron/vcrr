@@ -371,6 +371,12 @@ impl Locked {
         // SAFETY: as above.
         unsafe { (self.0.used as *mut u64).write_volatile(v) }
     }
+    /// Takes `bytes` given back off the title's count. Adapted from borxR's
+    /// VODKA #1689: a count that runs low must never wrap a release into a
+    /// charge near `u64::MAX` (which would refuse every later hand-out).
+    fn release_used(&self, bytes: u64) {
+        self.set_used(released_from(self.used(), bytes));
+    }
     fn budget(&self) -> u64 {
         // SAFETY: as above.
         unsafe { (self.0.budget as *const u64).read_volatile() }
@@ -497,6 +503,23 @@ fn order_for(bytes: u64) -> usize {
 
 fn round64k(bytes: u64) -> u64 {
     bytes.wrapping_add(0xFFFF) & !0xFFFF
+}
+
+/// The title's count after `bytes` go back from `used`: saturated at zero,
+/// a release past the count said as a broken invariant (borxR's VODKA
+/// #1689).
+fn released_from(used: u64, bytes: u64) -> u64 {
+    if bytes > used {
+        breach(format_args!("a release of {bytes:#x} bytes exceeds the {used:#x} bytes counted; the count stops at 0"));
+    }
+    used.saturating_sub(bytes)
+}
+
+/// The 64 KiB pages a block of `bytes` commits and counts. By page count,
+/// with no rounding that can wrap (borxR's VODKA #1689): a malformed size
+/// near `u64::MAX` must not round to a block of no pages.
+fn block_pages(bytes: u64) -> u64 {
+    bytes.div_ceil(PAGE as u64)
 }
 
 struct State {
@@ -665,23 +688,29 @@ impl State {
         COMMITTED.fetch_sub(len as u64, Relaxed);
     }
 
-    /// A block that holds `bytes`, handed out as `kind`: it counts `bytes`
-    /// (a multiple of 64 KiB).
+    /// A block that holds `bytes`, handed out as `kind`: the buddy takes a
+    /// power of two of pages, but only the whole pages covering `bytes` are
+    /// committed and counted (borxR's VODKA #1689).
     fn block(&mut self, bytes: u64, kind: Kind) -> Option<usize> {
+        let pages = block_pages(bytes);
+        if pages > 1 << MAX_ORDER {
+            refuse(REFUSED_ROOM, bytes);
+            return None;
+        }
         let order = order_for(bytes);
         self.settle();
         let Some(page) = self.buddy.take(order) else {
-            refuse(REFUSED_ROOM, round64k(bytes));
+            refuse(REFUSED_ROOM, pages * PAGE as u64);
             return None;
         };
-        let committed = (round64k(bytes) / PAGE as u64) as u32;
+        let committed = pages as u32;
         if !self.commit(page, committed) {
             self.buddy.give(page, order);
-            refuse(REFUSED_ROOM, round64k(bytes));
+            refuse(REFUSED_ROOM, pages * PAGE as u64);
             return None;
         }
         self.blocks.insert(page, Block { order: order as u8, kind, committed });
-        self.counted += round64k(bytes);
+        self.counted += pages * PAGE as u64;
         Some(self.address(page))
     }
 
@@ -693,18 +722,21 @@ impl State {
             breach(format_args!("{what}: {address:#x}+{bytes:#x} is no block handed out; nothing is given back"));
             return None;
         };
-        if b.kind != kind || (PAGE << b.order) < round64k(bytes) as usize {
+        // Compared by page count against what was committed and counted for
+        // it (borxR's VODKA #1689): a release of another size gives back
+        // nothing rather than a count that differs from the charge.
+        let charged = u64::from(b.committed) * PAGE as u64;
+        if b.kind != kind || block_pages(bytes) != u64::from(b.committed) {
             breach(format_args!(
-                "{what}: {address:#x}+{bytes:#x} does not match the block handed out there ({:?}, {:#x} bytes); \
+                "{what}: {address:#x}+{bytes:#x} does not match the block handed out there ({:?}, {charged:#x} bytes); \
                  nothing is given back",
                 b.kind,
-                PAGE << b.order
             ));
             return None;
         }
         self.blocks.remove(&page);
         self.give(page, b.order as usize, b.committed);
-        self.counted = self.counted.saturating_sub(round64k(bytes));
+        self.counted = self.counted.saturating_sub(charged);
         // The buffers whose memory lies in it have their pieces released, and the
         // ray-tracing structures named in it end.
         crate::pieces::released(address, PAGE << b.order);
@@ -825,7 +857,7 @@ impl State {
         self.index(page, self.small[&page], false);
         self.small.remove(&page);
         self.give(page, 0, 1);
-        t.set_used(t.used().wrapping_sub(PAGE as u64));
+        t.release_used(PAGE as u64);
         self.counted = self.counted.saturating_sub(PAGE as u64);
         add(SMALL_EMPTIED, 1);
         // The title's pager unmaps it for both processors.
@@ -868,7 +900,7 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
         if s.wrapping_add(4095) < 0x10000 {
             slots = slots.wrapping_add((s.wrapping_add(4095) & 0xF000) as u32);
         } else {
-            blocks = blocks.wrapping_add(round64k(s));
+            blocks = blocks.wrapping_add(block_pages(s).wrapping_mul(PAGE as u64));
         }
     }
     let total = blocks.wrapping_add(u64::from(slots.wrapping_add(0xFFFF) & 0xFFFF_0000));
@@ -889,7 +921,7 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
         let at = if s < BIG {
             st.slots(&t, slots_for(s), gpu)
         } else {
-            st.block(round64k(s), if gpu { Kind::Gpu } else { Kind::Cpu })
+            st.block(s, if gpu { Kind::Gpu } else { Kind::Cpu })
         };
         let Some(at) = at else { break };
         // SAFETY: as above.
@@ -907,7 +939,7 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
                 st.unslot(&t, at, slots_for(s), "a refused map's hand-out back");
             } else {
                 let kind = if i >= virtuals { Kind::Gpu } else { Kind::Cpu };
-                let _ = st.unblock(at, round64k(s), kind, "a refused map's hand-out back");
+                let _ = st.unblock(at, s, kind, "a refused map's hand-out back");
             }
         }
         add(REFUSED_MAPS, 1);
@@ -917,7 +949,7 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
         let s = size(i);
         let gpu = i >= virtuals;
         if s >= BIG {
-            t.set_used(t.used().wrapping_add(round64k(s)));
+            t.set_used(t.used().wrapping_add(block_pages(s) * PAGE as u64));
             add(if gpu { BLOCKS_GPU } else { BLOCKS_CPU }, 1);
         } else {
             add(if gpu { SLOTS_GPU } else { SLOTS_CPU }, 1);
@@ -979,11 +1011,13 @@ pub unsafe fn free_map(map: *mut u8) {
             add(if gpu { FREED_SLOTS_GPU } else { FREED_SLOTS_CPU }, 1);
             continue;
         }
-        let bytes = round64k(size);
-        if st.unblock(at, bytes, if gpu { Kind::Gpu } else { Kind::Cpu }, "a map's chunk").is_none() {
+        let Some(block) = st.unblock(at, size, if gpu { Kind::Gpu } else { Kind::Cpu }, "a map's chunk") else {
             continue;
-        }
-        t.set_used(t.used().wrapping_sub(bytes));
+        };
+        // What was committed and counted for it, not the size the release
+        // names (borxR's VODKA #1689).
+        let bytes = u64::from(block.committed) * PAGE as u64;
+        t.release_used(bytes);
         add(if gpu { FREED_GPU } else { FREED_CPU }, 1);
         if gpu {
             crate::texevents::unmapped(at, bytes as usize);
@@ -1531,6 +1565,76 @@ mod tests {
         assert!(r.held());
         assert!(r.note(t0 + REFUSALS_EVERY, Refused::default()).is_some());
         assert!(!r.held());
+    }
+
+    // borxR's VODKA #1689: releases are checked against what was charged.
+    #[test]
+    fn a_release_past_the_count_stops_at_zero_and_is_said() {
+        let before = BREACHES.load(Relaxed);
+        assert_eq!(released_from(3 * PAGE as u64, PAGE as u64), 2 * PAGE as u64);
+        assert_eq!(released_from(PAGE as u64, PAGE as u64), 0);
+        assert!(BREACHES.load(Relaxed) >= before);
+        let said = BREACHES.load(Relaxed);
+        assert_eq!(released_from(1, PAGE as u64), 0);
+        assert_eq!(released_from(0, u64::MAX), 0);
+        assert!(BREACHES.load(Relaxed) >= said + 2);
+    }
+
+    #[test]
+    fn blocks_are_charged_by_whole_pages_without_wrapping() {
+        let page = PAGE as u64;
+        assert_eq!(block_pages(BIG), 1);
+        assert_eq!(block_pages(page), 1);
+        assert_eq!(block_pages(page + 1), 2);
+        assert_eq!(block_pages(2 * page + 1), 3);
+        // The old 64 KiB rounding wrapped these to a block of no pages.
+        assert_eq!(round64k(u64::MAX), 0);
+        assert_eq!(block_pages(u64::MAX), u64::MAX.div_ceil(page));
+        assert!(block_pages(u64::MAX) > 1 << MAX_ORDER);
+    }
+
+    /// A reserved arena of `pages` pages for a [`State`] of its own (no
+    /// title, no global state); released after `test`.
+    fn with_arena(pages: u32, test: impl FnOnce(&mut State)) {
+        use windows_sys::Win32::System::Memory::{MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+        let len = pages as usize * PAGE;
+        // SAFETY: a fresh reservation of our own.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), len, MEM_RESERVE, PAGE_READWRITE) };
+        assert!(!base.is_null());
+        let mut st = State::new(base as usize, pages);
+        test(&mut st);
+        drop(st);
+        // SAFETY: the reservation made above, nothing handed out of it lives on.
+        unsafe { VirtualFree(base, 0, MEM_RELEASE) };
+    }
+
+    #[test]
+    fn a_block_is_given_back_only_for_the_pages_it_was_charged() {
+        let page = PAGE as u64;
+        with_arena(4, |st| {
+            let at = st.block(2 * page + 1, Kind::Cpu).expect("room for three pages");
+            assert_eq!(st.counted, 3 * page);
+            assert_eq!(st.blocks.values().map(|b| b.committed).sum::<u32>(), 3);
+            let before = BREACHES.load(Relaxed);
+            // Sizes of other page counts, the wrong kind, a wrapping size: refused.
+            for bad in [4 * page, 2 * page, u64::MAX, 0] {
+                assert!(st.unblock(at, bad, Kind::Cpu, "a test").is_none(), "{bad:#x}");
+                assert_eq!(st.counted, 3 * page);
+            }
+            assert!(st.unblock(at, 2 * page + 1, Kind::Gpu, "a test").is_none());
+            assert!(BREACHES.load(Relaxed) >= before + 5);
+            let b = st.unblock(at, 3 * page, Kind::Cpu, "a test").expect("the same page count");
+            assert_eq!(b.committed, 3);
+            assert_eq!(st.counted, 0);
+            assert!(st.blocks.is_empty());
+            // The whole buddy is free again.
+            let all = st.block(4 * page, Kind::Gpu).expect("the whole arena");
+            assert_eq!(all, at);
+            assert!(st.unblock(all, 4 * page, Kind::Gpu, "a test").is_some());
+            // Past the largest order: refused before the buddy is asked.
+            assert!(st.block(u64::MAX, Kind::Cpu).is_none());
+            assert_eq!(st.counted, 0);
+        });
     }
 
     #[test]

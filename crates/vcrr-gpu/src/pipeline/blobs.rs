@@ -769,6 +769,8 @@ fn pipeline_in<T>(
     COUNTS.without[kind].add(driver);
     note_in_play(false, driver);
     MADE.fetch_add(1, Relaxed);
+    // The driver compiled it: its shader cache may hold new cold pages.
+    crate::drivercache::uncached_pipeline_created();
     crate::host::trail(|| {
         format!(
             "pipeline blobs: made {} in {:.1} ms ({found})",

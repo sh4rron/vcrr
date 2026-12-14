@@ -1082,6 +1082,13 @@ pub fn landed(into: Destination, ok: bool) {
         Work::Change { id, shape, hosted, new, cpu, image, origin } => {
             let image = shifted_image(image);
             let d = detile(&shape, &hosted, new, b.offset, bytes, cpu, image.as_ref(), DETILED_BYTES, kept_check());
+            // The host texture is made here, off the handles' lock, before
+            // the change can complete: one the card has no memory for is
+            // then known as such at completion, which keeps the texture
+            // shown before (`complete`). Adapted from VODKA v0.7.1.
+            if !d.done.is_empty() && crate::host::host().is_some() {
+                let _ = hosted.texture(crate::texevents::Maker::Thread);
+            }
             (id, d, shape, new, origin)
         }
     };
@@ -1429,6 +1436,16 @@ fn advance(store: &mut Store, handle: u64, r: &mut Record) {
 /// no copy (module comment, "Kept textures": the order).
 fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     let (Some(shape), Some(hosted)) = (c.shape, c.hosted) else { return };
+    // The card had no memory for its texture: the texture shown before
+    // stays (VODKA v0.7.1).
+    if hosted.unmade() {
+        if c.found
+            && let Some(name) = c.name
+        {
+            store.release(name, &hosted);
+        }
+        return;
+    }
     if c.found {
         let Some(name) = c.name else { return };
         // The texture it shows already: the change's hold is let go.
@@ -1506,6 +1523,14 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
                 });
             }
         }
+    }
+    // An incomplete change never displaces a complete texture: a read that
+    // failed (out of memory, or a slice it did not bring) leaves the texture
+    // shown before, coarser but whole, rather than levels with no bytes.
+    // The first texture of a handle still shows what it has. Adapted from
+    // VODKA v0.7.1.
+    if r.shown_whole && (!whole || c.first >= layout.desc.mips) {
+        return;
     }
     exchange(handle, r, c.first, shape.clone(), hosted.clone(), ops);
     let hashes = kept_check().then(|| Arc::new(hashes));
