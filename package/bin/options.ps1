@@ -4,7 +4,7 @@
 #
 # The file is `key = value` lines; `;` or `#` starts a comment. A key left out has the value here.
 # It is read and written as UTF-8, so a folder's name keeps its characters.
-$OptionDefaults = [ordered]@{ game_dir = ''; data_dir = 'default'; frame_rate = '60'; resolution = 'default'; stream_budget = 'default' }
+$OptionDefaults = [ordered]@{ game_dir = ''; data_dir = 'default'; frame_rate = '30'; resolution = 'default'; stream_budget = 'default' }
 # The keys that name a folder: their value is the rest of the line as written, case kept.
 $FolderOptions = 'game_dir', 'data_dir'
 # The output sizes the game has a display mode for: what the program's VCRR_RESOLUTION takes.
