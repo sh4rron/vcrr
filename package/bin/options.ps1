@@ -84,6 +84,16 @@ function Confirm-ShaderHeap([string]$Bin) {
         if ($p.ExitCode -ne 0) { Write-Warning "vcrr nv-profile as administrator: exit code $($p.ExitCode)" }
         Write-Host (& $vcrr nv-profile 2>&1 | Out-String).Trim()
     } catch {
-        Write-Warning "not written: $($_.Exception.Message). Asked again at the next launch."
+        # 1223 (ERROR_CANCELLED): Windows' administrator prompt was declined, or closed before
+        # it was seen (it can open behind other windows and blink on the taskbar).
+        $code = $_.Exception.InnerException.NativeErrorCode
+        if ($null -eq $code) { $code = $_.Exception.NativeErrorCode }
+        if ($code -eq 1223 -or $_.Exception.Message -match 'canceled by the user|cancelled by the user') {
+            Write-Warning ('not written: the Windows administrator prompt was declined or closed. It may have opened behind ' +
+                'this window: look for a blinking shield on the taskbar next time. To set it yourself, run in an ' +
+                "administrator Command Prompt: `"$vcrr`" nv-profile --mb 1024. Asked again at the next launch.")
+        } else {
+            Write-Warning "not written: $($_.Exception.Message). Asked again at the next launch."
+        }
     }
 }
