@@ -18046,6 +18046,7 @@ impl Host {
             p.meter.frame(p.hwnd);
             return Some(false);
         }
+        let hudless_copy = if streamline { crate::hudless::presented(&shown.texture) } else { None };
         // SAFETY: our swap chain, list and a live source texture.
         unsafe {
             let index = p.swap_chain.GetCurrentBackBufferIndex();
@@ -18125,6 +18126,11 @@ impl Host {
             // The layer's panel over the frame, if one shows.
             let overlay =
                 if overlay_shown { crate::overlay::record(self, list, &back, format, width, height) } else { None };
+            let hudless = if streamline {
+                crate::slfg::record_hudless(self, list, texture, !over.is_empty(), whole, hudless_copy.as_ref(), [width, height], format)
+            } else {
+                None
+            };
             #[cfg(feature = "diagnostics")]
             let probe = if slot.is_some() { None } else { crate::capture::probe(&self.device, list, texture) };
             // Diagnostics: rows for the pass recorder's flash detector.
@@ -18155,6 +18161,12 @@ impl Host {
                 // Until the list that copies from it has run.
                 retire(panel);
             }
+            if let Some(copy) = hudless_copy {
+                retire(copy);
+            }
+            if let Some(h) = &hudless {
+                retire(h.clone());
+            }
             if let Some((buffer, footprint)) = capture {
                 crate::capture::save_read_back(frame, &buffer, &footprint);
             }
@@ -18162,7 +18174,7 @@ impl Host {
                 let _zone = vcrr_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
                 if streamline {
-                    crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
+                    crate::slfg::before_present(crate::reflex::presenting(), [width, height], hudless);
                 }
                 presented(self.present_swap_chain(&p.swap_chain));
                 if streamline {

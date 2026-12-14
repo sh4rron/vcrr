@@ -64,6 +64,9 @@ const VIEWPORT_FG: u32 = 0;
 /// `D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE`: the state of rest of
 /// the input copies of `crate::dlssfg`.
 const INPUT_STATE: u32 = 0x40;
+const _: () = assert!(
+    windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE.0 == INPUT_STATE as i32
+);
 
 macro_rules! once {
     ($level:ident, $($arg:tt)*) => {{
@@ -101,9 +104,10 @@ fn backend_word(value: Option<&std::ffi::OsStr>) -> Option<&'static str> {
 
 /// `VCRR_FG_BACKEND=skodar`: the Streamline backend as SFL-Larp's Skodar
 /// drives it (GPL-3.0, from the same Darner line): three back buffers in
-/// Streamline's swap chain instead of two ([`buffers`]). With two, DLSS-G's
-/// `slDLSSGGetState` offered one generated frame on an RTX 4060 Laptop
-/// (`native_most=1`) and 3x was refused ("invalid state").
+/// Streamline's swap chain instead of two, more for 3x and up ([`buffers`]).
+/// (The 3x refused on an RTX 4060 Laptop, `native_most=1`, was not the
+/// buffers: Streamline had read DLSS-G's most before the unlocker patched
+/// it; a 5060 ran 3x with two. See `crate::mfg::arm_early_unlock`.)
 pub fn skodar() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| backend_word(std::env::var_os("VCRR_FG_BACKEND").as_deref()) == Some("skodar"))
@@ -210,13 +214,32 @@ const DEFAULT_BUFFERS: u32 = 2;
 /// Streamline's swap chain.
 const SKODAR_BUFFERS: u32 = 3;
 
-/// The back buffers of a swap chain Streamline owns.
+/// The back buffers of a swap chain Streamline owns, fixed when it is
+/// first made (the count `slDLSSGSetOptions` is told must stay its count).
 pub(crate) fn buffers() -> u32 {
     static N: OnceLock<u32> = OnceLock::new();
     *N.get_or_init(|| {
-        let default = if skodar() { SKODAR_BUFFERS } else { DEFAULT_BUFFERS };
+        let default = default_buffers(skodar(), crate::dlssfg::asked_count());
         buffers_from(std::env::var("VCRR_SL_BUFFERS").ok().as_deref(), default)
     })
+}
+
+/// The back buffers without `VCRR_SL_BUFFERS`: two on the `streamline`
+/// backend (its pacing as it was; a 5060 got 3x and 4x with two, so the
+/// count does not gate them), and with Skodar three or, for more frames
+/// generated to each than one (`asked`), [`buffers_for`] that.
+fn default_buffers(skodar: bool, asked: u32) -> u32 {
+    if skodar { SKODAR_BUFFERS.max(buffers_for(asked)) } else { DEFAULT_BUFFERS }
+}
+
+/// The back buffers for frame generation that shows up to `generated`
+/// generated frames and the title's own for each of its frames: two where
+/// it is one (2x) or none, else one more than the frames shown per frame
+/// of the title (3x: 4, 4x: 5), so that presents at even steps do not wait
+/// on a buffer the screen still holds. From SFL-Larp's `buffers_for`
+/// (`larp-gpu/src/dlssfg.rs`, GPL-3.0).
+fn buffers_for(generated: u32) -> u32 {
+    if generated > 1 { generated.min(5) + 2 } else { 2 }
 }
 
 /// `VCRR_SL_BUFFERS` as [`buffers`] takes it: 2 to 8, else `default`.
@@ -700,8 +723,13 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
         return None;
     }
     let sl = SL.get()?;
+    // slSetD3DDevice starts NGX, which loads nvngx_dlssg.dll and gives
+    // Streamline its most generated frames once: with the built-in unlocker
+    // on Ada the gate is patched as it loads, else Streamline keeps 1 (2x).
+    crate::mfg::arm_early_unlock();
     // SAFETY: the native device.
     let code = unsafe { (sl.set_d3d_device)(device.as_raw()) };
+    crate::mfg::early_unlock_report();
     if code != 0 {
         tracing::warn!("Streamline: slSetD3DDevice failed: {} ({code}); frame generation through it stays off", abi::result_name(code));
         return None;
@@ -858,17 +886,133 @@ pub(crate) fn pcl_marker(frame: u64, kind: u32) -> i32 {
 
 // Frame generation at the present.
 
-#[derive(Default)]
-struct State {
+/// How DLSS-G stands with Streamline and what it refused: the decisions of
+/// [`switch`], without its calls (unit tested).
+///
+/// A count `slDLSSGSetOptions` refused is not asked again at every present
+/// (VODKA's 0.5.2 "persisted step-down", GPL-3.0), but it is not given up
+/// for the run either: it is asked again once the count the user asks
+/// changes, or once Streamline's own most (`slDLSSGGetState`) has grown
+/// past what it said at the refusal. Asked again while running stepped
+/// down, it is a clean re-arm over two presents, Off at one and On with
+/// the count at the next, so no present gives `slDLSSGSetOptions` twice
+/// for it (VODKA's `dlssg_rearm`, its #227, GPL-3.0).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Arm {
     /// Frame generation on, and the frames generated to each it was asked.
     on: bool,
     generated: u32,
+    /// The count refused last (0 none), the lower count we stepped down to
+    /// (or ran at), the count the user asked then, and Streamline's most
+    /// then (0 unknown).
+    refused: u32,
+    cap: u32,
+    refused_wanted: u32,
+    refused_most: u32,
+    /// Off was given to re-arm: on with this count at the next present (0 none).
+    rearm_to: u32,
+}
+
+/// What [`switch`] gives Streamline at a present.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    /// Nothing: as it is.
+    Keep,
+    /// `slDLSSGSetOptions` once, on with `generated` or off.
+    Set { on: bool, generated: u32 },
+    /// Off now, on with `generated` at the next present.
+    RearmOff { generated: u32 },
+}
+
+impl Arm {
+    /// The frames to generate to each of the title's (0: off): `wanted`
+    /// within `most` (DLSS-G with the unlocker), held under a refused count
+    /// until the ask or Streamline's most (`sl_most`, 0 unknown) changes.
+    fn target(&self, on: bool, wanted: u32, most: u32, sl_most: u32) -> u32 {
+        if !on || wanted == 0 {
+            return 0;
+        }
+        let target = wanted.min(most.max(1));
+        let same_ask = wanted == self.refused_wanted && sl_most <= self.refused_most;
+        if self.refused != 0 && target >= self.refused && same_ask {
+            return self.cap.max(1);
+        }
+        target
+    }
+
+    /// What to give Streamline for `target` ([`Arm::target`]).
+    fn plan(&self, target: u32) -> Step {
+        if target == 0 {
+            // Off already (a re-arm's Off included): nothing more to give.
+            return if self.on { Step::Set { on: false, generated: 0 } } else { Step::Keep };
+        }
+        if !self.on {
+            return Step::Set { on: true, generated: target };
+        }
+        if target == self.generated {
+            Step::Keep
+        } else if target > self.generated && self.refused != 0 {
+            // Running stepped down: the higher count again, cleanly.
+            Step::RearmOff { generated: target }
+        } else {
+            Step::Set { on: true, generated: target }
+        }
+    }
+
+    /// Streamline took on with `generated` frames.
+    fn took_on(&mut self, generated: u32) {
+        self.on = true;
+        self.generated = generated;
+        self.rearm_to = 0;
+        if generated >= self.refused {
+            self.refused = 0;
+            self.cap = 0;
+        } else {
+            self.cap = generated.max(1);
+        }
+    }
+
+    /// Streamline took off (a re-arm's Off when `rearm_to` is not 0).
+    fn took_off(&mut self, rearm_to: u32) {
+        self.on = false;
+        self.generated = 0;
+        self.rearm_to = rearm_to;
+    }
+
+    /// Streamline refused on with `generated` frames, asked for `wanted`
+    /// while it said `sl_most`.
+    fn refused(&mut self, generated: u32, wanted: u32, sl_most: u32) {
+        self.refused = generated;
+        self.cap = if self.on { self.generated.max(1) } else { generated.saturating_sub(1).max(1) };
+        self.refused_wanted = wanted;
+        self.refused_most = sl_most;
+    }
+}
+
+/// The counts to try after Streamline refused `generated`, in order:
+/// Streamline's own most (`native`) where it is lower, then one.
+fn fallbacks(generated: u32, native: u32) -> Vec<u32> {
+    let mut fallbacks = Vec::with_capacity(2);
+    let native = native.clamp(1, 5);
+    if generated > native {
+        fallbacks.push(native);
+    }
+    if fallbacks.last().copied().unwrap_or(generated) > 1 {
+        fallbacks.push(1);
+    }
+    fallbacks
+}
+
+#[derive(Default)]
+struct State {
+    /// What DLSS-G runs and what it refused.
+    arm: Arm,
     /// The most the card generates natively, as DLSS-G reported (0 not asked yet).
     native_most: u32,
     /// The most the card generates, within DLSS-G and MFG unlocker limits (0 not asked yet).
     most: u32,
-    /// True after `slDLSSGSetOptions` stepped down from a rejected higher count.
-    stepped_down: bool,
+    /// The count the user asked at the last present with frame generation.
+    wanted: u32,
     /// The input copies tagged last: kept until a later present.
     kept: Vec<Box<dyn std::any::Any + Send>>,
     /// Render, motion-vector and output sizes of the last usable present.
@@ -877,6 +1021,10 @@ struct State {
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static FG_PER: AtomicU32 = AtomicU32::new(1);
+/// The most frames DLSS-G generates to each as Streamline last said
+/// (`slDLSSGGetState`, 0 not said): the count its `slDLSSGSetOptions`
+/// takes at most, which [`Arm::target`] reads to ask a refused count again.
+static SL_MOST: AtomicU32 = AtomicU32::new(0);
 static FG_STATUS: AtomicU32 = AtomicU32::new(0);
 static TAGGED: AtomicU64 = AtomicU64::new(0);
 static UNTAGGED: AtomicU64 = AtomicU64::new(0);
@@ -958,11 +1106,114 @@ fn picture_extent(v: &D3D12_VIEWPORT) -> abi::Extent {
     }
 }
 
+static HUDLESS: Mutex<Option<(Vec<ID3D12Resource>, usize, [u32; 2], i32)>> = Mutex::new(None);
+
+/// The next texture in Streamline's hudless colour ring, in `INPUT_STATE`
+/// (`NON_PIXEL_SHADER_RESOURCE`) between presents, sized to `window` and
+/// `format`. Ring depth covers `kept_limit(buffers())` plus headroom.
+fn next_hudless_texture(window: [u32; 2], format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT) -> Option<ID3D12Resource> {
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+    let mut slot = HUDLESS.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.as_ref().is_none_or(|(_, _, w, f)| *w != window || *f != format.0) {
+        let count = kept_limit(buffers()).saturating_add(2);
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(window[0]),
+            Height: window[1],
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            ..Default::default()
+        };
+        let made = (0..count)
+            .map(|_| crate::dlssfg::texture(&desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE))
+            .collect::<Option<Vec<_>>>()?;
+        *slot = Some((made, 0, window, format.0));
+    }
+    let (textures, next, _, _) = slot.as_mut()?;
+    let at = *next % textures.len();
+    *next = at + 1;
+    Some(textures[at].clone())
+}
+
+/// Records a copy or plane pass of the frame's colour without the title's
+/// interface into Streamline's hudless ring on `list` before present:
+/// `shown` directly when HUD planes (`multi_plane`) are separate, else the
+/// pre-composite `hudless_copy` (`crate::hudless`). Leaves `shown` and
+/// `hudless_copy` in the states they entered in and returns the ring texture
+/// in `INPUT_STATE`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_hudless(
+    host: &crate::host::Host,
+    list: &windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList,
+    shown: &ID3D12Resource,
+    multi_plane: bool,
+    whole: bool,
+    hudless_copy: Option<&ID3D12Resource>,
+    window: [u32; 2],
+    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+) -> Option<ID3D12Resource> {
+    use windows::Win32::Graphics::Direct3D12::*;
+    if crate::dlssfg::asked_count() == 0 || (!multi_plane && hudless_copy.is_none()) {
+        return None;
+    }
+    let target = next_hudless_texture(window, format)?;
+    let bar = |res: &ID3D12Resource, before, after| crate::host::transition(res, before, after);
+    // SAFETY: `list` is open; `shown` is in COPY_SOURCE (if `whole`) or
+    // SHADER_RESOURCE; `hudless_copy` is in COPY_DEST; `target` is in
+    // NON_PIXEL_SHADER_RESOURCE and restored to it before returning.
+    unsafe {
+        if multi_plane {
+            if whole {
+                list.ResourceBarrier(&[bar(&target, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
+                list.CopyResource(&target, shown);
+                list.ResourceBarrier(&[bar(&target, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)]);
+            } else {
+                list.ResourceBarrier(&[bar(&target, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET)]);
+                let drawn = crate::planes::record(host, list, &target, window, format, shown, format, false);
+                list.ResourceBarrier(&[bar(&target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)]);
+                if !drawn {
+                    return None;
+                }
+            }
+            return Some(target);
+        }
+        let copy = hudless_copy?;
+        let desc = copy.GetDesc();
+        if whole && desc.Width == u64::from(window[0]) && desc.Height == window[1] && desc.Format == format {
+            list.ResourceBarrier(&[
+                bar(&target, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
+                bar(copy, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE),
+            ]);
+            list.CopyResource(&target, copy);
+            list.ResourceBarrier(&[
+                bar(copy, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
+                bar(&target, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+            ]);
+            Some(target)
+        } else {
+            list.ResourceBarrier(&[
+                bar(&target, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET),
+                bar(copy, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
+            ]);
+            let drawn = crate::planes::record(host, list, &target, window, format, copy, desc.Format, false);
+            list.ResourceBarrier(&[
+                bar(copy, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
+                bar(&target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+            ]);
+            drawn.then_some(target)
+        }
+    }
+}
+
 /// Before the present of frame `frame` (its Reflex number) of a picture of
 /// `size` (the back buffer's): the frame's constants and tags, and frame
 /// generation switched as the layer's setting asks. Call only on a swap
 /// chain that is Streamline's ([`live`]).
-pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+pub(crate) fn before_present(frame: u64, size: [u32; 2], hudless: Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource>) {
     if !live() {
         return;
     }
@@ -1005,10 +1256,16 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
         // gets a halo in the generated frames (a 2560x1440 swap chain on a
         // 3440x1440 monitor: each vector 1.34x too wide).
         let picture = picture_in(crate::planes::aspect_viewport(size), size);
+        let mut hudless_res = hudless.as_ref().map(|t| abi::Resource::texture(t.as_raw(), INPUT_STATE));
+        let hudless_tag = match hudless_res.as_mut() {
+            Some(r) => abi::ResourceTag::new(r, abi::BUFFER_HUDLESS_COLOR, abi::VALID_UNTIL_PRESENT, picture),
+            None => abi::ResourceTag::new(std::ptr::null_mut(), abi::BUFFER_HUDLESS_COLOR, abi::VALID_UNTIL_PRESENT, picture),
+        };
         let tags = [
             abi::ResourceTag::new(&mut depth, abi::BUFFER_DEPTH, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.render)),
             abi::ResourceTag::new(&mut vectors, abi::BUFFER_MOTION_VECTORS, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.vectors_size)),
             abi::ResourceTag::new(std::ptr::null_mut(), abi::BUFFER_BACKBUFFER, abi::VALID_UNTIL_PRESENT, picture),
+            hudless_tag,
         ];
         // SAFETY: tags of live textures of ours in their state of rest;
         // the lists that wrote them were submitted before this present.
@@ -1023,6 +1280,7 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
             motion_vectors = ?f.vectors_size,
             back_buffer = ?size,
             camera = f.has_camera(),
+            hudless = hudless.is_some(),
             near = constants.camera_near,
             far = constants.camera_far,
             fov = constants.camera_fov,
@@ -1034,16 +1292,16 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
         );
         true
     });
-    if !tagged && state.on {
+    if !tagged && state.arm.on {
         // A menu, load or rejected input invalidates the previous tags.
-        let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_BACKBUFFER]
+        let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_BACKBUFFER, abi::BUFFER_HUDLESS_COLOR]
             .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
         // SAFETY: null tags.
         unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
     }
     if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
     if let Some(f) = inputs {
-        state.kept.push(f.keep);
+        state.kept.push(Box::new((f.keep, hudless)));
         let keep_limit = kept_limit(buffers());
         while state.kept.len() > keep_limit {
             let old = state.kept.remove(0);
@@ -1051,7 +1309,7 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
         }
     }
     switch(functions, state, tagged, wanted, size);
-    if tagged && state.on {
+    if tagged && state.arm.on {
         state.previous_sizes = sizes;
     }
 }
@@ -1078,19 +1336,22 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
         crate::mfg::try_unlock_loaded_providers();
         let native_most = if code == 0 { s.num_frames_to_generate_max.clamp(1, 5) } else { 1 };
         state.native_most = native_most;
+        SL_MOST.fetch_max(native_most, Relaxed);
         state.most = crate::mfg::effective_max_generated(native_most).clamp(1, 5);
         tracing::info!(most = state.most, native_most, code, "Streamline: DLSS Frame Generation: most frames generated to each on this card");
-    } else if on && state.native_most != 0 && !state.stepped_down {
-        let refreshed = crate::mfg::effective_max_generated(state.native_most).clamp(1, 5);
-        if refreshed != state.most {
-            state.most = refreshed;
-        }
-    }
-    let generated = if on { wanted.min(state.most.max(1)) } else { 0 };
-    if on == state.on && generated == state.generated {
-        return;
+    } else if on && state.native_most != 0 {
+        state.most = crate::mfg::effective_max_generated(state.native_most).clamp(1, 5);
     }
     if on {
+        state.wanted = wanted;
+    }
+    let sl_most = SL_MOST.load(Relaxed);
+    let target = state.arm.target(on, wanted, state.most, sl_most);
+    let step = state.arm.plan(target);
+    if step == Step::Keep {
+        return;
+    }
+    if target != 0 {
         crate::mfg::try_unlock_loaded_providers();
     }
     let try_set = |enable: bool, gen_count: u32| -> i32 {
@@ -1104,54 +1365,76 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
         // SAFETY: filled options for viewport 0, on the presenting thread.
         unsafe { set_options(&viewport, &options) }
     };
-    let was_on = state.on;
-    let code = try_set(on, generated);
-    tracing::info!(on, times = if on { generated + 1 } else { 1 }, code, result = abi::result_name(code), "Streamline: DLSS Frame Generation switched");
-    if code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM {
-        if on && !was_on {
-            crate::mfg::try_unlock_loaded_providers();
-        }
-        state.on = on;
-        state.generated = generated;
-        if on && !crate::mfg::gate_patched() {
-            crate::mfg::try_unlock_loaded_providers();
-            let unlocked = crate::mfg::effective_max_generated(state.native_most.max(1)).clamp(1, 5);
-            if unlocked > state.most {
-                state.most = unlocked;
-                tracing::info!(most = state.most, "Streamline: DLSS Frame Generation: Ada MFG gate unlocked after provider load");
-            }
-        }
-        if !on {
-            FG_PER.store(1, Relaxed);
-            QUIET.store(0, Relaxed);
-        }
-        return;
-    }
-    if on && generated > 1 {
-        let mut fallbacks = Vec::with_capacity(2);
-        let native = state.native_most.clamp(1, 5);
-        if generated > native {
-            fallbacks.push(native);
-        }
-        let last = fallbacks.last().copied().unwrap_or(generated);
-        if last > 1 {
-            fallbacks.push(1);
-        }
-        for fallback in fallbacks {
-            let code = try_set(true, fallback);
-            tracing::warn!(
-                requested_times = generated + 1,
-                fallback_times = fallback + 1,
+    let took = |code: i32| code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM;
+    let off_done = || {
+        FG_PER.store(1, Relaxed);
+        QUIET.store(0, Relaxed);
+    };
+    match step {
+        Step::Keep => {}
+        Step::RearmOff { generated } => {
+            let code = try_set(false, 1);
+            tracing::info!(
+                running_times = state.arm.generated + 1,
+                retried_times = generated + 1,
+                streamline_most_times = sl_most + 1,
                 code,
                 result = abi::result_name(code),
-                "Streamline: slDLSSGSetOptions stepped down generated frames"
+                "Streamline: DLSS Frame Generation re-armed for the asked count (off now, on at the next present)"
             );
-            if code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM {
-                state.on = true;
-                state.generated = fallback;
-                state.most = state.most.min(fallback);
-                state.stepped_down = true;
+            if took(code) {
+                state.arm.took_off(generated);
+                off_done();
+            } else {
+                // Not again until the ask or Streamline's most changes.
+                state.arm.refused(generated, wanted, sl_most);
+            }
+        }
+        Step::Set { on: false, .. } => {
+            let code = try_set(false, 1);
+            tracing::info!(on = false, times = 1, code, result = abi::result_name(code), "Streamline: DLSS Frame Generation switched");
+            if took(code) {
+                state.arm.took_off(0);
+                off_done();
+            }
+        }
+        Step::Set { on: true, generated } => {
+            let was_on = state.arm.on;
+            let code = try_set(true, generated);
+            tracing::info!(on = true, times = generated + 1, code, result = abi::result_name(code), "Streamline: DLSS Frame Generation switched");
+            if took(code) {
+                if !was_on {
+                    crate::mfg::try_unlock_loaded_providers();
+                }
+                state.arm.took_on(generated);
+                if !crate::mfg::gate_patched() {
+                    crate::mfg::try_unlock_loaded_providers();
+                    let unlocked = crate::mfg::effective_max_generated(state.native_most.max(1)).clamp(1, 5);
+                    if unlocked > state.most {
+                        state.most = unlocked;
+                        tracing::info!(most = state.most, "Streamline: DLSS Frame Generation: Ada MFG gate unlocked after provider load");
+                    }
+                }
                 return;
+            }
+            if generated <= 1 {
+                return;
+            }
+            state.arm.refused(generated, wanted, sl_most);
+            for fallback in fallbacks(generated, state.native_most) {
+                let code = try_set(true, fallback);
+                tracing::warn!(
+                    requested_times = generated + 1,
+                    fallback_times = fallback + 1,
+                    streamline_most_times = sl_most + 1,
+                    code,
+                    result = abi::result_name(code),
+                    "Streamline: slDLSSGSetOptions stepped down generated frames (asked again when the count asked or Streamline's most changes)"
+                );
+                if took(code) {
+                    state.arm.took_on(fallback);
+                    return;
+                }
             }
         }
     }
@@ -1169,7 +1452,7 @@ pub(crate) fn after_present() {
         return;
     }
     let Some(get_state) = FUNCTIONS.get().and_then(|f| f.dlssg_get_state) else { return };
-    let on = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.on);
+    let on = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.arm.on);
     if !on {
         return;
     }
@@ -1181,6 +1464,9 @@ pub(crate) fn after_present() {
         return;
     }
     FG_PER.store(state.num_frames_actually_presented.max(1), Relaxed);
+    if state.num_frames_to_generate_max != 0 {
+        SL_MOST.store(state.num_frames_to_generate_max.min(5), Relaxed);
+    }
     let quiet_before = QUIET.load(Relaxed);
     let (quiet, say) = quiet_step(quiet_before, state.num_frames_actually_presented);
     QUIET.store(quiet, Relaxed);
@@ -1228,17 +1514,17 @@ pub(crate) fn resizing() {
     }
     let Some(set_options) = FUNCTIONS.get().and_then(|f| f.dlssg_set_options) else { return };
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(s) = state.as_mut().filter(|s| s.on) {
+    if let Some(s) = state.as_mut().filter(|s| s.arm.on) {
         let options = abi::DlssgOptions::new(abi::DLSSG_OFF);
         let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
         // SAFETY: filled options.
         unsafe { set_options(&viewport, &options) };
-        s.on = false;
-        s.generated = 0;
+        s.arm.took_off(0);
         s.previous_sizes = None;
         FG_PER.store(1, Relaxed);
         QUIET.store(0, Relaxed);
     }
+    *HUDLESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Frames shown for each of the title's, as DLSS-G last said (1: none
@@ -1261,16 +1547,23 @@ pub(crate) fn status() -> Option<String> {
     let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let mut said = match state.as_ref() {
         Some(s)
-            if s.on
+            if s.arm.on
                 && quiet_kind(QUIET.load(Relaxed), crate::mfg::optiscaler().is_some(), EVER_SHOWN.load(Relaxed))
                     == Quiet::NeverStarted =>
         {
             format!(
                 "DLSS-G through Streamline: {}x asked, but no generated frame is shown (the generator did not start: {REFUSED_ADVICE}).",
-                s.generated + 1
+                s.arm.generated + 1
             )
         }
-        Some(s) if s.on => format!("DLSS-G through Streamline: {}x (shown {}x).", s.generated + 1, FG_PER.load(Relaxed)),
+        Some(s) if s.arm.on => {
+            let mut said = format!("DLSS-G through Streamline: {}x (shown {}x).", s.arm.generated + 1, FG_PER.load(Relaxed));
+            if let Some(held) = held_note(s.wanted, s.arm.generated, SL_MOST.load(Relaxed)) {
+                said.push(' ');
+                said.push_str(&held);
+            }
+            said
+        }
         _ => "DLSS-G through Streamline: off (on at the next frame with the upscaler's inputs).".to_owned(),
     };
     drop(state);
@@ -1279,6 +1572,23 @@ pub(crate) fn status() -> Option<String> {
         said.push_str(&note);
     }
     Some(said)
+}
+
+/// Why fewer frames run than asked (`asked` and `running` generated to
+/// each, `sl_most` Streamline's most, 0 unknown), for the menu's status.
+fn held_note(asked: u32, running: u32, sl_most: u32) -> Option<String> {
+    if asked <= running {
+        return None;
+    }
+    Some(if sl_most != 0 && sl_most < asked {
+        format!(
+            "{}x asked: Streamline's DLSS-G takes at most {}x on this card (asked again when that changes or another count is picked).",
+            asked + 1,
+            sl_most + 1
+        )
+    } else {
+        format!("{}x asked: Streamline refused it (see the log; asked again when another count is picked).", asked + 1)
+    })
 }
 
 /// A line for the frame-rate report.
@@ -1313,6 +1623,146 @@ mod tests {
         assert_eq!(buffers_from(Some("9"), DEFAULT_BUFFERS), 2);
         assert_eq!(buffers_from(Some("1"), DEFAULT_BUFFERS), 2);
         assert_eq!(buffers_from(Some("x"), DEFAULT_BUFFERS), 2);
+    }
+
+    #[test]
+    fn skodar_takes_more_buffers_for_more_generated_frames_and_streamline_stays_at_two() {
+        assert_eq!(buffers_for(0), 2);
+        assert_eq!(buffers_for(1), 2);
+        assert_eq!(buffers_for(2), 4, "3x: one more than the three frames shown");
+        assert_eq!(buffers_for(3), 5, "4x");
+        assert_eq!(buffers_for(9), 7, "held at 6x");
+        for asked in 0..=5 {
+            assert_eq!(default_buffers(false, asked), DEFAULT_BUFFERS, "the streamline backend's pacing is unchanged");
+        }
+        assert_eq!(default_buffers(true, 0), SKODAR_BUFFERS);
+        assert_eq!(default_buffers(true, 1), SKODAR_BUFFERS);
+        assert_eq!(default_buffers(true, 2), 4);
+        assert_eq!(default_buffers(true, 3), 5);
+    }
+
+    /// One present of [`switch`]'s decisions against a pretend Streamline
+    /// that takes on with at most `takes` generated frames: the calls given.
+    fn present(arm: &mut Arm, on: bool, wanted: u32, most: u32, sl_most: u32, takes: u32) -> Vec<(bool, u32)> {
+        let mut calls = Vec::new();
+        let target = arm.target(on, wanted, most, sl_most);
+        match arm.plan(target) {
+            Step::Keep => {}
+            Step::RearmOff { generated } => {
+                calls.push((false, 0));
+                arm.took_off(generated);
+            }
+            Step::Set { on: false, .. } => {
+                calls.push((false, 0));
+                arm.took_off(0);
+            }
+            Step::Set { on: true, generated } => {
+                calls.push((true, generated));
+                if generated <= takes {
+                    arm.took_on(generated);
+                } else if generated > 1 {
+                    arm.refused(generated, wanted, sl_most);
+                    for f in fallbacks(generated, sl_most.max(1)) {
+                        calls.push((true, f));
+                        if f <= takes {
+                            arm.took_on(f);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        calls
+    }
+
+    #[test]
+    fn a_refused_count_steps_down_once_and_is_not_asked_at_every_present() {
+        let mut arm = Arm::default();
+        // 3x asked, the unlocker says 6x, Streamline says (and takes) 2x.
+        assert_eq!(present(&mut arm, true, 2, 5, 1, 1), vec![(true, 2), (true, 1)]);
+        assert!(arm.on);
+        assert_eq!(arm.generated, 1);
+        for _ in 0..100 {
+            assert_eq!(present(&mut arm, true, 2, 5, 1, 1), vec![], "no churn of slDLSSGSetOptions");
+        }
+        // A menu: off, then on again at 2x, not at the refused 3x.
+        assert_eq!(present(&mut arm, false, 2, 5, 1, 1), vec![(false, 0)]);
+        assert_eq!(present(&mut arm, true, 2, 5, 1, 1), vec![(true, 1)]);
+    }
+
+    #[test]
+    fn the_refused_count_is_asked_again_by_a_clean_rearm_when_streamline_offers_more() {
+        let mut arm = Arm::default();
+        present(&mut arm, true, 2, 5, 1, 1);
+        // Streamline now says 6x: off at this present, on at 3x at the next,
+        // one slDLSSGSetOptions each.
+        assert_eq!(present(&mut arm, true, 2, 5, 5, 5), vec![(false, 0)]);
+        assert!(!arm.on);
+        assert_eq!(arm.rearm_to, 2);
+        assert_eq!(present(&mut arm, true, 2, 5, 5, 5), vec![(true, 2)]);
+        assert_eq!((arm.on, arm.generated, arm.refused, arm.rearm_to), (true, 2, 0, 0));
+        assert_eq!(present(&mut arm, true, 2, 5, 5, 5), vec![]);
+    }
+
+    #[test]
+    fn a_new_count_asked_is_tried_once_after_a_step_down() {
+        let mut arm = Arm::default();
+        present(&mut arm, true, 2, 5, 1, 1);
+        // 4x picked: a re-arm, refused again, stepped down, then quiet.
+        assert_eq!(present(&mut arm, true, 3, 5, 1, 1), vec![(false, 0)]);
+        assert_eq!(present(&mut arm, true, 3, 5, 1, 1), vec![(true, 3), (true, 1)]);
+        assert_eq!(present(&mut arm, true, 3, 5, 1, 1), vec![]);
+        assert_eq!(arm.generated, 1);
+        // 2x picked: below the refused count, given at once with no re-arm.
+        let mut arm = Arm::default();
+        present(&mut arm, true, 2, 5, 1, 1);
+        assert_eq!(present(&mut arm, true, 1, 5, 1, 1), vec![]);
+    }
+
+    #[test]
+    fn a_rearm_off_then_off_asked_gives_no_second_off() {
+        let mut arm = Arm::default();
+        present(&mut arm, true, 2, 5, 1, 1);
+        assert_eq!(present(&mut arm, true, 2, 5, 5, 5), vec![(false, 0)]);
+        // Frame generation turned off before the re-arm's on.
+        assert_eq!(present(&mut arm, false, 2, 5, 5, 5), vec![]);
+        assert_eq!(present(&mut arm, true, 2, 5, 5, 5), vec![(true, 2)]);
+    }
+
+    #[test]
+    fn with_frame_generation_off_nothing_is_given() {
+        let mut arm = Arm::default();
+        for _ in 0..10 {
+            assert_eq!(present(&mut arm, false, 0, 5, 5, 5), vec![]);
+            assert_eq!(present(&mut arm, true, 0, 5, 5, 5), vec![]);
+        }
+        assert_eq!(arm, Arm::default());
+    }
+
+    #[test]
+    fn counts_the_card_takes_switch_directly_while_on() {
+        let mut arm = Arm::default();
+        assert_eq!(present(&mut arm, true, 1, 5, 5, 5), vec![(true, 1)]);
+        assert_eq!(present(&mut arm, true, 3, 5, 5, 5), vec![(true, 3)]);
+        assert_eq!(present(&mut arm, true, 2, 5, 5, 5), vec![(true, 2)]);
+        // Held to the unlocker's most.
+        assert_eq!(present(&mut arm, true, 5, 3, 5, 5), vec![(true, 3)]);
+    }
+
+    #[test]
+    fn step_down_tries_streamlines_most_then_one() {
+        assert_eq!(fallbacks(3, 2), vec![2, 1]);
+        assert_eq!(fallbacks(3, 1), vec![1]);
+        assert_eq!(fallbacks(2, 5), vec![1]);
+        assert_eq!(fallbacks(1, 1), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn the_menu_says_why_fewer_frames_run_than_asked() {
+        assert_eq!(held_note(1, 1, 1), None);
+        assert_eq!(held_note(2, 2, 5), None);
+        assert!(held_note(2, 1, 1).is_some_and(|n| n.starts_with("3x asked") && n.contains("at most 2x")));
+        assert!(held_note(3, 1, 5).is_some_and(|n| n.contains("refused")));
     }
 
     #[test]

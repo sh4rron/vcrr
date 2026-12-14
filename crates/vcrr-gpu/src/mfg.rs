@@ -877,6 +877,131 @@ pub(crate) fn status_note_with(
     }
 }
 
+// Patching at load: Streamline's `sl.dlss_g.dll` reads DLSS-G's most generated
+// frames (`DLSSG.MultiFrameCountMax`) once, when `slSetD3DDevice` starts NGX,
+// which loads `nvngx_dlssg.dll` right then. Patched after that (as before, at
+// the first scan following the device), Streamline keeps 1 on Ada: its
+// `slDLSSGGetState` says `numFramesToGenerateMax` 1 and `slDLSSGSetOptions`
+// refuses 3x with "invalid state" ("numFramesToGenerate (2) greater than
+// DLSS-G supported numFramesToGenerateMax (1)" in its log). A loader
+// notification patches the provider as it is mapped, before any of its code
+// (or NGX's query of it) runs.
+
+/// `LDR_DLL_NOTIFICATION_REASON_LOADED`.
+const LDR_LOADED: u32 = 1;
+
+/// `UNICODE_STRING`, as the loader passes it.
+#[repr(C)]
+struct LdrString {
+    length: u16,
+    maximum_length: u16,
+    buffer: *const u16,
+}
+
+/// `LDR_DLL_LOADED_NOTIFICATION_DATA` (the unloaded one has the same layout).
+#[repr(C)]
+struct LdrLoaded {
+    flags: u32,
+    full_dll_name: *const LdrString,
+    base_dll_name: *const LdrString,
+    dll_base: *mut core::ffi::c_void,
+    size_of_image: u32,
+}
+
+type LdrCallback = unsafe extern "system" fn(reason: u32, data: *const LdrLoaded, context: *mut core::ffi::c_void);
+type LdrRegister =
+    unsafe extern "system" fn(flags: u32, callback: LdrCallback, context: *mut core::ffi::c_void, cookie: *mut *mut core::ffi::c_void) -> i32;
+
+/// What the load-time patch did, for [`early_unlock_report`] (said outside
+/// the loader lock): 0 nothing yet, else `1 + max_gen`.
+static EARLY_PATCHED: AtomicU32 = AtomicU32::new(0);
+static EARLY_ARMED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the built-in unlocker patches Ada's gate in this run (the
+/// policy of [`try_unlock_loaded_providers`]).
+fn patches_here() -> bool {
+    enabled() && !external_loaded() && arch() == Arch::Ada
+}
+
+fn ldr_text(s: *const LdrString) -> String {
+    // SAFETY: the loader's string for the duration of the callback.
+    let Some(s) = (unsafe { s.as_ref() }) else { return String::new() };
+    if s.buffer.is_null() {
+        return String::new();
+    }
+    // SAFETY: `length` bytes of UTF-16 at `buffer`.
+    let units = unsafe { std::slice::from_raw_parts(s.buffer, usize::from(s.length) / 2) };
+    String::from_utf16_lossy(units)
+}
+
+/// The loader maps a module: patch it if it is a DLSS-G provider. Under the
+/// loader lock: no logging, no loading; only a validated patch is recorded
+/// (a page the loader has not settled yet is left for the later scans,
+/// which decide missing or rejected as before).
+unsafe extern "system" fn on_dll_loaded(reason: u32, data: *const LdrLoaded, _context: *mut core::ffi::c_void) {
+    if reason != LDR_LOADED || external_loaded() {
+        return;
+    }
+    // SAFETY: the loader's notification data for this call.
+    let Some(data) = (unsafe { data.as_ref() }) else { return };
+    let (full, name) = (ldr_text(data.full_dll_name), ldr_text(data.base_dll_name));
+    if !is_dlssg_provider_path(&full, &name) {
+        return;
+    }
+    match inspect_and_patch_module(data.dll_base.cast()) {
+        PatchOutcome::Patched { max_gen, .. } | PatchOutcome::AlreadyPatched { max_gen } => {
+            GATE_MAX_GENERATED.store(max_gen.clamp(1, 5), Ordering::Release);
+            GATE_PATCHED.store(true, Ordering::Release);
+            EARLY_PATCHED.store(max_gen.clamp(1, 5) + 1, Ordering::Release);
+        }
+        PatchOutcome::GateMissing | PatchOutcome::Rejected(_) => {}
+    }
+}
+
+/// Before `slSetD3DDevice` (`crate::slfg`): with the built-in unlocker on
+/// Ada, patch the DLSS-G providers already loaded and every one loaded from
+/// now on as it is mapped, so Streamline reads the unlocked count. Nothing
+/// otherwise (unlocker off, another card, an external unlocker).
+pub fn arm_early_unlock() {
+    if !patches_here() || EARLY_ARMED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    try_unlock_loaded_providers();
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    let ntdll: Vec<u16> = "ntdll.dll\0".encode_utf16().collect();
+    // SAFETY: a NUL-terminated name; ntdll is always loaded.
+    let module = unsafe { GetModuleHandleW(ntdll.as_ptr()) };
+    if module.is_null() {
+        return;
+    }
+    // SAFETY: a NUL-terminated export name.
+    let Some(register) = (unsafe { GetProcAddress(module, c"LdrRegisterDllNotification".as_ptr().cast()) }) else {
+        tracing::warn!("MFG Unlocker: no LdrRegisterDllNotification; DLSS-G providers are patched after they load");
+        return;
+    };
+    // SAFETY: ntdll's export of that signature.
+    let register = unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, LdrRegister>(register) };
+    let mut cookie = std::ptr::null_mut();
+    // SAFETY: a callback that lives for the process; its cookie is kept
+    // (never unregistered: providers may load at any time).
+    let status = unsafe { register(0, on_dll_loaded, std::ptr::null_mut(), &mut cookie) };
+    if status < 0 {
+        tracing::warn!(status = format_args!("{status:#x}"), "MFG Unlocker: the DLL load notification was refused; DLSS-G providers are patched after they load");
+    } else {
+        tracing::info!("MFG Unlocker: DLSS-G providers are patched as they load (before Streamline reads their frame count)");
+    }
+}
+
+/// After `slSetD3DDevice`: what the load-time patch did, said once.
+pub fn early_unlock_report() {
+    let early = EARLY_PATCHED.swap(0, Ordering::AcqRel);
+    if early != 0 {
+        tracing::info!(max_x = early, "MFG Unlocker: Ada ngx_mfg_gate patched as nvngx_dlssg loaded");
+    }
+    // The usual scan: logs and the missing or rejected outcomes.
+    try_unlock_loaded_providers();
+}
+
 /// Optional status note for the overlay menu explaining Ada hold, rejection, or active unlocker state.
 pub fn status_note() -> Option<String> {
     join_notes(unlocker_note(), optiscaler())
