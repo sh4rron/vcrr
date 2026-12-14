@@ -52,7 +52,9 @@
 //! list was sent beside, or never within [`FOLLOW_FLIPS`] flips.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
+#[cfg(any(test, feature = "diagnostics"))]
+use std::sync::Mutex;
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
