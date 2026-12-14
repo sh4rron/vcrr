@@ -14,8 +14,13 @@ An Xbox Series title running natively on Windows, from your own copy. Built for 
   <a href="#fast-self-diagnosis">Problems</a> ·
   <a href="#building-from-source">Build</a> ·
   <a href="#documentation">Docs</a> ·
+  <a href="#support-vcrr">Support</a> ·
   <a href="#license">License</a> ·
   <a href="#shoutouts">Shoutouts</a>
+</p>
+
+<p align="center">
+  <a href="https://ko-fi.com/sh4rron"><img src="https://img.shields.io/badge/Support%20VCRR-Ko--fi-FF5E5B?logo=ko-fi&logoColor=white" alt="Support VCRR on Ko-fi"></a>
 </p>
 
 <p align="center">
@@ -165,6 +170,19 @@ cargo build --profile fast -p vcrr
 Agility SDK files are redistributables that are not in this repository; they come with the
 package. See [CONTRIBUTING.md](CONTRIBUTING.md) for the rules on changes.
 
+## Support VCRR
+
+VCRR is free and always will be. It is made by one person in their spare time, and every fix,
+release and log read costs real hours and the tools behind them. If VCRR runs well for you and
+you want to keep the updates coming, a tip helps a lot:
+
+<p align="center">
+  <a href="https://ko-fi.com/sh4rron"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support VCRR on Ko-fi"></a>
+</p>
+
+Not able to tip? Sending a `logs\play.log` with your GPU when something goes wrong, or telling a
+friend, helps just as much.
+
 ## License
 
 VCRR is free software under the **GNU General Public License, version 3 or later**. See
@@ -182,5 +200,6 @@ VCRR stands on the work of these projects and the people behind them. Thank you.
 - **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors (`GPL-3.0-or-later`).
 - **[Darner](https://github.com/tyr0nsur/Darner)** and contributors (`GPL-3.0-or-later`): DualSense, button prompts, `nv-profile`, HDR10 and more.
 - **[VODKA](https://github.com/skuza-oss/vodka)** by skuza and contributors (`GPL-3.0-or-later`): a fellow fork whose performance work showed the way. Sixteen of VCRR's shader replacements (clouds, hair, terrain, foliage, global illumination and others) are adapted from VODKA's, and its finding that four Streamline buffers made frame generation's pacing uneven set VCRR's default of two.
+- **SFL-Larp** by skodar (`GPL-3.0`): the Skodar frame generation choice is ported from its Streamline setup.
 - **[XCL](https://github.com/ivall/xcl)** by ivall and contributors (`GPL-2.0-only`): a behavioural reference.
 - The forks and testers of the community: `larp-amd`, `VIda-LARP`, `larp-amd-linux`, gamingwithhomie's `larp`, and everyone who sent captures, logs and fixes upstream.
