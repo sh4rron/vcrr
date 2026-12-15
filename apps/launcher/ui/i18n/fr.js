@@ -63,7 +63,7 @@ STRINGS.fr = {
   'g.stopped': 'Préparation en pause', 'g.stopped.s': 'Elle reprend là où elle s\'est arrêtée.', 'g.paused': 'Préparation en pause',
   'g.count': '{0} programmes', 'g.elapsed': '{0} écoulées',
   'n.home': 'Accueil', 'n.checks': 'Vérifications', 'n.settings': 'Réglages', 'n.saves': 'Sauvegardes', 'n.help': 'Aide',
-  'sb.tag': 'Couche de compatibilité', 'sb.support': 'Soutenir VCRR', 'sb.support.d': 'Sponsoriser sur GitHub', 'sb.community': 'Communauté', 'sb.community.d': 'Versions, actualités et signalements', 'sb.updates': 'Mises à jour',
+  'sb.tag': 'Couche de compatibilité', 'sb.support': 'Soutenir VCRR', 'sb.support.d': 'Ko-fi', 'sb.community': 'Communauté', 'sb.community.d': 'Versions, actualités et signalements', 'sb.updates': 'Mises à jour',
   'h.t': 'Prêt quand vous l\'êtes', 'h.ready': 'Prêt à jouer', 'h.s': 'Vous jouez avec les réglages {0}.', 'h.first': 'Encore une étape',
   'h.need.first': 'Préparez les graphismes une fois pour que le jeu soit fluide dès la première minute.',
   'h.need.new_version': 'VCRR a été mis à jour. Préparez à nouveau les graphismes pour éviter les saccades.',
