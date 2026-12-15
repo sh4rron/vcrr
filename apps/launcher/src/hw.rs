@@ -23,6 +23,8 @@ pub struct Hardware {
     pub cores: usize,
     /// A battery is fitted: a laptop.
     pub laptop: bool,
+    /// The main display's mode, in pixels.
+    pub display: Option<(u32, u32)>,
 }
 
 /// `PagingFiles` (Session Manager\Memory Management): "?:\pagefile.sys" or a size of "0 0" means
@@ -119,7 +121,20 @@ pub fn detect() -> Hardware {
     }
     hw.pagefile_managed = paging_files().is_some_and(|p| pagefile_managed(&p));
     hw.laptop = power().battery;
+    hw.display = display();
     hw
+}
+
+/// The main display's current mode (pixels, whatever Windows' scaling).
+#[cfg(windows)]
+fn display() -> Option<(u32, u32)> {
+    use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
+    let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+    // SAFETY: a plain query into a sized DEVMODEW.
+    unsafe { EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut mode) }
+        .as_bool()
+        .then_some((mode.dmPelsWidth, mode.dmPelsHeight))
+        .filter(|&(w, h)| w > 0 && h > 0)
 }
 
 #[cfg(not(windows))]

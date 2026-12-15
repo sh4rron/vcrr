@@ -191,7 +191,9 @@ impl App {
     fn apply_title_lines(&self) -> bool {
         let s = self.settings();
         let Some(ini) = self.title_ini() else { return false };
-        let mut lines = presets::by_id(&s.preset).map(|p| presets::title_lines(p, self.hw.nvidia, self.hw.framegen)).unwrap_or_default();
+        let mut lines = presets::by_id(&s.preset)
+            .map(|p| presets::title_lines(&presets::for_display(p, self.hw.display), self.hw.nvidia, self.hw.framegen))
+            .unwrap_or_default();
         if s.safer {
             lines.push(("texture_detail", presets::SAFER_TEXTURES));
         }
@@ -252,7 +254,7 @@ struct Init {
     option_problems: Vec<String>,
     hw: hw::Hardware,
     recommended: &'static str,
-    presets: &'static [presets::Preset],
+    presets: Vec<presets::Preset>,
     resolutions: &'static [&'static str],
     vcrr_found: bool,
     source_tree: bool,
@@ -274,7 +276,7 @@ fn init(app: State<'_, Arc<App>>) -> Init {
         option_problems,
         hw: app.hw.clone(),
         recommended: presets::recommended(app.hw.vram_gb, app.hw.laptop),
-        presets: &presets::PRESETS,
+        presets: presets::all_for_display(app.hw.display),
         resolutions: &options::RESOLUTIONS,
         vcrr_found: app.places.vcrr.is_some(),
         source_tree: app.places.source_tree.is_some(),
@@ -357,7 +359,7 @@ async fn check_game(app: State<'_, Arc<App>>, dir: Option<PathBuf>) -> Res<Optio
 /// Picks a preset: the console, `options.ini`'s output size and the title's upscaler lines.
 #[tauri::command]
 fn apply_preset(app: State<'_, Arc<App>>, id: String) -> Res<Settings> {
-    let p = presets::by_id(&id).ok_or("bad-preset")?;
+    let p = presets::for_display(presets::by_id(&id).ok_or("bad-preset")?, app.hw.display);
     options::set(&app.places.options_ini(), "resolution", p.resolution).map_err(err)?;
     let mut s = app.settings();
     s.preset = p.id.into();

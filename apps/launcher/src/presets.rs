@@ -32,6 +32,25 @@ pub fn by_id(id: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.id == id)
 }
 
+/// `p` for a display of `display` (its pixels, if known). The laptop preset renders about 720p:
+/// on a 2560x1440 display it outputs 2560x1440 with DLSS Performance (the same 1280x720 render)
+/// instead of 1920x1080 with Quality, which Windows stretches over the display, blurred. Measured
+/// on an 8 GB laptop card, Series X: 21.1 fps against 21.9 (medians of minutes 2 to 7), and a
+/// visibly sharper picture.
+pub fn for_display(p: &Preset, display: Option<(u32, u32)>) -> Preset {
+    let mut p = p.clone();
+    if p.id == "laptop" && display == Some((2560, 1440)) {
+        p.resolution = "2560x1440";
+        p.upscaler_mode = "performance";
+    }
+    p
+}
+
+/// The presets, each for this display ([`for_display`]).
+pub fn all_for_display(display: Option<(u32, u32)>) -> Vec<Preset> {
+    PRESETS.iter().map(|p| for_display(p, display)).collect()
+}
+
 /// The preset for this PC. Drivers report a little under a card's size (an 8 GB card as about
 /// 7.8), so the bounds sit well under the sizes they stand for.
 pub fn recommended(vram_gb: f64, laptop: bool) -> &'static str {
@@ -66,6 +85,20 @@ pub const SAFER_TEXTURES: &str = "1 level down";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_laptop_preset_outputs_a_1440p_display_s_own_size_at_the_same_render_size() {
+        let laptop = by_id("laptop").unwrap();
+        let fitted = for_display(laptop, Some((2560, 1440)));
+        assert_eq!((fitted.resolution, fitted.upscaler_mode), ("2560x1440", "performance"));
+        // 1080p, ultrawide, 16:10 and unknown displays keep it as it is; other presets too.
+        for display in [Some((1920, 1080)), Some((3440, 1440)), Some((2560, 1600)), None] {
+            assert_eq!(&for_display(laptop, display), laptop, "{display:?}");
+        }
+        let series_s = by_id("series-s").unwrap();
+        assert_eq!(&for_display(series_s, Some((2560, 1440))), series_s);
+        assert!(all_for_display(Some((2560, 1440))).iter().all(|p| crate::options::RESOLUTIONS.contains(&p.resolution)));
+    }
 
     #[test]
     fn recommendation_by_video_memory_and_laptop() {

@@ -166,6 +166,7 @@ mod tests {
             pagefile_managed: false,
             cores: 16,
             laptop: true,
+            display: Some((2560, 1440)),
         }
     }
 
