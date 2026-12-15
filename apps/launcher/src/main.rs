@@ -494,7 +494,7 @@ fn open(app: State<'_, Arc<App>>, what: String) -> bool {
         "issues" => format!("https://github.com/{}/issues", update::REPO),
         "releases" => format!("https://github.com/{}/releases", update::REPO),
         "repo" => format!("https://github.com/{}", update::REPO),
-        "support" => format!("https://github.com/sponsors/{}", update::REPO.split('/').next().unwrap_or(update::REPO)),
+        "support" => "https://ko-fi.com/sh4rron".to_string(),
         "logs" => {
             let _ = std::fs::create_dir_all(app.places.logs());
             app.places.logs().to_string_lossy().into_owned()

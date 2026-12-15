@@ -52,7 +52,7 @@ STRINGS.ja = {
   'g.stopped': '準備を一時停止しました', 'g.stopped.s': '止まったところから再開します。', 'g.paused': '準備を一時停止しました',
   'g.count': '{0} 個のプログラム', 'g.elapsed': '経過 {0}',
   'n.home': 'ホーム', 'n.checks': 'チェック', 'n.settings': '設定', 'n.saves': 'セーブ', 'n.help': 'ヘルプ',
-  'sb.tag': '互換レイヤー', 'sb.support': 'VCRR を支援', 'sb.support.d': 'GitHub でスポンサー', 'sb.community': 'コミュニティ', 'sb.community.d': 'リリース、お知らせ、報告', 'sb.updates': 'アップデート',
+  'sb.tag': '互換レイヤー', 'sb.support': 'VCRR を支援', 'sb.support.d': 'Ko-fi', 'sb.community': 'コミュニティ', 'sb.community.d': 'リリース、お知らせ、報告', 'sb.updates': 'アップデート',
   'h.t': 'いつでも遊べます', 'h.ready': 'プレイ可能', 'h.s': '「{0}」の設定でプレイします。', 'h.first': 'あと 1 ステップ',
   'h.need.first': '最初の 1 分からなめらかに動くように、グラフィックを一度準備してください。',
   'h.need.new_version': 'VCRR が更新されました。カクつかないよう、グラフィックをもう一度準備してください。',
