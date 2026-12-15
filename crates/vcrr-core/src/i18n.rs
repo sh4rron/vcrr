@@ -63,9 +63,11 @@ fn select_index<T: AsRef<str>>(
     fn non_empty(s: Option<&str>) -> Option<&str> {
         s.map(str::trim).filter(|tag| !tag.is_empty())
     }
+    // English unless a language is named; "auto" or "system" follows the OS.
     let idx = match non_empty(explicit).or_else(|| non_empty(env)) {
         Some(tag) if !tag.eq_ignore_ascii_case("auto") && !tag.eq_ignore_ascii_case("system") => find_index(tag),
-        _ => system.into_iter().find_map(|tag| find_index(tag.as_ref())),
+        Some(_) => system.into_iter().find_map(|tag| find_index(tag.as_ref())),
+        None => None,
     };
     idx.unwrap_or(ENGLISH)
 }
@@ -79,13 +81,14 @@ pub fn initialize(explicit: Option<&str>) {
 }
 
 /// Switches the active language at runtime (for example from the F10 settings menu).
-/// Passing `None`, `"auto"`, or `"system"` falls back to the OS language.
+/// Passing `None` or an empty tag picks English; `"auto"` or `"system"` the OS language.
 pub fn set_language(tag: Option<&str>) {
     let idx = match tag.map(str::trim).filter(|s| !s.is_empty()) {
         Some(t) if !t.eq_ignore_ascii_case("auto") && !t.eq_ignore_ascii_case("system") => {
             find_index(t).unwrap_or(ENGLISH)
         }
-        _ => system_languages().into_iter().find_map(|t| find_index(&t)).unwrap_or(ENGLISH),
+        Some(_) => system_languages().into_iter().find_map(|t| find_index(&t)).unwrap_or(ENGLISH),
+        None => ENGLISH,
     };
     SELECTED.store(idx, Ordering::Release);
 }
@@ -244,6 +247,9 @@ mod tests {
         assert_eq!(tag(select_index(None, Some("SYSTEM"), ["de-DE"])), "de");
         // An unknown explicit tag falls back to English rather than picking a different language.
         assert_eq!(tag(select_index(Some("xx-YY"), Some("zh-CN"), ["zh-CN"])), "en");
+        // Nothing named: English, whatever the OS language is.
+        assert_eq!(tag(select_index(None, None, ["de-DE"])), "en");
+        assert_eq!(tag(select_index(Some(" "), None, ["zh-CN"])), "en");
     }
 
     #[test]
