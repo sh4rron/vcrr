@@ -102,7 +102,7 @@ button { cursor: default; }
 .app { position: relative; height: 100%; display: flex; flex-direction: column; background: var(--bg-tint), var(--bg); }
 .titlebar { height: 44px; display: flex; align-items: center; flex: none; padding-left: 16px; position: relative; z-index: 20; }
 .brand { display: flex; align-items: center; gap: 9px; font: 600 13px var(--font-display); letter-spacing: .01em; color: var(--text); }
-.brand-mark { width: 20px; height: 20px; filter: drop-shadow(0 1px 2px rgba(10, 108, 240, .3)); }
+.brand-mark { width: 20px; height: 20px; border-radius: 5px; }
 .tb-fill { flex: 1; align-self: stretch; }
 .tb-btn { width: 46px; height: 44px; border: 0; background: transparent; display: grid; place-items: center; color: var(--text-2); transition: background .15s, color .15s; }
 .tb-btn .ic { width: 16px; height: 16px; stroke-width: 1.4; }
@@ -121,7 +121,7 @@ button { cursor: default; }
 .step.wide { width: min(860px, 100%); }
 .step.on { display: flex; animation: rise .5s var(--ease) both; }
 @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
-.hero-mark { width: 76px; height: 76px; margin-bottom: 22px; filter: drop-shadow(0 10px 24px rgba(10, 108, 240, .32)); }
+.hero-mark { width: 88px; height: 88px; margin-bottom: 22px; filter: drop-shadow(0 12px 28px rgba(0, 0, 0, .28)); }
 h1 { font: 700 32px/1.15 var(--font-display); letter-spacing: -.022em; margin: 0 0 10px; }
 h2 { font: 650 21px/1.25 var(--font-display); letter-spacing: -.015em; margin: 0 0 6px; }
 h3 { font: 600 14px var(--font-display); margin: 0; letter-spacing: -.005em; }
@@ -269,11 +269,9 @@ h4 { margin: 0; }
   margin-top: -44px; position: relative; z-index: 21;
 }
 .app[data-mode="main"] .titlebar .brand { visibility: hidden; }
-.wordmark { display: flex; align-items: center; gap: 11px; padding: 6px 8px 22px; }
-.wm-mark { width: 30px; height: 30px; flex: none; filter: drop-shadow(0 4px 10px rgba(10, 108, 240, .28)); }
-.wm-text { display: flex; flex-direction: column; line-height: 1.1; }
-.wm-text b { font: 700 19px var(--font-display); letter-spacing: -.025em; color: var(--text); }
-.wm-text span { font-size: 11px; color: var(--text-3); margin-top: 3px; letter-spacing: .01em; }
+.wordmark { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; padding: 10px 10px 24px; }
+.wm-logo { width: 112px; height: auto; display: block; user-select: none; -webkit-user-drag: none; }
+.wm-tag { font-size: 11px; color: var(--text-3); letter-spacing: .02em; }
 .nav { display: flex; flex-direction: column; gap: 3px; }
 .nav-item {
   height: 38px; border: 0; background: transparent; border-radius: 10px; display: flex; align-items: center; gap: 12px;

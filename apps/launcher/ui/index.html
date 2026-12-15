@@ -9,8 +9,6 @@
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <defs><linearGradient id="g-logo" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4aa3ff"/><stop offset="1" stop-color="#0a6cf0"/></linearGradient></defs>
-  <symbol id="logo" viewBox="0 0 32 32"><rect x="1" y="1" width="30" height="30" rx="8" fill="url(#g-logo)"/><path d="M12.5 9.5v13L23 16z" fill="#fff"/></symbol>
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.6v12.8a1 1 0 0 0 1.52.85l10.2-6.4a1 1 0 0 0 0-1.7L9.52 4.75A1 1 0 0 0 8 5.6z" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z"/></symbol>
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.5 5 6v5.5c0 4.3 2.9 7.6 7 9 4.1-1.4 7-4.7 7-9V6z"/><path d="m9 12 2.2 2.2L15.5 10"/></symbol>
@@ -42,7 +40,7 @@
 
 <div class="app" id="app" data-mode="loading">
   <header class="titlebar" data-tauri-drag-region>
-    <div class="brand" data-tauri-drag-region><svg class="brand-mark"><use href="#logo"/></svg><span data-tauri-drag-region>VCRR</span></div>
+    <div class="brand" data-tauri-drag-region><img class="brand-mark" src="vcrr-mark.png" alt=""><span data-tauri-drag-region>VCRR</span></div>
     <div class="tb-fill" data-tauri-drag-region></div>
     <button class="tb-btn" id="tb-min" aria-label="Minimise"><svg class="ic"><use href="#i-min"/></svg></button>
     <button class="tb-btn" id="tb-max" aria-label="Maximise"><svg class="ic"><use href="#i-max"/></svg></button>
@@ -54,7 +52,7 @@
     <div class="steps" id="steps" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
 
     <section class="step" id="st-welcome">
-      <svg class="hero-mark"><use href="#logo"/></svg>
+      <img class="hero-mark" src="vcrr-mark.png" alt="VCRR">
       <h1 data-i="w.t"></h1>
       <p class="lede" data-i="w.s"></p>
       <div class="actions center"><button class="btn primary large" data-go="folder" data-i="w.b"></button></div>
@@ -130,8 +128,8 @@
   <div class="shell" id="shell">
     <aside class="sidebar">
       <div class="wordmark" data-tauri-drag-region>
-        <svg class="wm-mark"><use href="#logo"/></svg>
-        <div class="wm-text" data-tauri-drag-region><b>VCRR</b><span data-i="sb.tag"></span></div>
+        <img class="wm-logo" src="vcrr-wordmark.png" alt="VCRR" draggable="false">
+        <span class="wm-tag" data-i="sb.tag"></span>
       </div>
       <nav class="nav" id="nav">
         <button class="nav-item" data-page="home"><svg class="ic"><use href="#i-home"/></svg><span data-i="n.home"></span></button>
