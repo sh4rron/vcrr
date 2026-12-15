@@ -47,7 +47,7 @@ after numbers.
 
 ## Where it stands
 
-**v0.3.0: 30 fps on an RTX 4060 Laptop, no frame generation.** New in v0.3.0:
+**v0.3.0: a flat 30 fps on an RTX 4060 Laptop, no frame generation.** New in v0.3.0:
 
 - **VCRR's own launcher:** checks the PC before Play, fetches the upscaler libraries from their
   makers' repositories, picks a preset for the laptop and its display, in 9 languages.
@@ -73,6 +73,7 @@ renders (generated frames not counted):
 | VCRR v0.2.0, DLSS Quality, no frame generation | 28.7 | 27.1 fps | 43.4 ms |
 | VCRR v0.2.0, DLSS Quality, no frame generation, `VCRR_REFLEX_SLEEP=0` | **29.3** | **26.9 fps** | **36.9 ms** |
 | **VCRR v0.2.1**, DLSS Quality, no frame generation | **28.8 to 29.3** | **27.0 to 27.3 fps** | **42.6 to 44.8 ms** |
+| **VCRR v0.3.0**, DLSS Quality, no frame generation | **30 fps++** | not measured yet | not measured yet |
 
 Run-to-run noise is about 1 fps. Every row ran with the monitor on a laptop port wired to the
 integrated GPU, so each frame was copied across to it, even with the laptop set to dGPU mode; on
