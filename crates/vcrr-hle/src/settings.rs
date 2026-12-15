@@ -69,6 +69,7 @@ impl Opt {
             .as_ref()
             .map(|e| e.1)
             .or_else(|| self.running.map(|i| self.def.choices[i].value))
+            .or_else(|| self.def.ours_default())
     }
 
     /// When a change takes effect in this run. One of the layer's own
@@ -109,6 +110,10 @@ impl Opt {
     fn display_text(&self, pick: Pick) -> String {
         match pick {
             Some(i) => display_choice(self.def.target, self.def.choices[i].text),
+            None if let Some(v) = self.def.ours_default() => {
+                let default_word = vcrr_core::i18n::text("menu.value.default");
+                format!("{default_word} ({})", display_choice(self.def.target, &self.number(v)))
+            }
             None if let Some(ours) = self.def.target.layer_default() => {
                 let default_word = vcrr_core::i18n::text("menu.value.default");
                 let ours_label = match self.def.target {
@@ -1907,6 +1912,20 @@ mod tests {
     fn opt_with_title(key: &str, title: f64) -> Opt {
         let def = SETTINGS.iter().find(|s| s.key == key).expect("setting exists");
         Opt { def, wanted: None, running: None, queued: None, title: Some(title), env: None }
+    }
+
+    #[test]
+    fn the_frame_rate_cap_is_60_by_default_and_a_pick_or_the_environment_wins() {
+        let mut o = opt_with_title("frame_rate", 30.0);
+        assert_eq!(o.written(), Some(60.0));
+        assert_eq!(o.display_text(None), "default (60)");
+        let thirty = o.def.choices.iter().position(|c| c.value == 30.0).unwrap();
+        o.running = Some(thirty);
+        assert_eq!(o.written(), Some(30.0));
+        o.env = Some(("40".into(), 40.0));
+        assert_eq!(o.written(), Some(40.0));
+        // Another field keeps the title's own value when left at default.
+        assert_eq!(opt_with_title("motion_blur", 1.0).written(), None);
     }
 
     #[test]

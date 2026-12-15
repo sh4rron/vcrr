@@ -663,7 +663,7 @@ function renderSettings() {
 // The frame rate is the title's settings.ini line, F10's too: the title's own 30 until one is picked.
 function fpsNow() {
   const v = S.init.title && S.init.title.frame_rate;
-  return v && v !== 'default' ? v : '30';
+  return v && v !== 'default' ? v : '60';
 }
 async function setOpt(key, value) {
   try {

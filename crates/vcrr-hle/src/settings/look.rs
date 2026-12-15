@@ -891,7 +891,7 @@ fn view(s: &mut State) -> View {
         Some(&Item::Opt(o)) => {
             let opt = &s.opts[o];
             // The default named for whose it is: the game's or the layer's.
-            let layer = opt.def.target.layer_default().is_some();
+            let layer = opt.def.target.layer_default().is_some() || opt.def.ours_default().is_some();
             let short = vcrr_core::i18n::text(if layer { "menu.value.default" } else { "menu.value.title" });
             let shown = opt.display_text(None);
             let whose = t(if layer { "look.default.layer_name" } else { "look.default.title_name" });

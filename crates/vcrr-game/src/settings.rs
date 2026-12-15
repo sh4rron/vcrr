@@ -230,6 +230,19 @@ pub struct Setting {
     pub env: Option<&'static str>,
 }
 
+impl Setting {
+    /// VCRR's own default for one of the title's fields, used when the file
+    /// and the environment leave it at "default" (else the title's saved
+    /// value stays). The frame-rate cap: 60, so a card that can go past 30
+    /// does; 30 and 40 stay a menu pick away and change live.
+    pub const fn ours_default(&self) -> Option<f64> {
+        match self.key.as_bytes() {
+            b"frame_rate" => Some(60.0),
+            _ => None,
+        }
+    }
+}
+
 const fn c(text: &'static str, value: f64) -> Choice {
     Choice { text, value }
 }
