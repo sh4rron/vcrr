@@ -1,0 +1,3 @@
+# Made at build time: the icon (build.rs) and Tauri's generated schemas.
+/icons/
+/gen/
