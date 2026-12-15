@@ -42,6 +42,7 @@ STRINGS.es = {
   'heap.t': 'Dale al juego más memoria de shaders',
   'heap.s': 'El driver de NVIDIA reserva poca memoria para shaders. Este juego necesita más, o puede cerrarse al rato.',
   'heap.1': 'Windows preguntará "¿Quieres permitir que esta aplicación haga cambios en el dispositivo?". Es normal: los ajustes del driver necesitan permisos de administrador.',
+  'heap.who': 'El aviso muestra vcrr.exe con editor desconocido: VCRR es un proyecto gratuito sin certificado de firma de pago. Comprueba que la ruta mostrada sea tu carpeta de VCRR.',
   'heap.2': 'Pulsa Sí. vcrr.exe escribe un único ajuste, 1 GB de memoria de shaders, en su propio perfil de NVIDIA y se cierra.',
   'heap.3': 'No se cambia nada más y los demás juegos no se ven afectados.',
   'heap.note': 'Si pulsas No, Windows dice "La operación fue cancelada por el usuario". No se rompe nada; puedes ajustarlo luego desde Comprobaciones.',

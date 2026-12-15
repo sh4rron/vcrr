@@ -36,6 +36,7 @@ STRINGS.de = {
   'heap.t': 'Gib dem Spiel mehr Shaderspeicher',
   'heap.s': 'Der NVIDIA-Treiber hält nur wenig Speicher für Shader bereit. Dieses Spiel braucht mehr, sonst kann es nach einer Weile abstürzen.',
   'heap.1': 'Windows fragt "Möchten Sie zulassen, dass durch diese App Änderungen an Ihrem Gerät vorgenommen werden?". Das ist normal: Treibereinstellungen brauchen Administratorrechte.',
+  'heap.who': 'Die Abfrage nennt vcrr.exe mit unbekanntem Herausgeber: VCRR ist ein kostenloses Projekt ohne bezahltes Signaturzertifikat. Prüfe, dass der angezeigte Pfad dein VCRR-Ordner ist.',
   'heap.2': 'Klicke auf Ja. vcrr.exe schreibt eine einzige Einstellung, 1 GB Shaderspeicher, in sein eigenes NVIDIA-Profil und schließt sich.',
   'heap.3': 'Sonst wird nichts geändert, andere Spiele sind nicht betroffen.',
   'heap.note': 'Klickst du auf Nein, meldet Windows "Der Vorgang wurde vom Benutzer abgebrochen". Nichts geht kaputt; du kannst es später unter Prüfungen festlegen.',

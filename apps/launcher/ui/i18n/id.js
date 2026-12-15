@@ -60,6 +60,7 @@ STRINGS.id = {
   'heap.t': 'Beri game lebih banyak memori shader',
   'heap.s': 'Driver NVIDIA menyediakan wadah memori kecil untuk shader. Game ini butuh yang lebih besar, kalau tidak bisa crash setelah beberapa saat.',
   'heap.1': 'Windows akan bertanya "Izinkan aplikasi ini membuat perubahan pada perangkat Anda?". Itu normal: pengaturan driver butuh hak administrator.',
+  'heap.who': 'Jendela itu menyebut vcrr.exe dan penerbitnya tidak dikenal: VCRR proyek gratis tanpa sertifikat tanda tangan berbayar. Pastikan lokasi yang tertulis adalah folder VCRR kamu.',
   'heap.2': 'Klik Ya. vcrr.exe menulis satu pengaturan, memori shader 1 GB, ke profil NVIDIA miliknya sendiri lalu menutup.',
   'heap.3': 'Tidak ada yang lain yang diubah, dan game lain tidak terpengaruh.',
   'heap.note': 'Kalau kamu klik Tidak, Windows menulis "The operation was canceled by the user". Tidak ada yang rusak; kamu bisa mengaturnya nanti dari Pemeriksaan.',

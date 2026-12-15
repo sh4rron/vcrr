@@ -36,6 +36,7 @@ STRINGS.fr = {
   'heap.t': 'Donnez plus de mémoire de shaders au jeu',
   'heap.s': 'Le pilote NVIDIA réserve peu de mémoire aux shaders. Ce jeu en demande plus, sinon il peut planter au bout d\'un moment.',
   'heap.1': 'Windows demandera « Voulez-vous autoriser cette application à apporter des modifications à votre appareil ? ». C\'est normal : les réglages du pilote exigent les droits administrateur.',
+  'heap.who': 'La fenêtre indique vcrr.exe avec un éditeur inconnu : VCRR est un projet gratuit sans certificat de signature payant. Vérifie que le chemin affiché est ton dossier VCRR.',
   'heap.2': 'Cliquez sur Oui. vcrr.exe écrit un seul réglage, 1 Go de mémoire de shaders, dans son propre profil NVIDIA, puis se ferme.',
   'heap.3': 'Rien d\'autre n\'est modifié, et les autres jeux ne sont pas touchés.',
   'heap.note': 'Si vous cliquez sur Non, Windows affiche « L\'opération a été annulée par l\'utilisateur ». Rien ne casse ; vous pourrez le régler plus tard depuis Vérifications.',

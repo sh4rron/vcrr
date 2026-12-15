@@ -242,7 +242,7 @@ listen('libs', p => {
 function explainHeap() {
   sheet({
     tone: 'accent', icon: 'i-lock', title: t('heap.t'), sub: t('heap.s'),
-    steps: [t('heap.1'), t('heap.2'), t('heap.3')],
+    steps: [t('heap.1'), t('heap.who'), t('heap.2'), t('heap.3')],
     extra: `<div class="callout">${icon('i-help')}<span>${esc(t('heap.note'))}</span></div>`,
     actions: [{ label: t('later'), plain: true }, { label: t('heap.go'), primary: true, run: setHeap }],
   });
