@@ -72,7 +72,9 @@ $stage = Join-Path $work 'VCRR'
 if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item -Path (Join-Path $repo 'package\*') -Destination $stage -Recurse
-New-Item -ItemType Directory -Force (Join-Path $stage 'bin\D3D12'), (Join-Path $stage 'bin\shader-replace'), (Join-Path $stage 'bin\dlss'), (Join-Path $stage 'bin\streamline'), (Join-Path $stage 'bin\fsr') | Out-Null
+New-Item -ItemType Directory -Force (Join-Path $stage 'bin\D3D12'), (Join-Path $stage 'bin\shader-replace') | Out-Null
+# Each library set's folder, as libraries.ps1 names them.
+foreach ($set in Get-LibrarySets) { New-Item -ItemType Directory -Force (Join-Path $stage "bin\$($set.name)") | Out-Null }
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $stage 'LICENSE.txt')
 Copy-Item -LiteralPath $Exe -Destination (Join-Path $stage 'bin\vcrr.exe')
 Copy-Item -LiteralPath $Launcher -Destination (Join-Path $stage 'vcrr-launcher.exe')
