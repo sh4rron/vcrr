@@ -47,7 +47,7 @@ $env:VCRR_DLSS_PATH = Join-Path $bin 'dlss'
 $env:VCRR_FSR_PATH = Join-Path $bin 'fsr'
 # DLSS frame generation through NVIDIA Streamline (bin\streamline), when it is turned on in F10.
 # Streamline needs NVIDIA's driver (nvapi64.dll); on other cards vcrr keeps its own backend.
-if (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32\nvapi64.dll')) { $env:VCRR_FG_BACKEND = 'streamline' }
+# (Its pacing is F10's: Streamline by default on NVIDIA, picked by vcrr.exe itself.)
 # Borderless full screen from the start, over the monitor the window opens on.
 $env:VCRR_DISPLAY_MODE = 'borderless'
 foreach ($name in $shell.Keys) { Set-Item "env:$name" $shell[$name] }

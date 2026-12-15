@@ -148,11 +148,8 @@ impl App {
         if o.resolution != "default" {
             env.push(("VCRR_RESOLUTION".into(), o.resolution.clone()));
         }
-        // DLSS frame generation through Streamline needs NVIDIA's driver (nvapi64.dll).
-        let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-        if system.join("System32").join("nvapi64.dll").is_file() {
-            env.push(("VCRR_FG_BACKEND".into(), "streamline".into()));
-        }
+        // Frame generation pacing is the menu's (F10): Streamline by default on NVIDIA, which the
+        // game picks itself, so the player can change it there.
         env
     }
 

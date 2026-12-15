@@ -397,7 +397,19 @@ fn match_first_value(o: &Start, raw: &str) -> Option<usize> {
 /// The value an option has when the file has none: the first, but for the panels' size, whose
 /// default (100 %) is in the middle so that smaller sizes come before it.
 fn default_of(o: &Start) -> usize {
-    if o.key == "panel_scale" { o.values.iter().position(|(v, _)| *v == "100").unwrap_or(0) } else { 0 }
+    let at = |value: &str| o.values.iter().position(|(v, _)| *v == value).unwrap_or(0);
+    match o.key {
+        "panel_scale" => at("100"),
+        "fg_backend" => at(fg_backend_default()),
+        _ => 0,
+    }
+}
+
+/// The frame pacing a player gets until they pick one in the menu: Streamline where NVIDIA's
+/// driver is (steadier frame times), VCRR's own elsewhere. `vcrr run` sets the same one at the
+/// start when the menu's file has none.
+pub fn fg_backend_default() -> &'static str {
+    if vcrr_core::driver::nvidia() { "streamline" } else { "ngx" }
 }
 
 /// Whether what goes first (the environment, the command line) fixes the option.

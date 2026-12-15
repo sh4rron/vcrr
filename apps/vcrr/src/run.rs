@@ -1037,6 +1037,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         }),
         ("mfg_unlocker", "VCRR_MFG_UNLOCKER", |v| (v == "1").then_some("1")),
         ("fg_backend", "VCRR_FG_BACKEND", |v| match v {
+            "ngx" => Some("ngx"),
             "streamline" => Some("streamline"),
             "skodar" => Some("skodar"),
             _ => None,
@@ -1099,6 +1100,14 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             vcrr_hle::settings::set_by_menu(var);
             println!("settings       menu: {var}={to}");
         }
+    }
+    // No pacing picked in the menu yet: its default (Streamline on NVIDIA), still the menu's to
+    // change, not fixed as a variable the player set would be.
+    if !vcrr_hle::settings::env_chooses(std::env::var_os("VCRR_FG_BACKEND").as_deref()) {
+        let to = vcrr_hle::settings::fg_backend_default();
+        // SAFETY: at the start, before any thread of ours reads the environment.
+        unsafe { std::env::set_var("VCRR_FG_BACKEND", to) };
+        vcrr_hle::settings::set_by_menu("VCRR_FG_BACKEND");
     }
     let budget = |key: &str| value(key).and_then(|v| crate::parse_budget_mb(&v).ok());
     (stream.or_else(|| budget("stream_budget")), card.or_else(|| budget("card_budget")))
