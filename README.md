@@ -47,10 +47,17 @@ after numbers.
 
 ## Where it stands
 
-**v0.2.1: 28 to 30 fps on an RTX 4060 Laptop, no frame generation, and a steadier frame.** Over
-the city drive below it averages 28.8 to 29.3 fps; in play the maintainer sees 28.8 to 30 on
-average, at times up to 35 on lighter roads such as the highway, and lower in packed downtown
-streets. v0.2.1 also ends the audio stutter, takes autosaves off the game's thread and evens out
+**v0.3.0: 30 fps on an RTX 4060 Laptop, no frame generation.** New in v0.3.0:
+
+- **VCRR's own launcher:** checks the PC before Play, fetches the upscaler libraries from their
+  makers' repositories, picks a preset for the laptop and its display, in 9 languages.
+- **Frame-rate cap 60 by default**, with 30, 40 and 60 a live pick in F10 (no restart).
+- **Ultrawide and 16:10 output** (2560x1600, 1920x1200) with the HUD kept whole.
+- **Intel XeSS frame generation** as a choice in F10 next to DLSS and FSR (2x off Intel Arc).
+- Upscaler and quality changes in F10 without a frame drop, and a Crash Guard that restarts a run
+  that crashed one level safer.
+
+Earlier, v0.2.1 ended the audio stutter, took autosaves off the game's thread and evened out
 frame pacing.
 
 Measured by the maintainer on an **RTX 4060 Laptop (8 GB) with a Ryzen 7 8845HS**, Series S
