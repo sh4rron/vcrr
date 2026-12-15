@@ -63,6 +63,7 @@ STRINGS.de = {
   'g.stopped': 'Vorbereitung pausiert', 'g.stopped.s': 'Sie macht dort weiter, wo sie aufgehört hat.', 'g.paused': 'Vorbereitung pausiert',
   'g.count': '{0} Programme', 'g.elapsed': 'bisher {0}',
   'n.home': 'Start', 'n.checks': 'Prüfungen', 'n.settings': 'Einstellungen', 'n.saves': 'Spielstände', 'n.help': 'Hilfe',
+  'sb.tag': 'Kompatibilitätsschicht', 'sb.support': 'VCRR unterstützen', 'sb.support.d': 'Auf GitHub sponsern', 'sb.community': 'Community', 'sb.community.d': 'Releases, News und Meldungen', 'sb.updates': 'Updates',
   'h.t': 'Bereit, wenn du es bist', 'h.ready': 'Bereit zum Spielen', 'h.s': 'Es wird mit den Einstellungen {0} gespielt.', 'h.first': 'Noch ein Schritt',
   'h.need.first': 'Bereite die Grafik einmal vor, damit das Spiel ab der ersten Minute flüssig läuft.',
   'h.need.new_version': 'VCRR wurde aktualisiert. Bereite die Grafik erneut vor, damit nichts ruckelt.',

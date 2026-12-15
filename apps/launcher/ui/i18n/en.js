@@ -127,6 +127,7 @@ STRINGS.en = {
 
   // navigation
   'n.home': 'Home', 'n.checks': 'Checks', 'n.settings': 'Settings', 'n.saves': 'Saves', 'n.help': 'Help',
+  'sb.tag': 'Compatibility layer', 'sb.support': 'Support VCRR', 'sb.support.d': 'Sponsor on GitHub', 'sb.community': 'Community', 'sb.community.d': 'Releases and news', 'sb.updates': 'Updates',
 
   // home
   'h.t': 'Ready when you are',

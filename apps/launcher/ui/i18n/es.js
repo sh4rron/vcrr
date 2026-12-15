@@ -71,6 +71,7 @@ STRINGS.es = {
   'g.stopped': 'Preparación en pausa', 'g.stopped.s': 'Continúa donde se quedó.', 'g.paused': 'Preparación en pausa',
   'g.count': '{0} programas', 'g.elapsed': '{0} hasta ahora',
   'n.home': 'Inicio', 'n.checks': 'Comprobaciones', 'n.settings': 'Ajustes', 'n.saves': 'Partidas', 'n.help': 'Ayuda',
+  'sb.tag': 'Capa de compatibilidad', 'sb.support': 'Apoya a VCRR', 'sb.support.d': 'Patrocina en GitHub', 'sb.community': 'Comunidad', 'sb.community.d': 'Versiones, novedades e informes', 'sb.updates': 'Actualizaciones',
   'h.t': 'Listo cuando tú lo estés', 'h.ready': 'Listo para jugar', 'h.s': 'Jugando con los ajustes {0}.',
   'h.first': 'Un paso más',
   'h.need.first': 'Prepara los gráficos una vez para que el juego vaya fluido desde el primer minuto.',

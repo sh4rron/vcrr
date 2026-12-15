@@ -63,6 +63,7 @@ STRINGS['pt-BR'] = {
   'g.stopped': 'Preparação pausada', 'g.stopped.s': 'Continua de onde parou.', 'g.paused': 'Preparação pausada',
   'g.count': '{0} programas', 'g.elapsed': '{0} até agora',
   'n.home': 'Início', 'n.checks': 'Verificações', 'n.settings': 'Configurações', 'n.saves': 'Saves', 'n.help': 'Ajuda',
+  'sb.tag': 'Camada de compatibilidade', 'sb.support': 'Apoie o VCRR', 'sb.support.d': 'Patrocine no GitHub', 'sb.community': 'Comunidade', 'sb.community.d': 'Versões, novidades e relatos', 'sb.updates': 'Atualizações',
   'h.t': 'Pronto quando você estiver', 'h.ready': 'Pronto para jogar', 'h.s': 'Jogando com as configurações {0}.', 'h.first': 'Só mais um passo',
   'h.need.first': 'Prepare os gráficos uma vez para o jogo rodar liso desde o primeiro minuto.',
   'h.need.new_version': 'O VCRR foi atualizado. Prepare os gráficos de novo para evitar travadas.',

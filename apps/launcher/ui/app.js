@@ -727,6 +727,7 @@ async function checkUpdate(quiet) {
   const u = S.update;
   const banner = $('update-banner');
   banner.classList.toggle('hidden', !(u && u.release));
+  $('side-upd-dot').classList.toggle('hidden', !(u && u.release));
   if (u && u.release) {
     $('upd-title').textContent = t('u.new', u.release.tag);
     $('upd-notes').textContent = u.release.notes.split('\n')[0] || u.release.name;
@@ -763,6 +764,8 @@ $('bug-go').onclick = async () => {
 $('open-issues').onclick = () => invoke('open', { what: 'issues' });
 $('open-logs').onclick = () => invoke('open', { what: 'logs' });
 $('open-repo').onclick = () => invoke('open', { what: 'repo' });
+$('open-support').onclick = () => invoke('open', { what: 'support' });
+$('side-updates').onclick = () => { nav('home'); checkUpdate(false); };
 
 // ---------- start ----------
 async function start() {
@@ -775,7 +778,7 @@ async function start() {
   applyTheme();
   applyWords();
   fillLangs($('welcome-lang'));
-  $('side-version').textContent = 'VCRR ' + S.init.release;
+  $('side-version').textContent = S.init.release;
   $('no-vcrr').classList.toggle('hidden', S.init.vcrr_found);
   if (S.options.game_dir) {
     invoke('check_game', { dir: null }).then(g => { S.game = g; if (S.step === 'folder') showFolder(); });

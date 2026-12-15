@@ -117,6 +117,7 @@ STRINGS.id = {
   'g.elapsed': 'sudah {0}',
 
   'n.home': 'Beranda', 'n.checks': 'Pemeriksaan', 'n.settings': 'Pengaturan', 'n.saves': 'Simpanan', 'n.help': 'Bantuan',
+  'sb.tag': 'Lapisan kompatibilitas', 'sb.support': 'Dukung VCRR', 'sb.support.d': 'Sponsor di GitHub', 'sb.community': 'Komunitas', 'sb.community.d': 'Rilis dan kabar', 'sb.updates': 'Pembaruan',
 
   'h.t': 'Siap kapan pun kamu siap',
   'h.ready': 'Siap dimainkan',

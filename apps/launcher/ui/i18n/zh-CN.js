@@ -49,6 +49,7 @@ STRINGS['zh-CN'] = {
   'g.done': '图形已就绪', 'g.done.s': '全部构建并保存完毕。玩得开心。', 'g.ready': '图形已就绪', 'g.ready.s': '现在没有需要准备的内容。',
   'g.stopped': '准备已暂停', 'g.stopped.s': '会从中断的地方继续。', 'g.paused': '准备已暂停', 'g.count': '{0} 个程序', 'g.elapsed': '已用 {0}',
   'n.home': '主页', 'n.checks': '检查', 'n.settings': '设置', 'n.saves': '存档', 'n.help': '帮助',
+  'sb.tag': '兼容层', 'sb.support': '支持 VCRR', 'sb.support.d': '在 GitHub 上赞助', 'sb.community': '社区', 'sb.community.d': '版本、动态与反馈', 'sb.updates': '更新',
   'h.t': '随时可以开玩', 'h.ready': '可以开始', 'h.s': '使用"{0}"设置游玩。', 'h.first': '还差一步',
   'h.need.first': '先准备一次图形，让游戏从第一分钟起就流畅运行。',
   'h.need.new_version': 'VCRR 已更新。请重新准备图形，避免卡顿。',

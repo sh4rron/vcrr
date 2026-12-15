@@ -34,6 +34,9 @@
   <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3.5 5.5 13.5H12l-1 7 7.5-10H12z"/></symbol>
   <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="5" y="5.5" width="14" height="10" rx="1.5"/><path d="M3 18.5h18"/></symbol>
   <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="11.5" rx="1.8"/><path d="M9 20h6M12 16v4"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 19.5s-7.5-4.4-7.5-10A4.2 4.2 0 0 1 12 7a4.2 4.2 0 0 1 7.5 2.5c0 5.6-7.5 10-7.5 10z"/></symbol>
+  <symbol id="i-github" viewBox="0 0 24 24"><path d="M9.5 19.5c-4 1.2-4-2-5.6-2.4M15 21.5v-3.4a3 3 0 0 0-.8-2.3c2.7-.3 5.3-1.3 5.3-5.8a4.5 4.5 0 0 0-1.2-3.1 4.2 4.2 0 0 0-.1-3.1s-1-.3-3.3 1.2a11.3 11.3 0 0 0-5.9 0C6.7 3.5 5.7 3.8 5.7 3.8a4.2 4.2 0 0 0-.1 3.1 4.5 4.5 0 0 0-1.2 3.1c0 4.5 2.6 5.5 5.3 5.8a3 3 0 0 0-.8 2.3v3.4"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M8 16 16 8M9.5 8H16v6.5"/></symbol>
   <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4.5 17a7.5 7.5 0 1 1 15 0"/><path d="M12 17l3.5-4.5"/></symbol>
 </svg>
 
@@ -126,6 +129,10 @@
   <!-- The launcher -->
   <div class="shell" id="shell">
     <aside class="sidebar">
+      <div class="wordmark" data-tauri-drag-region>
+        <svg class="wm-mark"><use href="#logo"/></svg>
+        <div class="wm-text" data-tauri-drag-region><b>VCRR</b><span data-i="sb.tag"></span></div>
+      </div>
       <nav class="nav" id="nav">
         <button class="nav-item" data-page="home"><svg class="ic"><use href="#i-home"/></svg><span data-i="n.home"></span></button>
         <button class="nav-item" data-page="checks"><svg class="ic"><use href="#i-shield"/></svg><span data-i="n.checks"></span><em class="count hidden" id="nav-issues"></em></button>
@@ -134,8 +141,20 @@
         <button class="nav-item" data-page="help"><svg class="ic"><use href="#i-help"/></svg><span data-i="n.help"></span></button>
       </nav>
       <div class="side-foot">
-        <span id="side-version"></span>
-        <button class="link" id="open-repo">github.com/sh4rron/vcrr</button>
+        <button class="side-card support" id="open-support">
+          <span class="sc-ic"><svg class="ic"><use href="#i-heart"/></svg></span>
+          <span class="sc-t"><b data-i="sb.support"></b><small data-i="sb.support.d"></small></span>
+          <svg class="ic sm sc-go"><use href="#i-arrow"/></svg>
+        </button>
+        <button class="side-card" id="open-repo">
+          <span class="sc-ic"><svg class="ic"><use href="#i-github"/></svg></span>
+          <span class="sc-t"><b data-i="sb.community"></b><small data-i="sb.community.d"></small></span>
+          <svg class="ic sm sc-go"><use href="#i-arrow"/></svg>
+        </button>
+        <div class="side-ver">
+          <span id="side-version"></span>
+          <button class="link" id="side-updates"><span class="upd-dot hidden" id="side-upd-dot"></span><span data-i="sb.updates"></span></button>
+        </div>
       </div>
     </aside>
 
