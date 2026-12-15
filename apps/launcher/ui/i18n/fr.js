@@ -63,6 +63,8 @@ STRINGS.fr = {
   'g.stopped': 'Préparation en pause', 'g.stopped.s': 'Elle reprend là où elle s\'est arrêtée.', 'g.paused': 'Préparation en pause',
   'g.count': '{0} programmes', 'g.elapsed': '{0} écoulées',
   'n.home': 'Accueil', 'n.checks': 'Vérifications', 'n.settings': 'Réglages', 'n.saves': 'Sauvegardes', 'n.help': 'Aide',
+  'sv.imp': 'Importer depuis une autre build', 'sv.imp.found': 'Sauvegardes d’autres builds', 'sv.mine': 'Tes copies', 'sv.imp.meta': '{0} fichiers, {1}, enregistré le {2}', 'sv.imp.t': 'Importer les sauvegardes de {0} ?', 'sv.imp.s': 'Elles remplacent les sauvegardes actuelles de VCRR, copiées d’abord : tu peux revenir en arrière depuis cette page.', 'sv.imp.b': 'Importer', 'sv.imp.done': 'Sauvegardes importées', 'sv.imp.none': 'Aucune sauvegarde dans ce dossier', 'sv.r.import': 'Avant une importation',
+  'mode.native': 'Natif', 'mode.ultra quality': 'Ultra qualité', 'mode.quality': 'Qualité', 'mode.balanced': 'Équilibré', 'mode.performance': 'Performance', 'mode.ultra performance': 'Ultra performance',
   'sb.tag': 'Couche de compatibilité', 'sb.support': 'Soutenir VCRR', 'sb.support.d': 'Ko-fi', 'sb.community': 'Communauté', 'sb.community.d': 'Versions, actualités et signalements', 'sb.updates': 'Mises à jour',
   'h.t': 'Prêt quand vous l\'êtes', 'h.ready': 'Prêt à jouer', 'h.s': 'Vous jouez avec les réglages {0}.', 'h.first': 'Encore une étape',
   'h.need.first': 'Préparez les graphismes une fois pour que le jeu soit fluide dès la première minute.',

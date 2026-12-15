@@ -780,6 +780,26 @@ fn restore_backup(app: State<'_, Arc<App>>, id: String) -> Res<()> {
     saves::restore(&app.data_folder(), &app.places.data.join("save-backups"), &id).map_err(err)
 }
 
+/// Saves of other builds: those in the folders beside this one, those in a folder the player
+/// picked, and taking one set in (only while the game is closed; ours are backed up first).
+#[tauri::command]
+fn import_beside(app: State<'_, Arc<App>>) -> Vec<saves::Found> {
+    saves::beside(&app.places.here, &app.data_folder())
+}
+
+#[tauri::command]
+fn import_scan(app: State<'_, Arc<App>>, dir: PathBuf) -> Vec<saves::Found> {
+    saves::find(&dir, &app.data_folder())
+}
+
+#[tauri::command]
+fn import_saves(app: State<'_, Arc<App>>, dir: PathBuf) -> Res<()> {
+    if app.playing.load(Ordering::SeqCst) {
+        return Err("busy".into());
+    }
+    saves::import(&app.data_folder(), &app.places.data.join("save-backups"), &dir).map_err(err)
+}
+
 /// Deletes the translated shaders and pipelines (`cache\shaders`, `cache\pipelines`); the next
 /// preparation makes them again.
 #[tauri::command]
@@ -975,6 +995,9 @@ fn main() {
             backups,
             backup_now,
             restore_backup,
+            import_beside,
+            import_scan,
+            import_saves,
             clear_cache,
             check_update,
             install_update,
@@ -1054,7 +1077,7 @@ mod i18n_tests {
             let lang = keys(&text);
             let extra: Vec<_> = lang.difference(&en).collect();
             assert!(extra.is_empty(), "{name}: keys English lacks: {extra:?}");
-            let missing: Vec<_> = en.difference(&lang).filter(|k| !k.starts_with("mode.")).collect();
+            let missing: Vec<_> = en.difference(&lang).collect();
             assert!(missing.is_empty(), "{name}: missing {missing:?}");
             n += 1;
         }

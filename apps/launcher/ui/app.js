@@ -22,7 +22,8 @@ const S = {
 // ---------- words ----------
 let lang = 'en';
 function pickLang(code) {
-  if (code && STRINGS[code]) return code;
+  // English unless the player picked a language; "auto" follows Windows.
+  if (code !== 'auto') return code && STRINGS[code] ? code : 'en';
   const nav = (navigator.language || 'en');
   if (STRINGS[nav]) return nav;
   const base = nav.split('-')[0];
@@ -408,7 +409,7 @@ function nav(page) {
   $$('.page').forEach(p => p.classList.toggle('on', p.id === 'pg-' + page));
   $('content').scrollTop = 0;
   if (page === 'settings') renderSettings();
-  if (page === 'saves') renderSaves();
+  if (page === 'saves') { renderSaves(); renderImports(); }
   if (page === 'help') renderHelp();
   if (page === 'checks') renderChecks();
 }
@@ -664,8 +665,9 @@ async function setOpt(key, value) {
   renderSettings(); renderHome();
 }
 function fillLangs(sel) {
-  sel.innerHTML = `<option value="">${esc(t('st.lang.auto'))}</option>` + LANGS.filter(([c]) => STRINGS[c])
-    .map(([c, n]) => `<option value="${c}"${S.settings.language === c ? ' selected' : ''}>${esc(n)}</option>`).join('');
+  const chosen = S.settings.language || 'en';
+  sel.innerHTML = `<option value="auto"${chosen === 'auto' ? ' selected' : ''}>${esc(t('st.lang.auto'))}</option>` + LANGS.filter(([c]) => STRINGS[c])
+    .map(([c, n]) => `<option value="${c}"${chosen === c ? ' selected' : ''}>${esc(n)}</option>`).join('');
   sel.onchange = async () => {
     await saveSettings({ language: sel.value });
     lang = pickLang(sel.value);
@@ -693,7 +695,7 @@ async function renderSaves() {
   if (!all.length) { list.innerHTML = `<div class="empty">${esc(t('sv.none'))}</div>`; return; }
   all.forEach(b => {
     const when = new Date(b.unix_time * 1000).toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'short' });
-    const kb = b.bytes > 1 << 20 ? (b.bytes / (1 << 20)).toFixed(1) + ' MB' : Math.max(1, Math.round(b.bytes / 1024)) + ' KB';
+    const kb = sizeText(b.bytes);
     const r = el('div', 'row save', `<div class="tile">${icon('i-archive')}</div><div class="grow"><b>${esc(when)}</b><span class="sub">${esc(t('sv.r.' + b.reason))} · ${kb}</span></div>`);
     const btn = el('button', 'btn small');
     btn.textContent = t('sv.restore');
@@ -705,6 +707,42 @@ async function renderSaves() {
     list.append(r);
   });
 }
+// Saves of other builds (VODKA, larp, an older VCRR): beside this one, or in a folder picked.
+function sizeText(bytes) {
+  return bytes > 1 << 20 ? (bytes / (1 << 20)).toFixed(1) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB';
+}
+function importMeta(f) {
+  const when = new Date(f.newest * 1000).toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'short' });
+  return t('sv.imp.meta', f.files, sizeText(f.bytes), when);
+}
+function askImport(f) {
+  sheet({ tone: 'accent', icon: 'i-down', title: t('sv.imp.t', f.build), sub: t('sv.imp.s'),
+    extra: `<div class="callout">${icon('i-folder')}<span>${esc(importMeta(f))}</span></div>`,
+    actions: [{ label: t('cancel'), plain: true }, { label: t('sv.imp.b'), primary: true, run: async () => {
+      try { await invoke('import_saves', { dir: f.dir }); toast(t('sv.imp.done')); renderSaves(); } catch (e) { showError(e); }
+    } }] });
+}
+async function renderImports() {
+  const found = await invoke('import_beside');
+  const list = $('import-list');
+  list.innerHTML = '';
+  $('import-beside').classList.toggle('hidden', !found.length);
+  found.forEach(f => {
+    const r = el('div', 'row', `<div class="tile accent">${icon('i-folder')}</div><div class="grow"><b>${esc(f.build)}</b><span class="sub">${esc(importMeta(f))}</span></div>`);
+    const btn = el('button', 'btn small');
+    btn.textContent = t('sv.imp.b');
+    btn.onclick = () => askImport(f);
+    r.append(btn);
+    list.append(r);
+  });
+}
+$('import-pick').onclick = async () => {
+  const dir = await invoke('pick_folder');
+  if (!dir) return;
+  const found = await invoke('import_scan', { dir });
+  if (!found.length) { toast(t('sv.imp.none')); return; }
+  askImport(found[0]);
+};
 $('backup-now').onclick = async () => {
   try { const b = await invoke('backup_now'); toast(t(b ? 'sv.done' : 'sv.nosaves')); renderSaves(); } catch (e) { showError(e); }
 };

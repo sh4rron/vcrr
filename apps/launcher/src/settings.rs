@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
-    /// A language code ("en", "id", ...), or empty: Windows' display language.
+    /// A language code ("en", "id", ...), "auto" for Windows' display language, or empty: English.
     pub language: String,
     /// "system", "light" or "dark" ("" is "dark", the default).
     pub theme: String,

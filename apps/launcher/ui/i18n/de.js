@@ -63,6 +63,8 @@ STRINGS.de = {
   'g.stopped': 'Vorbereitung pausiert', 'g.stopped.s': 'Sie macht dort weiter, wo sie aufgehört hat.', 'g.paused': 'Vorbereitung pausiert',
   'g.count': '{0} Programme', 'g.elapsed': 'bisher {0}',
   'n.home': 'Start', 'n.checks': 'Prüfungen', 'n.settings': 'Einstellungen', 'n.saves': 'Spielstände', 'n.help': 'Hilfe',
+  'sv.imp': 'Aus einem anderen Build importieren', 'sv.imp.found': 'Spielstände in anderen Builds', 'sv.mine': 'Deine Sicherungen', 'sv.imp.meta': '{0} Dateien, {1}, zuletzt gespeichert {2}', 'sv.imp.t': 'Spielstände aus {0} importieren?', 'sv.imp.s': 'Sie ersetzen die jetzigen Spielstände von VCRR. Diese werden vorher gesichert, du kannst also auf dieser Seite zurück.', 'sv.imp.b': 'Importieren', 'sv.imp.done': 'Spielstände importiert', 'sv.imp.none': 'In diesem Ordner sind keine Spielstände', 'sv.r.import': 'Vor einem Import',
+  'mode.native': 'Nativ', 'mode.ultra quality': 'Ultra-Qualität', 'mode.quality': 'Qualität', 'mode.balanced': 'Ausgewogen', 'mode.performance': 'Leistung', 'mode.ultra performance': 'Ultra-Leistung',
   'sb.tag': 'Kompatibilitätsschicht', 'sb.support': 'VCRR unterstützen', 'sb.support.d': 'Ko-fi', 'sb.community': 'Community', 'sb.community.d': 'Releases, News und Meldungen', 'sb.updates': 'Updates',
   'h.t': 'Bereit, wenn du es bist', 'h.ready': 'Bereit zum Spielen', 'h.s': 'Es wird mit den Einstellungen {0} gespielt.', 'h.first': 'Noch ein Schritt',
   'h.need.first': 'Bereite die Grafik einmal vor, damit das Spiel ab der ersten Minute flüssig läuft.',

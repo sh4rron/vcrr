@@ -49,6 +49,8 @@ STRINGS['zh-CN'] = {
   'g.done': '图形已就绪', 'g.done.s': '全部构建并保存完毕。玩得开心。', 'g.ready': '图形已就绪', 'g.ready.s': '现在没有需要准备的内容。',
   'g.stopped': '准备已暂停', 'g.stopped.s': '会从中断的地方继续。', 'g.paused': '准备已暂停', 'g.count': '{0} 个程序', 'g.elapsed': '已用 {0}',
   'n.home': '主页', 'n.checks': '检查', 'n.settings': '设置', 'n.saves': '存档', 'n.help': '帮助',
+  'sv.imp': '从其他版本导入', 'sv.imp.found': '其他版本的存档', 'sv.mine': '你的备份', 'sv.imp.meta': '{0} 个文件，{1}，最后保存于 {2}', 'sv.imp.t': '导入 {0} 的存档？', 'sv.imp.s': '它们会替换 VCRR 现在的存档。现有存档会先备份，可以在此页面恢复。', 'sv.imp.b': '导入', 'sv.imp.done': '存档已导入', 'sv.imp.none': '该文件夹中没有存档', 'sv.r.import': '导入之前',
+  'mode.native': '原生', 'mode.ultra quality': '超高画质', 'mode.quality': '画质', 'mode.balanced': '平衡', 'mode.performance': '性能', 'mode.ultra performance': '超高性能',
   'sb.tag': '兼容层', 'sb.support': '支持 VCRR', 'sb.support.d': 'Ko-fi', 'sb.community': '社区', 'sb.community.d': '版本、动态与反馈', 'sb.updates': '更新',
   'h.t': '随时可以开玩', 'h.ready': '可以开始', 'h.s': '使用"{0}"设置游玩。', 'h.first': '还差一步',
   'h.need.first': '先准备一次图形，让游戏从第一分钟起就流畅运行。',

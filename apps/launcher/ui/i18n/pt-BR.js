@@ -63,6 +63,8 @@ STRINGS['pt-BR'] = {
   'g.stopped': 'Preparação pausada', 'g.stopped.s': 'Continua de onde parou.', 'g.paused': 'Preparação pausada',
   'g.count': '{0} programas', 'g.elapsed': '{0} até agora',
   'n.home': 'Início', 'n.checks': 'Verificações', 'n.settings': 'Configurações', 'n.saves': 'Saves', 'n.help': 'Ajuda',
+  'sv.imp': 'Importar de outra build', 'sv.imp.found': 'Saves em outras builds', 'sv.mine': 'Seus backups', 'sv.imp.meta': '{0} arquivos, {1}, salvo em {2}', 'sv.imp.t': 'Importar os saves de {0}?', 'sv.imp.s': 'Eles substituem os saves atuais do VCRR. Esses são copiados antes, então dá para voltar por esta página.', 'sv.imp.b': 'Importar', 'sv.imp.done': 'Saves importados', 'sv.imp.none': 'Nenhum save nessa pasta', 'sv.r.import': 'Antes de uma importação',
+  'mode.native': 'Nativo', 'mode.ultra quality': 'Ultra qualidade', 'mode.quality': 'Qualidade', 'mode.balanced': 'Equilibrado', 'mode.performance': 'Desempenho', 'mode.ultra performance': 'Ultra desempenho',
   'sb.tag': 'Camada de compatibilidade', 'sb.support': 'Apoie o VCRR', 'sb.support.d': 'Ko-fi', 'sb.community': 'Comunidade', 'sb.community.d': 'Versões, novidades e relatos', 'sb.updates': 'Atualizações',
   'h.t': 'Pronto quando você estiver', 'h.ready': 'Pronto para jogar', 'h.s': 'Jogando com as configurações {0}.', 'h.first': 'Só mais um passo',
   'h.need.first': 'Prepare os gráficos uma vez para o jogo rodar liso desde o primeiro minuto.',

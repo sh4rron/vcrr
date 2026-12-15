@@ -117,6 +117,7 @@ STRINGS.id = {
   'g.elapsed': 'sudah {0}',
 
   'n.home': 'Beranda', 'n.checks': 'Pemeriksaan', 'n.settings': 'Pengaturan', 'n.saves': 'Simpanan', 'n.help': 'Bantuan',
+  'sv.imp': 'Impor dari build lain', 'sv.imp.found': 'Save di build lain', 'sv.mine': 'Backup kamu', 'sv.imp.meta': '{0} file, {1}, terakhir disimpan {2}', 'sv.imp.t': 'Impor save dari {0}?', 'sv.imp.s': 'Save ini menggantikan save VCRR sekarang. Save sekarang dibackup dulu, jadi bisa dikembalikan dari halaman ini.', 'sv.imp.b': 'Impor', 'sv.imp.done': 'Save berhasil diimpor', 'sv.imp.none': 'Tidak ada save di folder itu', 'sv.r.import': 'Sebelum impor',
   'sb.tag': 'Lapisan kompatibilitas', 'sb.support': 'Dukung VCRR', 'sb.support.d': 'Ko-fi', 'sb.community': 'Komunitas', 'sb.community.d': 'Rilis dan kabar', 'sb.updates': 'Pembaruan',
 
   'h.t': 'Siap kapan pun kamu siap',

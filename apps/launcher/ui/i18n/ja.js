@@ -52,6 +52,8 @@ STRINGS.ja = {
   'g.stopped': '準備を一時停止しました', 'g.stopped.s': '止まったところから再開します。', 'g.paused': '準備を一時停止しました',
   'g.count': '{0} 個のプログラム', 'g.elapsed': '経過 {0}',
   'n.home': 'ホーム', 'n.checks': 'チェック', 'n.settings': '設定', 'n.saves': 'セーブ', 'n.help': 'ヘルプ',
+  'sv.imp': '他のビルドから取り込む', 'sv.imp.found': '他のビルドのセーブ', 'sv.mine': 'あなたのバックアップ', 'sv.imp.meta': '{0} ファイル、{1}、最終保存 {2}', 'sv.imp.t': '{0} のセーブを取り込みますか？', 'sv.imp.s': '今の VCRR のセーブと置き換わります。今のセーブは先にバックアップされるので、このページから戻せます。', 'sv.imp.b': '取り込む', 'sv.imp.done': 'セーブを取り込みました', 'sv.imp.none': 'そのフォルダーにセーブはありません', 'sv.r.import': '取り込みの前',
+  'mode.native': 'ネイティブ', 'mode.ultra quality': '超高品質', 'mode.quality': '品質', 'mode.balanced': 'バランス', 'mode.performance': 'パフォーマンス', 'mode.ultra performance': 'ウルトラパフォーマンス',
   'sb.tag': '互換レイヤー', 'sb.support': 'VCRR を支援', 'sb.support.d': 'Ko-fi', 'sb.community': 'コミュニティ', 'sb.community.d': 'リリース、お知らせ、報告', 'sb.updates': 'アップデート',
   'h.t': 'いつでも遊べます', 'h.ready': 'プレイ可能', 'h.s': '「{0}」の設定でプレイします。', 'h.first': 'あと 1 ステップ',
   'h.need.first': '最初の 1 分からなめらかに動くように、グラフィックを一度準備してください。',

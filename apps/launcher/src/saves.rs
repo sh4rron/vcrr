@@ -121,29 +121,145 @@ pub fn restore(data: &Path, backups: &Path, id: &str) -> Result<()> {
     backup(data, backups, "restore")?;
     for title in std::fs::read_dir(&from)? {
         let title = title?;
-        if !title.file_type()?.is_dir() {
-            continue;
-        }
-        for part in PARTS {
-            let src = title.path().join(part);
-            if !src.is_dir() {
-                continue;
-            }
-            let dst = data.join(title.file_name()).join(part);
-            if dst.exists() {
-                std::fs::remove_dir_all(&dst).with_context(|| format!("removing {}", dst.display()))?;
-            }
-            copy_dir(&src, &dst)?;
-        }
-        let ini = title.path().join(SETTINGS);
-        if ini.is_file() {
-            std::fs::create_dir_all(data.join(title.file_name()))?;
-            std::fs::copy(&ini, data.join(title.file_name()).join(SETTINGS))?;
+        if title.file_type()?.is_dir() {
+            put_title(&title.path(), &data.join(title.file_name()), true)?;
         }
     }
     Ok(())
 }
 
+
+/// Replaces `dst`'s `saves` and `storage` (each as a whole) with `src`'s; with `settings`, also
+/// its `settings.ini`. Returns the bytes copied.
+fn put_title(src: &Path, dst: &Path, settings: bool) -> Result<u64> {
+    let mut bytes = 0;
+    for part in PARTS {
+        let from = src.join(part);
+        if !from.is_dir() {
+            continue;
+        }
+        let to = dst.join(part);
+        if to.exists() {
+            std::fs::remove_dir_all(&to).with_context(|| format!("removing {}", to.display()))?;
+        }
+        bytes += copy_dir(&from, &to)?;
+    }
+    let ini = src.join(SETTINGS);
+    if settings && ini.is_file() {
+        std::fs::create_dir_all(dst)?;
+        bytes += std::fs::copy(&ini, dst.join(SETTINGS))?;
+    }
+    Ok(bytes)
+}
+
+/// Saves another build left on this PC (VODKA, LarpCity's larp, an older VCRR: they all keep
+/// them as `<its folder>\data\<title id>\saves` and `storage`).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Found {
+    /// The title folder holding `saves`.
+    pub dir: PathBuf,
+    /// The build's folder name, as the list shows it.
+    pub build: String,
+    pub files: u64,
+    pub bytes: u64,
+    /// The newest save file's time, in unix seconds.
+    pub newest: u64,
+}
+
+/// A title folder's name: the title's id, eight hex digits.
+fn is_title_id(dir: &Path) -> bool {
+    dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.len() == 8 && n.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// (files, bytes, newest modified time) under `dir`.
+fn stats(dir: &Path) -> (u64, u64, u64) {
+    let mut out = (0, 0, 0);
+    let Ok(read) = std::fs::read_dir(dir) else { return out };
+    for e in read.filter_map(Result::ok) {
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            let (f, b, n) = stats(&e.path());
+            out = (out.0 + f, out.1 + b, out.2.max(n));
+        } else if let Ok(m) = e.metadata() {
+            let at = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+            out = (out.0 + 1, out.1 + m.len(), out.2.max(at));
+        }
+    }
+    out
+}
+
+fn same(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// The saves at or under `picked`, which may be another build's folder, its `data` folder, a
+/// title folder or its `saves` folder; none of `ours` (this build's data folder) and none
+/// without a save file. Newest first.
+pub fn find(picked: &Path, ours: &Path) -> Vec<Found> {
+    let mut picked = picked.to_path_buf();
+    if picked.file_name().is_some_and(|n| n.eq_ignore_ascii_case("saves")) {
+        picked.pop();
+    }
+    let children = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir).map(|d| d.filter_map(|e| Some(e.ok()?.path())).collect()).unwrap_or_default()
+    };
+    let mut candidates = vec![picked.clone()];
+    candidates.extend(children(&picked));
+    candidates.extend(children(&picked.join("data")));
+    let mut out: Vec<Found> = Vec::new();
+    for dir in candidates {
+        if !is_title_id(&dir) || !dir.join("saves").is_dir() || out.iter().any(|f| same(&f.dir, &dir)) {
+            continue;
+        }
+        if dir.parent().is_some_and(|p| same(p, ours)) {
+            continue;
+        }
+        let (files, bytes, newest) = stats(&dir.join("saves"));
+        if files == 0 {
+            continue;
+        }
+        let up = dir.parent();
+        let build = match up {
+            Some(p) if p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("data")) => p.parent(),
+            other => other,
+        }
+        .and_then(|p| p.file_name())
+        .map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned());
+        out.push(Found { dir, build, files, bytes, newest });
+    }
+    out.sort_by(|a, b| b.newest.cmp(&a.newest));
+    out
+}
+
+/// Saves of the builds beside this one (the folders next to the package folder `here`).
+pub fn beside(here: &Path, ours: &Path) -> Vec<Found> {
+    let Some(parent) = here.parent() else { return Vec::new() };
+    let mut out: Vec<Found> = std::fs::read_dir(parent)
+        .map(|d| {
+            d.filter_map(Result::ok)
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && !same(&e.path(), here))
+                .flat_map(|e| find(&e.path().join("data"), ours))
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by(|a, b| b.newest.cmp(&a.newest));
+    out
+}
+
+/// Takes another build's saves (`from`, a title folder `find` gave) into this build's data
+/// folder. What is there now is backed up first ("import"). The other build's `settings.ini`
+/// stays behind: its switches are its own.
+pub fn import(data: &Path, backups: &Path, from: &Path) -> Result<()> {
+    anyhow::ensure!(is_title_id(from) && from.join("saves").is_dir(), "no saves in {}", from.display());
+    let name = from.file_name().context("title folder")?;
+    let to = data.join(name);
+    anyhow::ensure!(!same(from, &to), "these are this build's own saves");
+    backup(data, backups, "import")?;
+    put_title(from, &to, false)?;
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,5 +295,61 @@ mod tests {
             backup(&data, &backups, "play").unwrap();
         }
         assert_eq!(list(&backups).len(), KEEP);
+    }
+
+    /// Another build's folder laid out as VODKA and larp keep it.
+    fn other_build(root: &Path, name: &str, save: &str) -> PathBuf {
+        let title = root.join(name).join("data").join("7952987A");
+        std::fs::create_dir_all(title.join("saves").join("slot")).unwrap();
+        std::fs::write(title.join("saves").join("slot").join("1"), save).unwrap();
+        std::fs::create_dir_all(title.join("storage")).unwrap();
+        std::fs::write(title.join("storage").join("profile"), "theirs").unwrap();
+        std::fs::write(title.join(SETTINGS), "their switches").unwrap();
+        title
+    }
+
+    #[test]
+    fn finds_another_builds_saves_from_any_folder_the_player_picks() {
+        let d = tempfile::tempdir().unwrap();
+        let ours = d.path().join("VCRR").join("data");
+        std::fs::create_dir_all(ours.join("7952987A").join("saves")).unwrap();
+        std::fs::write(ours.join("7952987A").join("saves").join("mine"), "x").unwrap();
+        let title = other_build(d.path(), "vodka-win64", "abc");
+        std::fs::create_dir_all(d.path().join("empty-build").join("data").join("7952987A").join("saves")).unwrap();
+        for picked in [d.path().join("vodka-win64"), title.parent().unwrap().to_path_buf(), title.clone(), title.join("saves")] {
+            let found = find(&picked, &ours);
+            assert_eq!(found.len(), 1, "from {}", picked.display());
+            assert_eq!((found[0].build.as_str(), found[0].files, found[0].bytes), ("vodka-win64", 1, 3));
+            assert!(same(&found[0].dir, &title));
+        }
+        // Our own saves are never offered, nor a build without a save file.
+        assert!(find(&d.path().join("VCRR"), &ours).is_empty());
+        assert!(find(&d.path().join("empty-build"), &ours).is_empty());
+        let beside = beside(&d.path().join("VCRR"), &ours);
+        assert_eq!(beside.iter().map(|f| f.build.as_str()).collect::<Vec<_>>(), ["vodka-win64"]);
+    }
+
+    #[test]
+    fn imports_saves_and_storage_after_a_backup_and_leaves_their_settings() {
+        let d = tempfile::tempdir().unwrap();
+        let (data, backups) = (d.path().join("VCRR").join("data"), d.path().join("backups"));
+        let mine = data.join("7952987A");
+        std::fs::create_dir_all(mine.join("saves").join("old")).unwrap();
+        std::fs::write(mine.join("saves").join("old").join("1"), "mine").unwrap();
+        std::fs::write(mine.join(SETTINGS), "our switches").unwrap();
+        let title = other_build(d.path(), "larp", "theirs");
+        import(&data, &backups, &title).unwrap();
+        assert_eq!(std::fs::read_to_string(mine.join("saves").join("slot").join("1")).unwrap(), "theirs");
+        assert!(!mine.join("saves").join("old").exists(), "saves are replaced as a whole");
+        assert_eq!(std::fs::read_to_string(mine.join("storage").join("profile")).unwrap(), "theirs");
+        assert_eq!(std::fs::read_to_string(mine.join(SETTINGS)).unwrap(), "our switches");
+        let all = list(&backups);
+        assert_eq!(all.iter().map(|b| b.reason.as_str()).collect::<Vec<_>>(), ["import"]);
+        // The backup holds what was there, so a restore brings it back.
+        restore(&data, &backups, &all[0].id).unwrap();
+        assert_eq!(std::fs::read_to_string(mine.join("saves").join("old").join("1")).unwrap(), "mine");
+        // Not our own saves, and not a folder that is no title's.
+        assert!(import(&data, &backups, &mine).is_err());
+        assert!(import(&data, &backups, d.path()).is_err());
     }
 }

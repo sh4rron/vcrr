@@ -71,6 +71,8 @@ STRINGS.es = {
   'g.stopped': 'Preparación en pausa', 'g.stopped.s': 'Continúa donde se quedó.', 'g.paused': 'Preparación en pausa',
   'g.count': '{0} programas', 'g.elapsed': '{0} hasta ahora',
   'n.home': 'Inicio', 'n.checks': 'Comprobaciones', 'n.settings': 'Ajustes', 'n.saves': 'Partidas', 'n.help': 'Ayuda',
+  'sv.imp': 'Importar de otra build', 'sv.imp.found': 'Partidas en otras builds', 'sv.mine': 'Tus copias', 'sv.imp.meta': '{0} archivos, {1}, guardado el {2}', 'sv.imp.t': '¿Importar partidas de {0}?', 'sv.imp.s': 'Sustituyen las partidas que VCRR tiene ahora. Esas se copian antes, así que puedes volver desde esta página.', 'sv.imp.b': 'Importar', 'sv.imp.done': 'Partidas importadas', 'sv.imp.none': 'No hay partidas en esa carpeta', 'sv.r.import': 'Antes de una importación',
+  'mode.native': 'Nativo', 'mode.ultra quality': 'Ultra calidad', 'mode.quality': 'Calidad', 'mode.balanced': 'Equilibrado', 'mode.performance': 'Rendimiento', 'mode.ultra performance': 'Ultra rendimiento',
   'sb.tag': 'Capa de compatibilidad', 'sb.support': 'Apoya a VCRR', 'sb.support.d': 'Ko-fi', 'sb.community': 'Comunidad', 'sb.community.d': 'Versiones, novedades e informes', 'sb.updates': 'Actualizaciones',
   'h.t': 'Listo cuando tú lo estés', 'h.ready': 'Listo para jugar', 'h.s': 'Jugando con los ajustes {0}.',
   'h.first': 'Un paso más',

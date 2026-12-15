@@ -127,6 +127,7 @@ STRINGS.en = {
 
   // navigation
   'n.home': 'Home', 'n.checks': 'Checks', 'n.settings': 'Settings', 'n.saves': 'Saves', 'n.help': 'Help',
+  'sv.imp': 'Import from another build', 'sv.imp.found': 'Saves in other builds', 'sv.mine': 'Your backups', 'sv.imp.meta': '{0} files, {1}, last saved {2}', 'sv.imp.t': 'Import saves from {0}?', 'sv.imp.s': 'They replace the saves VCRR has now. Those are backed up first, so you can go back from this page.', 'sv.imp.b': 'Import', 'sv.imp.done': 'Saves imported', 'sv.imp.none': 'No saves found in that folder', 'sv.r.import': 'Before an import',
   'sb.tag': 'Compatibility layer', 'sb.support': 'Support VCRR', 'sb.support.d': 'Ko-fi', 'sb.community': 'Community', 'sb.community.d': 'Releases and news', 'sb.updates': 'Updates',
 
   // home

@@ -315,7 +315,8 @@ h4 { margin: 0; }
 .page-head { display: grid; grid-template-columns: 1fr auto; align-items: end; column-gap: 16px; margin: 18px 0 18px; }
 .page-head h1 { margin: 0 0 4px; font-size: 28px; }
 .page-head .lede { margin: 0; grid-column: 1; }
-.page-head .btn { grid-column: 2; grid-row: 1 / span 2; }
+.page-head > .btn, .page-head .head-actions { grid-column: 2; grid-row: 1 / span 2; }
+.head-actions { display: flex; gap: 8px; }
 
 /* Home */
 .hero { position: relative; border-radius: 22px; overflow: hidden; margin-top: 14px; padding: 34px 36px 32px; background: var(--surface); box-shadow: var(--shadow-card); }
