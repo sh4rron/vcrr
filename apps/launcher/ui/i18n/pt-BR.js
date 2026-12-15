@@ -98,6 +98,7 @@ STRINGS['pt-BR'] = {
   'check.dlss.warn': 'Faltam arquivos do DLSS', 'check.dlss.warn.d': 'Esta placa não precisa, mas não atrapalham.',
   'check.streamline.ok': 'Streamline no lugar', 'check.streamline.ok.d': 'Geração de quadros e Reflex podem carregar.',
   'check.streamline.warn': 'Falta o Streamline', 'check.streamline.warn.d': 'Sem bin\\streamline a geração de quadros fica desligada.',
+  'check.xess.ok': 'XeSS instalado', 'check.xess.ok.d': 'A geração de quadros XeSS da Intel pode carregar.', 'check.xess.warn': 'Falta o XeSS', 'check.xess.warn.d': 'A geração de quadros XeSS está escolhida no F10, mas bin\\xess não tem libxess_fg.dll ou libxell.dll.',
   'check.fsr.ok': 'FSR no lugar', 'check.fsr.ok.d': 'bin\\fsr está ao lado do vcrr.exe.',
   'check.fsr.bad': 'Falta o FSR', 'check.fsr.bad.d': 'Esta placa precisa de bin\\fsr para o upscaling.',
   'check.fsr.warn': 'Falta o FSR', 'check.fsr.warn.d': 'É só uma alternativa em placas NVIDIA.',

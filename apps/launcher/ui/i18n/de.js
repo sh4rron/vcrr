@@ -98,6 +98,7 @@ STRINGS.de = {
   'check.dlss.warn': 'DLSS-Dateien fehlen', 'check.dlss.warn.d': 'Für diese Karte nicht nötig, schaden aber nicht.',
   'check.streamline.ok': 'Streamline vorhanden', 'check.streamline.ok.d': 'Frame Generation und Reflex können laden.',
   'check.streamline.warn': 'Streamline fehlt', 'check.streamline.warn.d': 'Ohne bin\\streamline bleibt Frame Generation aus.',
+  'check.xess.ok': 'XeSS vorhanden', 'check.xess.ok.d': 'Intels XeSS Frame Generation kann laden.', 'check.xess.warn': 'XeSS fehlt', 'check.xess.warn.d': 'XeSS Frame Generation ist in F10 gewählt, aber in bin\\xess fehlen libxess_fg.dll oder libxell.dll.',
   'check.fsr.ok': 'FSR vorhanden', 'check.fsr.ok.d': 'bin\\fsr liegt neben vcrr.exe.',
   'check.fsr.bad': 'FSR fehlt', 'check.fsr.bad.d': 'Diese Karte braucht bin\\fsr zum Hochskalieren.',
   'check.fsr.warn': 'FSR fehlt', 'check.fsr.warn.d': 'Auf NVIDIA-Karten nur ein Ersatz.',

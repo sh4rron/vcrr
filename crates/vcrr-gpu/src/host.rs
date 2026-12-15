@@ -3265,8 +3265,10 @@ fn create() -> windows::core::Result<Host> {
             }
         }
         // Streamline, only on explicit opt-in (`VCRR_FG_BACKEND=streamline`):
-        // loaded before the device. Unset, nothing of it is loaded or run.
-        if crate::slfg::backend_streamline() {
+        // loaded before the device. Unset, nothing of it is loaded or run;
+        // nor with Intel's XeSS frame generation asked for (`crate::xefg`),
+        // whose swap chain is the one generator then.
+        if crate::slfg::backend_streamline() && !crate::xefg::on() {
             crate::slfg::init();
         }
         tracing::info!(build = build_name(), "VCRR (based on vcrr, github.com/larpcity/larp): build {}", build_name());
@@ -18074,7 +18076,11 @@ impl Host {
         // Streamline's frame generation (`crate::slfg`): the swap chain is
         // its own and generates at our present; vcrr's own stays out.
         let streamline = crate::slfg::live();
+        // Intel's XeSS frame generation (`crate::xefg`): its swap chain
+        // generates and paces at our present; vcrr's own stays out.
+        let xefg = crate::xefg::presents();
         if !streamline
+            && !xefg
             && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now)
         {
             p.meter.frame(p.hwnd);
@@ -18131,6 +18137,15 @@ impl Host {
             if whole {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
                 list.CopyResource(&back, texture);
+            }
+            // The frame's inputs, with the picture before the interface
+            // planes as the HUD-less one, as the copy reads it; the copies
+            // tagged are held until this list has run.
+            if xefg {
+                let as_read = if whole { D3D12_RESOURCE_STATE_COPY_SOURCE } else { D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE };
+                if let Some(inputs) = crate::xefg::tag(list, texture, as_read, [width, height]) {
+                    retire(inputs);
+                }
             }
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -18210,9 +18225,15 @@ impl Host {
                 if streamline {
                     crate::slfg::before_present(crate::reflex::presenting(), [width, height], hudless);
                 }
+                if xefg {
+                    crate::xefg::before_present();
+                }
                 presented(self.present_swap_chain(&p.swap_chain));
                 if streamline {
                     crate::slfg::after_present();
+                }
+                if xefg {
+                    crate::xefg::after_present();
                 }
                 if flown != 0 {
                     present_ahead(flown, air, called.elapsed());
@@ -18328,9 +18349,14 @@ impl Host {
                         .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
                         .cast::<IDXGISwapChain3>()?
                 }
-                None => factory
-                    .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
-                    .cast::<IDXGISwapChain3>()?,
+                // Intel's XeSS frame generation asked for: its swap chain,
+                // else a plain one.
+                None => match crate::xefg::swap_chain(&factory, &self.device, &self.queues[crate::queues::GRAPHICS], hwnd, &desc) {
+                    Some(intel) => intel,
+                    None => factory
+                        .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
+                        .cast::<IDXGISwapChain3>()?,
+                },
             };
             crate::hdr::apply_swap_chain(&swap_chain, format);
             // DXGI's own Alt+Enter puts the swap chain into its full-screen

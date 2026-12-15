@@ -1,5 +1,6 @@
-﻿# DLSS's, Streamline's and FSR's libraries: NVIDIA's and AMD's own files, which the package carries
-# in bin\dlss, bin\streamline and bin\fsr (tools\package.ps1 checks them against the pins here).
+﻿# DLSS's, Streamline's, FSR's and XeSS's libraries: NVIDIA's, AMD's and Intel's own files, which the
+# package carries in bin\dlss, bin\streamline, bin\fsr and bin\xess (tools\package.ps1 checks them
+# against the pins here, or the signature of the maker an archive's files carry).
 # A set missing from bin\ is fetched again from their public repositories on GitHub when the user
 # agrees.
 #
@@ -11,9 +12,9 @@
 # says so.
 #
 # DLSS's and FSR's files are taken one by one at a fixed commit of their repository, each kept only
-# if its SHA-256 is the one here. Streamline's are published only inside its release archive: the
-# archive is downloaded, checked by its SHA-256, the files named here are taken out of it and the
-# archive is deleted.
+# if its SHA-256 is the one here. Streamline's and XeSS's are published inside their release
+# archives: the archive is downloaded, checked by its SHA-256, the files named here are taken out of
+# it and the archive is deleted.
 
 # The sets: for each its folder's name in bin\, what it is, and where its files come from.
 function Get-LibrarySets {
@@ -36,6 +37,7 @@ function Get-LibrarySets {
             archive = 'https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip'
             sha256  = '32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b'
             inside  = 'bin/x64/'
+            signer  = 'NVIDIA Corporation'
             files   = [ordered]@{
                 'sl.interposer.dll' = ''
                 'sl.common.dll'     = ''
@@ -55,6 +57,20 @@ function Get-LibrarySets {
                 'amd_fidelityfx_loader_dx12.dll'          = 'e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb'
                 'amd_fidelityfx_upscaler_dx12.dll'        = 'aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace'
                 'amd_fidelityfx_framegeneration_dx12.dll' = 'e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6'
+            }
+        },
+        @{
+            name    = 'xess'
+            what    = 'Intel XeSS SDK 3.0.2 (XeSS frame generation on any card, chosen in the F10 menu)'
+            from    = 'github.com/intel/xess'
+            size    = 'a 73 MB archive, of which a few MB is kept'
+            archive = 'https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip'
+            sha256  = '88b8a373f30e33f3558a77a93e634f11b8132fc3047ea1a8edeead32b8471990'
+            inside  = 'bin/'
+            signer  = 'Intel Corporation'
+            files   = [ordered]@{
+                'libxess_fg.dll' = ''
+                'libxell.dll'    = ''
             }
         }
     )
@@ -101,7 +117,9 @@ function Get-UpscalerLibraries([string]$Bin) {
                 $zip = [IO.Compression.ZipFile]::OpenRead($part)
                 try {
                     foreach ($f in $missing) {
-                        $entry = $zip.Entries | Where-Object { $_.FullName -eq "$($s.inside)$f" } | Select-Object -First 1
+                        # At the archive's top, or in the one folder it may wrap everything in.
+                        $entry = $zip.Entries | Where-Object { $_.FullName -eq "$($s.inside)$f" -or $_.FullName.EndsWith("/$($s.inside)$f") } |
+                            Sort-Object { $_.FullName.Length } | Select-Object -First 1
                         if (-not $entry) { throw "the archive has no $($s.inside)$f" }
                         [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $dir $f), $true)
                     }

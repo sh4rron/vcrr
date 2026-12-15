@@ -10,15 +10,16 @@ use serde::Serialize;
 
 /// The sets and their files, as `Get-LibrarySets` in `package/bin/libraries.ps1` lists them (a
 /// test reads that file, so the two cannot drift apart).
-pub const SETS: [(&str, &[&str]); 3] = [
+pub const SETS: [(&str, &[&str]); 4] = [
     ("dlss", &["nvngx_dlss.dll"]),
     ("streamline", &["sl.interposer.dll", "sl.common.dll", "sl.dlss_g.dll", "sl.reflex.dll", "sl.pcl.dll", "nvngx_dlssg.dll"]),
     ("fsr", &["amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_framegeneration_dx12.dll"]),
+    ("xess", &["libxess_fg.dll", "libxell.dll"]),
 ];
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct LibSet {
-    /// "dlss", "streamline" or "fsr".
+    /// "dlss", "streamline", "fsr" or "xess".
     pub name: &'static str,
     /// The files of the set that are not in its folder.
     pub missing: Vec<&'static str>,

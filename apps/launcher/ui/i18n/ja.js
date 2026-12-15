@@ -84,6 +84,7 @@ STRINGS.ja = {
   'check.dlss.warn': 'DLSS のファイルがありません', 'check.dlss.warn.d': 'このカードには不要ですが、あっても問題ありません。',
   'check.streamline.ok': 'Streamline 配置済み', 'check.streamline.ok.d': 'フレーム生成と Reflex を読み込めます。',
   'check.streamline.warn': 'Streamline がありません', 'check.streamline.warn.d': 'bin\\streamline がないとフレーム生成はオフです。',
+  'check.xess.ok': 'XeSS あり', 'check.xess.ok.d': 'Intel の XeSS フレーム生成を読み込めます。', 'check.xess.warn': 'XeSS がありません', 'check.xess.warn.d': 'F10 で XeSS フレーム生成が選ばれていますが、bin\\xess に libxess_fg.dll または libxell.dll がありません。',
   'check.fsr.ok': 'FSR 配置済み', 'check.fsr.ok.d': 'bin\\fsr は vcrr.exe の隣にあります。',
   'check.fsr.bad': 'FSR がありません', 'check.fsr.bad.d': 'このカードはアップスケーリングに bin\\fsr が必要です。',
   'check.fsr.warn': 'FSR がありません', 'check.fsr.warn.d': 'NVIDIA カードでは予備にすぎません。',

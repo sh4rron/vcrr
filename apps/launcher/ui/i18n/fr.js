@@ -98,6 +98,7 @@ STRINGS.fr = {
   'check.dlss.warn': 'Fichiers DLSS manquants', 'check.dlss.warn.d': 'Inutiles pour cette carte, mais sans danger.',
   'check.streamline.ok': 'Streamline en place', 'check.streamline.ok.d': 'La génération d\'images et Reflex peuvent se charger.',
   'check.streamline.warn': 'Streamline manque', 'check.streamline.warn.d': 'Sans bin\\streamline, la génération d\'images reste éteinte.',
+  'check.xess.ok': 'XeSS en place', 'check.xess.ok.d': 'La génération d\'images XeSS d\'Intel peut se charger.', 'check.xess.warn': 'XeSS manque', 'check.xess.warn.d': 'La génération d\'images XeSS est choisie dans F10, mais bin\\xess n\'a pas libxess_fg.dll ou libxell.dll.',
   'check.fsr.ok': 'FSR en place', 'check.fsr.ok.d': 'bin\\fsr est à côté de vcrr.exe.',
   'check.fsr.bad': 'FSR manque', 'check.fsr.bad.d': 'Cette carte a besoin de bin\\fsr pour l\'upscaling.',
   'check.fsr.warn': 'FSR manque', 'check.fsr.warn.d': 'Simple solution de repli sur les cartes NVIDIA.',

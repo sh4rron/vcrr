@@ -108,6 +108,7 @@ STRINGS.es = {
   'check.dlss.warn': 'Faltan archivos de DLSS', 'check.dlss.warn.d': 'Esta tarjeta no los necesita, pero no estorban.',
   'check.streamline.ok': 'Streamline instalado', 'check.streamline.ok.d': 'La generación de fotogramas y Reflex pueden cargarse.',
   'check.streamline.warn': 'Falta Streamline', 'check.streamline.warn.d': 'Sin bin\\streamline la generación de fotogramas queda apagada.',
+  'check.xess.ok': 'XeSS instalado', 'check.xess.ok.d': 'La generación de fotogramas XeSS de Intel puede cargarse.', 'check.xess.warn': 'Falta XeSS', 'check.xess.warn.d': 'La generación de fotogramas XeSS está elegida en F10, pero bin\\xess no tiene libxess_fg.dll o libxell.dll.',
   'check.fsr.ok': 'FSR instalado', 'check.fsr.ok.d': 'bin\\fsr está junto a vcrr.exe.',
   'check.fsr.bad': 'Falta FSR', 'check.fsr.bad.d': 'Esta tarjeta necesita bin\\fsr para escalar.',
   'check.fsr.warn': 'Falta FSR', 'check.fsr.warn.d': 'Solo es un respaldo en tarjetas NVIDIA.',

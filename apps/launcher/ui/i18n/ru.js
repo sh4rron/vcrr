@@ -98,6 +98,7 @@ STRINGS.ru = {
   'check.dlss.warn': 'Нет файлов DLSS', 'check.dlss.warn.d': 'Этой карте они не нужны, но и не мешают.',
   'check.streamline.ok': 'Streamline на месте', 'check.streamline.ok.d': 'Генерация кадров и Reflex могут загрузиться.',
   'check.streamline.warn': 'Нет Streamline', 'check.streamline.warn.d': 'Без bin\\streamline генерация кадров выключена.',
+  'check.xess.ok': 'XeSS на месте', 'check.xess.ok.d': 'Генерация кадров Intel XeSS может загрузиться.', 'check.xess.warn': 'Нет XeSS', 'check.xess.warn.d': 'Генерация кадров XeSS выбрана в F10, но в bin\\xess нет libxess_fg.dll или libxell.dll.',
   'check.fsr.ok': 'FSR на месте', 'check.fsr.ok.d': 'bin\\fsr лежит рядом с vcrr.exe.',
   'check.fsr.bad': 'Нет FSR', 'check.fsr.bad.d': 'Этой карте нужен bin\\fsr для апскейлинга.',
   'check.fsr.warn': 'Нет FSR', 'check.fsr.warn.d': 'На картах NVIDIA это лишь запасной вариант.',

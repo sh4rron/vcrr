@@ -81,6 +81,7 @@ STRINGS['zh-CN'] = {
   'check.dlss.warn': '缺少 DLSS 文件', 'check.dlss.warn.d': '这张显卡用不到，但有也无妨。',
   'check.streamline.ok': 'Streamline 已就位', 'check.streamline.ok.d': '帧生成和 Reflex 可以加载。',
   'check.streamline.warn': '缺少 Streamline', 'check.streamline.warn.d': '没有 bin\\streamline，帧生成将保持关闭。',
+  'check.xess.ok': 'XeSS 已就绪', 'check.xess.ok.d': '可以加载 Intel 的 XeSS 帧生成。', 'check.xess.warn': '缺少 XeSS', 'check.xess.warn.d': 'F10 中选择了 XeSS 帧生成，但 bin\\xess 中没有 libxess_fg.dll 或 libxell.dll。',
   'check.fsr.ok': 'FSR 已就位', 'check.fsr.ok.d': 'bin\\fsr 位于 vcrr.exe 旁边。',
   'check.fsr.bad': '缺少 FSR', 'check.fsr.bad.d': '这张显卡需要 bin\\fsr 来进行超分辨率。',
   'check.fsr.warn': '缺少 FSR', 'check.fsr.warn.d': '在 NVIDIA 显卡上只是备用方案。',

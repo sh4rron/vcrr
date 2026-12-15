@@ -42,10 +42,12 @@ pub struct Seen<'a> {
     pub last_adapter: Option<&'a str>,
     /// What `options.ini` would be refused for.
     pub options: &'a [String],
+    /// The F10 menu's frame generator is XeSS (the title's `settings.ini`).
+    pub xess_chosen: bool,
 }
 
 pub fn all(seen: &Seen) -> Vec<Check> {
-    let Seen { vcrr_found, game, libs, heap, hw, drive, power, last_adapter, options } = *seen;
+    let Seen { vcrr_found, game, libs, heap, hw, drive, power, last_adapter, options, xess_chosen } = *seen;
     let mut out = Vec::new();
     if !vcrr_found {
         out.push(check("vcrr", "bad", vec![], ""));
@@ -76,6 +78,12 @@ pub fn all(seen: &Seen) -> Vec<Check> {
         (true, false) => check("fsr", "bad", vec![], "libs"),
         (true, true) => check("fsr", "warn", vec![], "libs"),
     });
+    // XeSS's: only for a player who picked its frame generation (or has it), not a warning for all.
+    match (missing("xess"), xess_chosen) {
+        (false, _) => out.push(check("xess", "ok", vec![], "")),
+        (true, true) => out.push(check("xess", "warn", vec![], "libs")),
+        (true, false) => {}
+    }
     match heap {
         Heap::Set => out.push(check("heap", "ok", vec![], "")),
         Heap::Needed => out.push(check("heap", "bad", vec![], "heap")),
@@ -172,7 +180,7 @@ mod tests {
 
     fn libs(missing: &[&'static str]) -> Libs {
         Libs {
-            sets: ["dlss", "streamline", "fsr"]
+            sets: crate::libs::SETS.map(|(name, _)| name)
                 .into_iter()
                 .map(|name| LibSet { name, missing: if missing.contains(&name) { vec!["x.dll"] } else { vec![] } })
                 .collect(),
@@ -196,6 +204,7 @@ mod tests {
             power: &power,
             last_adapter: Some("AMD Radeon 780M Graphics"),
             options: &[],
+            xess_chosen: false,
         });
         let level = |id| checks.iter().find(|c| c.id == id).map(|c| c.level);
         assert_eq!(level("vcrr"), None);
@@ -209,6 +218,31 @@ mod tests {
         assert_eq!(level("battery"), Some("warn"));
         assert_eq!(level("plan"), Some("warn"));
         assert_eq!(level("dgpu"), Some("bad"));
+    }
+
+    #[test]
+    fn xess_is_checked_only_for_a_player_who_chose_it_or_has_it() {
+        let hw = rig();
+        let power = Power::default();
+        let level = |missing: &[&'static str], xess_chosen| {
+            let l = libs(missing);
+            let seen = Seen {
+                vcrr_found: true,
+                game: None,
+                libs: &l,
+                heap: &Heap::Set,
+                hw: &hw,
+                drive: None,
+                power: &power,
+                last_adapter: None,
+                options: &[],
+                xess_chosen,
+            };
+            all(&seen).into_iter().find(|c| c.id == "xess").map(|c| (c.level, c.fix))
+        };
+        assert_eq!(level(&["xess"], false), None);
+        assert_eq!(level(&["xess"], true), Some(("warn", "libs")));
+        assert_eq!(level(&[], false), Some(("ok", "")));
     }
 
     #[test]
@@ -227,6 +261,7 @@ mod tests {
             power: &power,
             last_adapter: None,
             options: &bad_options,
+            xess_chosen: false,
         });
         assert!(!checks.iter().any(|c| c.id == "battery" || c.id == "dgpu"));
         let find = |id| checks.iter().find(|c| c.id == id).unwrap();
@@ -245,7 +280,7 @@ mod tests {
         let hw = Hardware { gpu: "AMD Radeon RX 7800 XT".into(), nvidia: false, framegen: false, driver_major: None, vram_gb: 16.0, ..rig() };
         let l = libs(&["fsr", "dlss"]);
         let power = Power::default();
-        let checks = all(&Seen { vcrr_found: true, game: None, libs: &l, heap: &Heap::NotNvidia, hw: &hw, drive: None, power: &power, last_adapter: Some("AMD Radeon RX 7800 XT"), options: &[] });
+        let checks = all(&Seen { vcrr_found: true, game: None, libs: &l, heap: &Heap::NotNvidia, hw: &hw, drive: None, power: &power, last_adapter: Some("AMD Radeon RX 7800 XT"), options: &[], xess_chosen: false });
         let find = |id| checks.iter().find(|c| c.id == id).map(|c| c.level);
         assert_eq!((find("fsr"), find("dlss"), find("streamline"), find("heap")), (Some("bad"), Some("warn"), None, None));
         assert_eq!(find("dgpu"), Some("ok"));

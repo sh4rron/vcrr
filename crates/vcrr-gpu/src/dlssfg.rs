@@ -180,7 +180,7 @@ impl Generator {
 static ASKED: AtomicU32 = AtomicU32::new(0);
 
 /// The generator last given to [`ask_generator`]: 1 DLSS, 2 FSR, 3 MVFG,
-/// 4 DittoSR, 0 the default.
+/// 4 DittoSR, 5 XeSS (Intel's swap chain, [`crate::xefg`]), 0 the default.
 static ASKED_GENERATOR: AtomicU32 = AtomicU32::new(0);
 
 /// [`prepare`]'s findings by generator: the raw hardware/driver most frames
@@ -282,25 +282,51 @@ pub fn ask(count: u32) -> u32 {
     wanted().1
 }
 
-/// Asks for a generator (1 DLSS, 2 FSR, 3 MVFG, 4 DittoSR; `None`: the
-/// default, DLSS where it can generate, else FSR), from any thread at any
-/// time; taken at the title's next present.
+/// Asks for a generator (1 DLSS, 2 FSR, 3 MVFG, 4 DittoSR, 5 XeSS; `None`:
+/// the default, DLSS where it can generate, else FSR), from any thread at any
+/// time; taken at the title's next present (XeSS at the start of a run, by
+/// [`crate::xefg`]).
 pub fn ask_generator(which: Option<u32>) {
     ASKED_GENERATOR.store(
         match which {
-            Some(n @ (1..=4)) => n,
+            Some(n @ (1..=XESS)) => n,
             _ => 0,
         },
         Relaxed,
     );
 }
 
+/// [`ask_generator`]'s number for XeSS.
+const XESS: u32 = 5;
+
+/// The multiplier (2 to 4) asked for with XeSS as the generator: the frames
+/// asked for (1 to 3) and one; 0 with another generator or none asked for.
+pub(crate) fn asked_xess_multiplier() -> u32 {
+    xess_multiplier(ASKED_GENERATOR.load(Relaxed), asked())
+}
+
+fn xess_multiplier(generator: u32, generated: u32) -> u32 {
+    if generator == XESS && (1..=3).contains(&generated) { generated + 1 } else { 0 }
+}
+
 /// For the settings menu: how frame generation stands against what was
 /// asked for, and which generator generates; empty while none is asked for.
 pub fn status() -> String {
+    if crate::xefg::presents() {
+        let cap = crate::xefg::capped()
+            .map(|(asked, cap)| format!(" ({asked}x asked for; Intel's library allows {cap}x on this card, 3x and 4x are Intel Arc's)"))
+            .unwrap_or_default();
+        return match crate::xefg::status() {
+            Some((version, shown)) => format!("Intel XeSS {version} generates, {shown}x{cap}. A change of generator is taken at the next start."),
+            None => format!("Intel XeSS frame generation is on{cap}, waiting for the upscaler's frames."),
+        };
+    }
     let asked = asked();
     if asked == 0 {
         return String::new();
+    }
+    if ASKED_GENERATOR.load(Relaxed) == XESS {
+        return "Intel XeSS frame generation starts with the game: restart it. It needs libxess_fg.dll and libxell.dll in bin\\xess (the launcher's Checks page fetches them) and the layer's upscaler (DLSS or FSR) on.".to_owned();
     }
     if let Some(said) = crate::slfg::status() {
         return said;
@@ -353,8 +379,13 @@ fn asked() -> u32 {
 }
 
 /// The generator asked for, and the count asked for within what it offers.
+/// None of the layer's own with XeSS asked for: that is Intel's swap chain
+/// ([`crate::xefg`]), taken at the start, never stood in for.
 fn wanted() -> (Generator, u32) {
     let generator = chosen();
+    if ASKED_GENERATOR.load(Relaxed) == XESS {
+        return (generator, 0);
+    }
     match offered_by(generator) {
         Ok(most) if can(generator) => (generator, asked().min(most)),
         _ => (generator, 0),
@@ -591,7 +622,7 @@ fn dlssg_version() -> String {
 
 #[cfg(test)]
 mod dlssg_version_tests {
-    use super::{NO_UPSCALER, count_note, dlssg_version, dlssg_version_said, file_version, models_place, no_upscaler};
+    use super::{NO_UPSCALER, XESS, count_note, xess_multiplier, dlssg_version, dlssg_version_said, file_version, models_place, no_upscaler};
 
     /// A `VS_FIXEDFILEINFO` up to its file version.
     fn fixed(structure: u32, version: [u16; 4]) -> Vec<u8> {
@@ -605,6 +636,19 @@ mod dlssg_version_tests {
         .into_iter()
         .flat_map(u32::to_le_bytes)
         .collect()
+    }
+
+    #[test]
+    fn xess_takes_the_frames_asked_for_as_its_multiplier_and_only_as_the_generator() {
+        assert_eq!(xess_multiplier(XESS, 1), 2);
+        assert_eq!(xess_multiplier(XESS, 3), 4);
+        // Off, or past what Intel's swap chain takes.
+        assert_eq!(xess_multiplier(XESS, 0), 0);
+        assert_eq!(xess_multiplier(XESS, 4), 0);
+        // Another generator, or the default.
+        for generator in [0, 1, 2, 3, 4] {
+            assert_eq!(xess_multiplier(generator, 1), 0, "{generator}");
+        }
     }
 
     /// #4191: with no `fsr\` folder the menu said only that the layer does
@@ -922,8 +966,9 @@ pub(crate) const CARD_INPUTS: &str = "layer: frame generation's copies of depth 
 /// `title_list`: the frame's depth and motion vectors are copied where the
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
-    // Streamline's frame generation (`crate::slfg`) tags the same copies.
-    if generated_each() == 0 && !(crate::slfg::live() && asked() != 0) {
+    // Streamline's frame generation (`crate::slfg`) and Intel's swap chain
+    // (`crate::xefg`) tag the same copies.
+    if generated_each() == 0 && !(crate::slfg::live() && asked() != 0) && !crate::xefg::presents() {
         return;
     }
     let _zone = vcrr_tracy::zone!("frame generation: copy the frame's inputs");
@@ -2266,6 +2311,43 @@ mod give_up_tests {
         assert_eq!(lines[1], "  to try: another model");
     }
 }
+
+/// What XeSS frame generation ([`crate::xefg`]) takes of the frame the title presents next.
+pub(crate) struct XefgInputs {
+    pub(crate) depth: ID3D12Resource,
+    pub(crate) vectors: ID3D12Resource,
+    pub(crate) vectors_size: [u32; 2],
+    pub(crate) vectors_scale: [f32; 2],
+    pub(crate) jitter: [f32; 2],
+    pub(crate) reset: bool,
+    pub(crate) depth_inverted: bool,
+    pub(crate) vectors_jittered: bool,
+    pub(crate) vectors_at_output: bool,
+    /// The world to camera space and camera to clip space, without jitter.
+    pub(crate) camera: Option<([[f32; 4]; 4], [[f32; 4]; 4])>,
+}
+
+/// The inputs of the last frame submitted, taken. Our copies rest in
+/// [`XEFG_INPUT_STATE`] between lists.
+pub(crate) fn take_for_xefg() -> Option<XefgInputs> {
+    let i = held(&SUBMITTED).take()?;
+    let camera = i.camera.as_ref().and_then(|c| View::of(c, &i)).map(|v| (single(&v.from_world), single(&v.to_clip)));
+    Some(XefgInputs {
+        depth: i.copies.depth.clone(),
+        vectors: i.copies.vectors.clone(),
+        vectors_size: i.vectors_size,
+        vectors_scale: i.vectors_scale,
+        jitter: i.jitter,
+        reset: i.reset,
+        depth_inverted: i.depth_inverted,
+        vectors_jittered: i.vectors_jittered,
+        vectors_at_output: i.vectors_at_output,
+        camera,
+    })
+}
+
+/// The state our input copies rest in between lists.
+pub(crate) const XEFG_INPUT_STATE: D3D12_RESOURCE_STATES = INPUT_REST;
 
 /// Inputs gathered so far are let go: no present takes them.
 fn forget_inputs() {

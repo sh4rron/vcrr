@@ -478,6 +478,7 @@ async fn checks(app: State<'_, Arc<App>>) -> Res<Vec<checks::Check>> {
         let heap = if app.hw.nvidia { app.heap() } else { heap::Heap::NotNvidia };
         let (_, problems) = app.options();
         let adapter = app.last_adapter();
+        let xess_chosen = app.title_ini().and_then(|ini| title::get(&ini, "frame_generator")).is_some_and(|v| v.eq_ignore_ascii_case("xess"));
         checks::all(&checks::Seen {
             vcrr_found: app.places.vcrr.is_some(),
             game: game.as_ref(),
@@ -488,6 +489,7 @@ async fn checks(app: State<'_, Arc<App>>) -> Res<Vec<checks::Check>> {
             power: &power,
             last_adapter: adapter.as_deref(),
             options: &problems,
+            xess_chosen,
         })
     })
     .await

@@ -193,6 +193,7 @@ STRINGS.en = {
   'check.streamline.ok.d': 'Frame generation and Reflex can load.',
   'check.streamline.warn': 'Streamline is missing',
   'check.streamline.warn.d': 'Frame generation stays off without bin\\streamline.',
+  'check.xess.ok': 'XeSS in place', 'check.xess.ok.d': 'Intel\'s XeSS frame generation can load.', 'check.xess.warn': 'XeSS is missing', 'check.xess.warn.d': 'XeSS frame generation is chosen in F10 but bin\\xess has no libxess_fg.dll or libxell.dll.',
   'check.fsr.ok': 'FSR in place',
   'check.fsr.ok.d': 'bin\\fsr is next to vcrr.exe.',
   'check.fsr.bad': 'FSR is missing',

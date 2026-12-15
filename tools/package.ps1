@@ -31,7 +31,7 @@ if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') { throw "-Version: MA
 
 $shaders = Join-Path $repo 'target\shader-replace'
 $runtimeFiles = 'SDL3.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'D3D12\D3D12Core.dll', 'D3D12\d3d12SDKLayers.dll'
-# NVIDIA's and AMD's libraries, as libraries.ps1 names and pins them.
+# NVIDIA's, AMD's and Intel's libraries, as libraries.ps1 names and pins them.
 . (Join-Path $repo 'package\bin\libraries.ps1')
 foreach ($set in Get-LibrarySets) {
     foreach ($file in $set.files.Keys) {
@@ -42,9 +42,10 @@ foreach ($set in Get-LibrarySets) {
             $hash = (Get-FileHash -LiteralPath $at -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($hash -ne $pin) { throw "$at is not the published file (sha256 $hash, not $pin)" }
         } else {
+            # An archive's files: signed by their maker (libraries.ps1's signer).
             $sig = Get-AuthenticodeSignature -LiteralPath $at
-            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'CN=NVIDIA Corporation') {
-                throw "$at has no valid NVIDIA signature ($($sig.Status))"
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch "CN=$([regex]::Escape($set.signer))") {
+                throw "$at has no valid signature of $($set.signer) ($($sig.Status))"
             }
         }
         $runtimeFiles += "$($set.name)\$file"

@@ -180,6 +180,7 @@ STRINGS.id = {
   'check.streamline.ok.d': 'Frame generation dan Reflex bisa dimuat.',
   'check.streamline.warn': 'Streamline tidak ada',
   'check.streamline.warn.d': 'Frame generation tidak aktif tanpa bin\\streamline.',
+  'check.xess.ok': 'XeSS tersedia', 'check.xess.ok.d': 'Frame generation XeSS dari Intel bisa dimuat.', 'check.xess.warn': 'XeSS tidak ada', 'check.xess.warn.d': 'Frame generation XeSS dipilih di F10, tapi bin\\xess tidak berisi libxess_fg.dll atau libxell.dll.',
   'check.fsr.ok': 'FSR terpasang',
   'check.fsr.ok.d': 'bin\\fsr ada di samping vcrr.exe.',
   'check.fsr.bad': 'FSR tidak ada',
