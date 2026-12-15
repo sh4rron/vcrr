@@ -71,6 +71,8 @@ fn source_commit() {
 mod shader_sources;
 #[path = "build_support/dxc_path.rs"]
 mod dxc_path;
+#[path = "build_support/icon_res.rs"]
+mod icon_res;
 use shader_sources::source_files;
 
 fn main() {
@@ -87,6 +89,11 @@ fn main() {
         // its first use, after `agility::choose` set it in `main`.
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:d3d12.dll");
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
+        // VCRR's logo as the program's icon (Explorer, the taskbar, the window).
+        let manifest = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+        let res = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("vcrr-icon.res");
+        std::fs::write(&res, icon_res::icon_res(&manifest.join("../../docs/assets/icon"))).expect("writing vcrr-icon.res");
+        println!("cargo:rustc-link-arg-bins={}", res.display());
     }
     replacements();
 }

@@ -15912,9 +15912,9 @@ impl Meter {
                 }
             }
         }
-        // The window is VCRR's: its name, the build, and the frame rate (the title's own name
-        // is not kept).
-        let caption = self.caption.get_or_insert_with(|| "VCRR".encode_utf16().collect());
+        // The window is VCRR's: its name and author, the build, and the frame rate (the title's
+        // own name is not kept).
+        let caption = self.caption.get_or_insert_with(|| WINDOW_NAME.encode_utf16().collect());
         let text = format!(" | {} | {fps:.0} fps | {ms:.1} ms | {draws:.0} draws", build_name());
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
@@ -15928,11 +15928,16 @@ impl Meter {
             let _ = std::thread::Builder::new()
                 .name("vcrr-caption".into())
                 .spawn(|| {
+                    let mut iconed = 0usize;
                     loop {
                         let next = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take();
                         match next {
                             // SAFETY: a window handle and a NUL-terminated text.
                             Some((hwnd, text)) => unsafe {
+                                if hwnd != iconed {
+                                    set_program_icon(HWND(hwnd as *mut _));
+                                    iconed = hwnd;
+                                }
                                 let _ = SetWindowTextW(HWND(hwnd as *mut _), PCWSTR(text.as_ptr()));
                             },
                             None => std::thread::sleep(std::time::Duration::from_millis(100)),
@@ -15940,6 +15945,33 @@ impl Meter {
                     }
                 });
         });
+    }
+}
+
+/// The window's name: VCRR and its author.
+pub const WINDOW_NAME: &str = "VCRR by sh4rron";
+
+/// Gives the window the program's own icon (resource 1, VCRR's logo, linked in by
+/// `apps/vcrr/build.rs`), large and small, so the taskbar and the title bar show it rather
+/// than a blank one. Nothing happens in an executable without that icon.
+///
+/// # Safety
+/// `hwnd` is a window; this waits for its thread to take the messages.
+unsafe fn set_program_icon(hwnd: HWND) {
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON, SM_CXSMICON,
+        SendMessageW, WM_SETICON,
+    };
+    // SAFETY: our own module, an integer resource id, and a window handle.
+    unsafe {
+        let Ok(module) = GetModuleHandleW(None) else { return };
+        for (which, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
+            let size = GetSystemMetrics(metric);
+            if let Ok(icon) = LoadImageW(Some(module.into()), PCWSTR(1 as _), IMAGE_ICON, size, size, LR_DEFAULTCOLOR) {
+                SendMessageW(hwnd, WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon.0 as isize)));
+            }
+        }
     }
 }
 
@@ -19775,7 +19807,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("vcrr"),
+            w!("VCRR by sh4rron"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

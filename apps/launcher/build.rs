@@ -1,5 +1,5 @@
 //! Packs the launcher's icon, VCRR's logo (`docs/assets/vcrr-logo.webp`) on a dark rounded
-//! square, from `art/icon-<size>.png` into `icons/icon.ico` before `tauri-build` embeds it.
+//! square, from `docs/assets/icon/icon-<size>.png` into `icons/icon.ico` before `tauri-build` embeds it.
 //! The .ico holds the PNGs as they are (Windows Vista and later read PNG entries).
 //! `icons/` is git-ignored.
 
@@ -13,7 +13,7 @@ fn main() {
     let dir = root.join("icons");
     std::fs::create_dir_all(&dir).expect("creating icons/");
     let pngs = SIZES.map(|s| {
-        let path = root.join("art").join(format!("icon-{s}.png"));
+        let path = root.join("../../docs/assets/icon").join(format!("icon-{s}.png"));
         println!("cargo:rerun-if-changed={}", path.display());
         std::fs::read(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()))
     });
