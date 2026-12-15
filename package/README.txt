@@ -2,6 +2,8 @@ VCRR (Velocity Core Render Runtime): runs the game's Xbox Series files on a Wind
 You need your own copy of the game's files; this package carries none of them.
 Source, issues and documentation: https://github.com/sh4rron/vcrr
 
+0. vcrr-launcher.exe  the easiest way: finds the game's folder, checks the PC, picks settings,
+                   prepares the graphics once, then Play. The .cmd files below still work.
 1. series-x.cmd    starts the game; it sees an Xbox Series X.
    series-s.cmd    the same, as an Xbox Series S: less video memory, the better pick for 8 GB cards.
                    The first launch asks for the game's folder (the one with

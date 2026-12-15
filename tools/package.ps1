@@ -4,7 +4,7 @@
 #   tools\package.ps1 -Version 0.1.0 -Runtime <folder>
 #
 # The zip holds package\ (launchers, scripts, options.ini, README.txt), LICENSE as LICENSE.txt,
-# BUILD.txt (the commit), and in bin\: vcrr.exe (-Exe, default target\fast\vcrr.exe), the compiled
+# BUILD.txt (the commit), vcrr-launcher.exe (-Launcher, default target\fast\vcrr-launcher.exe) at the top, and in bin\: vcrr.exe (-Exe, default target\fast\vcrr.exe), the compiled
 # replacement shaders (target\shader-replace, made by the build) and the redistributable runtime
 # taken from -Runtime: SDL3.dll, the Visual C++ runtime (vcruntime140.dll, vcruntime140_1.dll,
 # msvcp140.dll), the Agility SDK's D3D12\ (D3D12Core.dll, d3d12SDKLayers.dll), and NVIDIA's and
@@ -19,11 +19,14 @@
 param(
     [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)][string]$Runtime,
-    [string]$Exe
+    [string]$Exe,
+    [string]$Launcher
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 if (-not $Exe) { $Exe = Join-Path $repo 'target\fast\vcrr.exe' }
+if (-not $Launcher) { $Launcher = Join-Path $repo 'target\fast\vcrr-launcher.exe' }
+if (-not (Test-Path -LiteralPath $Launcher)) { throw "missing: $Launcher (cargo build --profile fast -p vcrr-launcher)" }
 if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') { throw "-Version: MAJOR.MINOR.PATCH, not $Version" }
 
 $shaders = Join-Path $repo 'target\shader-replace'
@@ -71,6 +74,7 @@ Copy-Item -Path (Join-Path $repo 'package\*') -Destination $stage -Recurse
 New-Item -ItemType Directory -Force (Join-Path $stage 'bin\D3D12'), (Join-Path $stage 'bin\shader-replace'), (Join-Path $stage 'bin\dlss'), (Join-Path $stage 'bin\streamline'), (Join-Path $stage 'bin\fsr') | Out-Null
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $stage 'LICENSE.txt')
 Copy-Item -LiteralPath $Exe -Destination (Join-Path $stage 'bin\vcrr.exe')
+Copy-Item -LiteralPath $Launcher -Destination (Join-Path $stage 'vcrr-launcher.exe')
 Copy-Item -Path (Join-Path $shaders '*') -Destination (Join-Path $stage 'bin\shader-replace') -Recurse
 foreach ($f in $runtimeFiles) { Copy-Item -LiteralPath (Join-Path $Runtime $f) -Destination (Join-Path $stage "bin\$f") }
 
