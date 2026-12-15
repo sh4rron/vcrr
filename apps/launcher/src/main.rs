@@ -140,7 +140,6 @@ impl App {
         let mut env = vec![
             ("VCRR_CACHE_DIR".to_string(), path(self.places.cache())),
             ("VCRR_DATA_DIR".to_string(), path(o.data_folder(here))),
-            ("VCRR_FRAME_RATE".to_string(), o.frame_rate.clone()),
             ("VCRR_DLSS_PATH".to_string(), path(self.places.bin.join("dlss"))),
             ("VCRR_FSR_PATH".to_string(), path(self.places.bin.join("fsr"))),
             ("VCRR_DISPLAY_MODE".to_string(), "borderless".to_string()),
@@ -286,7 +285,12 @@ fn init(app: State<'_, Arc<App>>) -> Init {
         package: app.scrub(&app.places.here.to_string_lossy()),
         title: app.title_ini().map(|ini| {
             let get = |k: &str| title::get(&ini, k).unwrap_or_else(|| "default".into());
-            json!({ "upscaler": get("upscaler"), "upscaler_mode": get("upscaler_mode"), "frame_generation": get("frame_generation") })
+            json!({
+                "upscaler": get("upscaler"),
+                "upscaler_mode": get("upscaler_mode"),
+                "frame_generation": get("frame_generation"),
+                "frame_rate": get("frame_rate"),
+            })
         }),
     }
 }
@@ -316,6 +320,13 @@ fn set_option(app: State<'_, Arc<App>>, key: String, value: String) -> Res<optio
     };
     if !ok {
         return Err("bad-option".into());
+    }
+    if key == "frame_rate" {
+        // The title's settings.ini, the line F10 shows and changes too (at once, no frame reset):
+        // one place for it, and no variable that would fix it against the menu.
+        let ini = app.title_ini().ok_or_else(|| "no-game".to_string())?;
+        title::set(&ini, "picture", &[("frame_rate", value.as_str())]).map_err(err)?;
+        return Ok(app.options().0);
     }
     options::set(&app.places.options_ini(), &key, &value).map_err(err)?;
     Ok(app.options().0)

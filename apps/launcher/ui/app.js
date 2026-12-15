@@ -468,7 +468,7 @@ function renderHome() {
     [t('f.preset'), presetName()],
     [t('f.console'), (S.settings.safer || S.settings.console === 'series-s') ? 'Xbox Series S' : 'Xbox Series X'],
     [t('f.res'), res],
-    [t('f.fps'), t('fps', o.frame_rate || '60')],
+    [t('f.fps'), t('fps', fpsNow())],
     [t('f.up'), hw.nvidia ? 'NVIDIA DLSS' : 'AMD FSR'],
   ];
   if (S.settings.safer) facts.push([t('f.safer'), t('on')]);
@@ -646,7 +646,7 @@ function renderSettings() {
   res.innerHTML = [['default', t('st.res.default')], ...S.init.resolutions.map(r => [r, r.replace('x', ' × ')])]
     .map(([v, l]) => `<option value="${v}"${v === o.resolution ? ' selected' : ''}>${esc(l)}</option>`).join('');
   res.onchange = () => setOpt('resolution', res.value);
-  seg($('seg-fps'), ['30', '40', '60'].map(v => [v, v]), o.frame_rate, v => setOpt('frame_rate', v));
+  seg($('seg-fps'), ['30', '40', '60'].map(v => [v, v]), fpsNow(), v => setOpt('frame_rate', v));
   const sw = (id, on, fn) => { const b = $(id); b.setAttribute('aria-checked', on ? 'true' : 'false'); b.onclick = () => fn(!on); };
   sw('sw-safer', s.safer, async on => { S.settings = await invoke('set_safer', { on }); renderSettings(); renderHome(); });
   sw('sw-intro', s.intro, async on => { await saveSettings({ intro: on }); renderSettings(); });
@@ -660,8 +660,17 @@ function renderSettings() {
   $('pkg-path').textContent = S.init.package;
   invoke('play_command').then(c => { $('cmd').textContent = c; });
 }
+// The frame rate is the title's settings.ini line, F10's too: the title's own 30 until one is picked.
+function fpsNow() {
+  const v = S.init.title && S.init.title.frame_rate;
+  return v && v !== 'default' ? v : '30';
+}
 async function setOpt(key, value) {
-  try { S.options = await invoke('set_option', { key, value }); toast(t('saved')); } catch (e) { toast(t('error.bad-option')); }
+  try {
+    S.options = await invoke('set_option', { key, value });
+    if (key === 'frame_rate') S.init.title = Object.assign({}, S.init.title, { frame_rate: value });
+    toast(t('saved'));
+  } catch (e) { toast(t(e === 'no-game' ? 'error.no-game' : 'error.bad-option')); }
   renderSettings(); renderHome();
 }
 function fillLangs(sel) {

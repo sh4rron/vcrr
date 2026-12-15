@@ -38,7 +38,8 @@ Get-ChildItem env:VCRR_* | ForEach-Object { $shell[$_.Name] = $_.Value }
 Get-ChildItem env:VCRR_*, env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
 $env:VCRR_CACHE_DIR = Join-Path $here 'cache'
 $env:VCRR_DATA_DIR = Resolve-DataDir $opt['data_dir'] $here
-$env:VCRR_FRAME_RATE = $opt['frame_rate']
+# A number in options.ini fixes the frame rate; default leaves it to F10, which changes it at once.
+if ($opt['frame_rate'] -ne 'default') { $env:VCRR_FRAME_RATE = $opt['frame_rate'] }
 # The output size the game renders at; without the variable the game keeps the one its settings hold.
 if ($opt['resolution'] -ne 'default') { $env:VCRR_RESOLUTION = $opt['resolution'] }
 # DLSS's and FSR's libraries, where configure.cmd put them. Streamline's folder is bin\streamline,

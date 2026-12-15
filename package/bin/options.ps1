@@ -4,7 +4,7 @@
 #
 # The file is `key = value` lines; `;` or `#` starts a comment. A key left out has the value here.
 # It is read and written as UTF-8, so a folder's name keeps its characters.
-$OptionDefaults = [ordered]@{ game_dir = ''; data_dir = 'default'; frame_rate = '30'; resolution = 'default'; stream_budget = 'default' }
+$OptionDefaults = [ordered]@{ game_dir = ''; data_dir = 'default'; frame_rate = 'default'; resolution = 'default'; stream_budget = 'default' }
 # The keys that name a folder: their value is the rest of the line as written, case kept.
 $FolderOptions = 'game_dir', 'data_dir'
 # The output sizes the game has a display mode for: what the program's VCRR_RESOLUTION takes.
@@ -27,8 +27,8 @@ function Read-Options([string]$Ini) {
             $opt[$k] = $v
         }
     }
-    if ($opt['frame_rate'] -notin '30', '40', '60') {
-        throw "${Ini}: frame_rate is 30, 40 or 60, not $($opt['frame_rate'])"
+    if ($opt['frame_rate'] -notin 'default', '30', '40', '60') {
+        throw "${Ini}: frame_rate is default, 30, 40 or 60, not $($opt['frame_rate'])"
     }
     if ($opt['resolution'] -ne 'default' -and $opt['resolution'] -notin $Resolutions) {
         throw "${Ini}: resolution is default or one of $($Resolutions -join ', '), not $($opt['resolution'])"

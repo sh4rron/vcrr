@@ -215,7 +215,7 @@ mod tests {
         let hw = Hardware { ram_gb: 15.8, driver_major: Some(551), driver: "551.86".into(), laptop: false, ..rig() };
         let l = libs(&["dlss", "streamline"]);
         let power = Power::default();
-        let bad_options = vec!["frame_rate is 30, 40 or 60, not 45".to_string()];
+        let bad_options = vec!["frame_rate is default, 30, 40 or 60, not 45".to_string()];
         let checks = all(&Seen {
             vcrr_found: false,
             game: None,

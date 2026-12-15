@@ -35,7 +35,7 @@ impl Default for Options {
         Options {
             game_dir: String::new(),
             data_dir: "default".into(),
-            frame_rate: "60".into(),
+            frame_rate: "default".into(),
             resolution: "default".into(),
             stream_budget: "default".into(),
         }
@@ -60,8 +60,8 @@ impl Options {
     /// The problems `options.ps1` would refuse the file for (empty: it starts).
     pub fn problems(&self) -> Vec<String> {
         let mut out = Vec::new();
-        if !FRAME_RATES.contains(&self.frame_rate.as_str()) {
-            out.push(format!("frame_rate is 30, 40 or 60, not {}", self.frame_rate));
+        if self.frame_rate != "default" && !FRAME_RATES.contains(&self.frame_rate.as_str()) {
+            out.push(format!("frame_rate is default, 30, 40 or 60, not {}", self.frame_rate));
         }
         if self.resolution != "default" && !RESOLUTIONS.contains(&self.resolution.as_str()) {
             out.push(format!("resolution is default or one of {}, not {}", RESOLUTIONS.join(", "), self.resolution));
@@ -216,6 +216,17 @@ mod tests {
         assert!(text.ends_with("resolution = 2560x1440\r\n"));
         assert_eq!(read(&ini).0.game_dir, r"E:\Ünïcode Games\Copy");
         assert!(set(&ini, "nope", "1").is_err());
+    }
+
+    #[test]
+    fn the_frame_rate_is_left_to_the_game_menu_by_default() {
+        let mut o = Options::default();
+        assert_eq!(o.frame_rate, "default");
+        assert!(o.problems().is_empty());
+        o.frame_rate = "60".into();
+        assert!(o.problems().is_empty());
+        o.frame_rate = "45".into();
+        assert_eq!(o.problems().len(), 1);
     }
 
     #[test]
