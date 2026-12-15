@@ -40,6 +40,7 @@ cbuffer Params : register(b0) {
     float paper_white_nits;
     uint flags;
     float bar_u_scale;
+    float bar_v_scale;
 };
 struct Corner {
     float4 at : SV_Position;
@@ -63,16 +64,30 @@ float3 linear_to_pq(float3 nits) {
     return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);
 }
 float4 texel(Corner c) : SV_Target {
-    // bar_u_scale != 0: a 16:9 interface plane over a native output of
-    // another aspect, drawn over the whole width. The plane's 16:9 area is
-    // the middle: on a taller output (16:10) its sides are cropped; on a
-    // wider one (21:9, 32:9), past it only the rows that are opaque black at
-    // both of the plane's edges (a cinematic's bars) go on, so the bars span
-    // the output (issue #1266). A row black at one edge only is left out, so
-    // a dark texel at one edge cannot paint a line across that side.
+    // bar_u_scale != 0: a 16:9 interface plane over a wider native output
+    // (21:9, 32:9), drawn over the whole width with its 16:9 area the middle:
+    // past it only the rows that are opaque black at both of the plane's
+    // edges (a cinematic's bars) go on, so the bars span the output (issue
+    // #1266). A row black at one edge only is left out, so a dark texel at
+    // one edge cannot paint a line across that side.
+    // bar_v_scale != 0: over a taller one (16:10), the whole plane fits the
+    // width, in the middle of the height: nothing of the interface is cut
+    // (the radar and the edges' text). Above and below it only the columns
+    // opaque black at the plane's nearest edge row (a cinematic's bars) go
+    // on, so the bars reach the output's edges; the rest shows the picture.
     float2 uv = c.uv;
     if (bar_u_scale != 0.0) {
         uv.x = (uv.x - 0.5) * bar_u_scale + 0.5;
+    }
+    if (bar_v_scale != 0.0) {
+        uv.y = (uv.y - 0.5) * bar_v_scale + 0.5;
+        if (uv.y < 0.0 || uv.y > 1.0) {
+            float4 e = plane.SampleLevel(stretch, float2(saturate(uv.x), uv.y < 0.0 ? 0.0 : 1.0), 0);
+            if (e.a < 0.90 || max(e.r, max(e.g, e.b)) > 0.03) {
+                discard;
+            }
+            uv.y = saturate(uv.y);
+        }
     }
     float4 col = plane.Sample(stretch, saturate(uv));
     if (uv.x < 0.0 || uv.x > 1.0) {
@@ -197,7 +212,7 @@ impl Pass {
                     Constants: D3D12_ROOT_CONSTANTS {
                         ShaderRegister: 0,
                         RegisterSpace: 0,
-                        Num32BitValues: 4,
+                        Num32BitValues: 5,
                     },
                 },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
@@ -362,24 +377,29 @@ pub(crate) fn aspect_viewport(buf: [u32; 2]) -> Option<D3D12_VIEWPORT> {
 }
 
 /// For a 16:9 interface plane (`plane`, its size) blended over a native
-/// output of `size`: the output's width over the width of its 16:9 area,
-/// the factor the pass's shader maps the plane's u with when it draws over
-/// the whole width. Above 1 (21:9, 32:9) the interface stays in the middle
-/// and only its opaque black rows, a cinematic's bars, go on to the sides
-/// (issue #1266); below 1 (16:10) the plane's sides are cropped, as the
-/// widened viewport this replaces did. 0 (the plane over the whole target)
-/// for a 16:9 output, a plane that is not 16:9, or an empty size.
-fn interface_u_scale(size: [u32; 2], plane: [u64; 2]) -> f32 {
+/// output of `size`: the factors the pass's shader maps the plane's u and v
+/// with. A wider output (21:9, 32:9): u, its width over the width of its
+/// 16:9 area; the interface stays in the middle and only its opaque black
+/// rows, a cinematic's bars, go on to the sides (issue #1266). A taller one
+/// (16:10): v, its height over the height of the 16:9 area at its width; the
+/// whole interface fits the width, in the middle (none of it is cropped, as
+/// the sides were before). 0 (the plane over the whole target) for a 16:9
+/// output, a plane that is not 16:9, or an empty size.
+fn interface_scales(size: [u32; 2], plane: [u64; 2]) -> [f32; 2] {
     if size[0] == 0 || size[1] == 0 || plane[1] == 0 || plane[0] * 9 != plane[1] * 16 {
-        return 0.0;
+        return [0.0; 2];
     }
-    if u64::from(size[0]) * 9 == u64::from(size[1]) * 16 {
-        return 0.0;
+    let (wide, tall) = (u64::from(size[0]) * 9, u64::from(size[1]) * 16);
+    if wide > tall {
+        [size[0] as f32 / (size[1] as f32 * 16.0 / 9.0), 0.0]
+    } else if wide < tall {
+        [0.0, size[1] as f32 / (size[0] as f32 * 9.0 / 16.0)]
+    } else {
+        [0.0; 2]
     }
-    size[0] as f32 / (size[1] as f32 * 16.0 / 9.0)
 }
 
-/// Whether the interface plane is mapped with [`interface_u_scale`]: a
+/// Whether the interface plane is mapped with [`interface_scales`]: a
 /// blended (interface) plane, no HUD layout of the user's, and the back
 /// buffer at the native output size vcrr chose (`VCRR_RESOLUTION`).
 fn maps_interface(blend: bool, hud_layout: bool, native: Option<(u32, u32)>, size: [u32; 2]) -> bool {
@@ -438,12 +458,12 @@ pub(crate) fn record(
             MinDepth: 0.0,
             MaxDepth: 1.0,
         });
-        let mut bar_u_scale = 0.0f32;
+        let mut scales = [0.0f32; 2];
         if maps_interface(blend, crate::hud_layout::active(), vcrr_core::NATIVE_OUTPUT.get().copied(), size) {
             let source = plane.GetDesc();
-            bar_u_scale = interface_u_scale(size, [source.Width, u64::from(source.Height)]);
+            scales = interface_scales(size, [source.Width, u64::from(source.Height)]);
         }
-        let constants = [exposure_mul.to_bits(), paper_white.to_bits(), flags, bar_u_scale.to_bits()];
+        let constants = [exposure_mul.to_bits(), paper_white.to_bits(), flags, scales[0].to_bits(), scales[1].to_bits()];
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
         if !blend && window_viewport.is_some() {
             list.ClearRenderTargetView(target, &[0.0, 0.0, 0.0, 1.0], None);
@@ -462,20 +482,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn interface_u_scale_widens_only_past_16_9() {
+    fn interface_scales_widen_past_16_9_and_fit_taller_outputs_whole() {
         // 32:9 and 21:9 native outputs: the 16:9 plane is the middle part.
-        assert_eq!(interface_u_scale([5120, 1440], [3840, 2160]), 2.0);
-        assert!((interface_u_scale([3440, 1440], [3840, 2160]) - 3440.0 / 2560.0).abs() < 1e-6);
+        assert_eq!(interface_scales([5120, 1440], [3840, 2160]), [2.0, 0.0]);
+        let [u, v] = interface_scales([3440, 1440], [3840, 2160]);
+        assert!((u - 3440.0 / 2560.0).abs() < 1e-6 && v == 0.0);
         // 16:9 outputs keep the plane over the whole target.
-        assert_eq!(interface_u_scale([3840, 2160], [3840, 2160]), 0.0);
-        assert_eq!(interface_u_scale([2560, 1440], [3840, 2160]), 0.0);
-        // A 16:10 output crops the plane's sides, as the widened viewport did.
-        assert!((interface_u_scale([1920, 1200], [3840, 2160]) - 0.9).abs() < 1e-6);
-        assert!((interface_u_scale([2560, 1600], [3840, 2160]) - 0.9).abs() < 1e-6);
+        assert_eq!(interface_scales([3840, 2160], [3840, 2160]), [0.0; 2]);
+        assert_eq!(interface_scales([2560, 1440], [3840, 2160]), [0.0; 2]);
+        // A 16:10 output fits the whole plane to its width, nothing cut.
+        for size in [[1920, 1200], [2560, 1600]] {
+            let [u, v] = interface_scales(size, [3840, 2160]);
+            assert!(u == 0.0 && (v - 1.0 / 0.9).abs() < 1e-5, "{size:?}");
+        }
         // A plane that is not 16:9, or an empty size, is left alone.
-        assert_eq!(interface_u_scale([5120, 1440], [5120, 1440]), 0.0);
-        assert_eq!(interface_u_scale([5120, 1440], [0, 0]), 0.0);
-        assert_eq!(interface_u_scale([0, 0], [3840, 2160]), 0.0);
+        assert_eq!(interface_scales([5120, 1440], [5120, 1440]), [0.0; 2]);
+        assert_eq!(interface_scales([5120, 1440], [0, 0]), [0.0; 2]);
+        assert_eq!(interface_scales([0, 0], [3840, 2160]), [0.0; 2]);
+    }
+
+    #[test]
+    fn the_pass_shaders_compile() {
+        use windows::core::s;
+        crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1")).unwrap();
+        crate::host::compile(SOURCE, s!("texel"), s!("ps_5_1")).unwrap();
     }
 
     #[test]

@@ -337,8 +337,11 @@ pub fn run(
     Ok(())
 }
 
+/// The output sizes outside the title's own 16:9 list made as they are (its display mode patched,
+/// [`crate::hooks::ultrawide_output`]): ultrawide 21:9 and 32:9, and 16:10. Another size would
+/// become one of the title's 16:9 modes and be stretched over the window.
 fn uses_native_ultrawide(size: (u32, u32)) -> bool {
-    matches!(size, (3440, 1440) | (3840, 1200) | (5120, 1440))
+    matches!(size, (3440, 1440) | (3840, 1200) | (5120, 1440) | (2560, 1600) | (1920, 1200))
 }
 
 #[cfg(test)]
@@ -352,6 +355,8 @@ fn native_ultrawide_modes_are_explicit_startup_choices() {
         ("3840x1200", (3840, 1200)),
         ("3440x1440", (3440, 1440)),
         ("5120x1440", (5120, 1440)),
+        ("2560x1600", (2560, 1600)),
+        ("1920x1200", (1920, 1200)),
     ] {
         let choice = setting.choices.iter().find(|c| c.text == label);
         assert_eq!(choice.map(|c| size_of(c.value)), Some(size), "{label}");

@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// The output sizes the game has a display mode for (`$Resolutions` in `options.ps1`).
-pub const RESOLUTIONS: [&str; 5] = ["3840x2160", "2560x1440", "1920x1080", "1664x936", "1280x720"];
+pub const RESOLUTIONS: [&str; 10] = [
+    "3840x2160", "5120x1440", "3440x1440", "3840x1200", "2560x1600", "2560x1440", "1920x1200", "1920x1080", "1664x936", "1280x720",
+];
 pub const FRAME_RATES: [&str; 3] = ["30", "40", "60"];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

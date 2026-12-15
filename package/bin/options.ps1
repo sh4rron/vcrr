@@ -8,7 +8,7 @@ $OptionDefaults = [ordered]@{ game_dir = ''; data_dir = 'default'; frame_rate = 
 # The keys that name a folder: their value is the rest of the line as written, case kept.
 $FolderOptions = 'game_dir', 'data_dir'
 # The output sizes the game has a display mode for: what the program's VCRR_RESOLUTION takes.
-$Resolutions = '3840x2160', '2560x1440', '1920x1080', '1664x936', '1280x720'
+$Resolutions = '3840x2160', '5120x1440', '3440x1440', '3840x1200', '2560x1600', '2560x1440', '1920x1200', '1920x1080', '1664x936', '1280x720'
 # The options of $Ini as a table by key, every value checked but the game's folder, which may not
 # be set yet: launch.ps1 and configure.ps1 look for the game in it.
 function Read-Options([string]$Ini) {
