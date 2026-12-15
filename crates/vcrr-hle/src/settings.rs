@@ -98,12 +98,19 @@ impl Opt {
     fn text(&self, pick: Pick) -> String {
         match pick {
             Some(i) => self.def.choices[i].text.to_owned(),
+            None if let Some(v) = self.def.ours_default() => format!("default ({})", self.number(v)),
             None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
             None => match self.title {
                 Some(v) => format!("title ({})", self.number(v)),
                 None => "title".to_owned(),
             },
         }
+    }
+
+    /// The value a menu pick hands the title at once: the choice, else
+    /// VCRR's own default, else the title's saved value.
+    fn live_value(&self, pick: Pick) -> Option<f64> {
+        pick.map(|i| self.def.choices[i].value).or(self.def.ours_default()).or(self.title)
     }
 
     /// Display text for the F10 overlay menu (localised, unlike [`Self::text`]).
@@ -1342,7 +1349,7 @@ unsafe fn hand_over(manager: usize) {
             lod_want(o.written());
         }
         if o.def.target.in_block()
-            && let Some(v) = pick.map(|i| o.def.choices[i].value).or(o.title)
+            && let Some(v) = o.live_value(pick)
         {
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
@@ -1919,6 +1926,10 @@ mod tests {
         let mut o = opt_with_title("frame_rate", 30.0);
         assert_eq!(o.written(), Some(60.0));
         assert_eq!(o.display_text(None), "default (60)");
+        assert_eq!(o.text(None), "default (60)");
+        // Back to default from the menu gives the title 60, not its saved 30.
+        assert_eq!(o.live_value(None), Some(60.0));
+        assert_eq!(opt_with_title("motion_blur", 1.0).live_value(None), Some(1.0));
         let thirty = o.def.choices.iter().position(|c| c.value == 30.0).unwrap();
         o.running = Some(thirty);
         assert_eq!(o.written(), Some(30.0));
