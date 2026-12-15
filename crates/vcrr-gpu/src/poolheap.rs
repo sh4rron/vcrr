@@ -132,7 +132,9 @@ const UNLIKE: usize = 4;
 const BUSY: usize = 5;
 const NO_HEAP: usize = 6;
 const REFUSED: usize = 7;
-const COUNTS: usize = 8;
+/// Layouts whose heaps were evicted when the title freed their reservation.
+const EVICTED: usize = 8;
+const COUNTS: usize = 9;
 static COUNT: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 /// Of the layout made last: members, the bytes of a host copy each, the
 /// heaps' bytes.
@@ -238,7 +240,13 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<(ID3D12Heap, u64)
         // the title freed: their heaps stay with what is still placed in
         // them.
         let live = crate::regions::pool_ranges();
-        s.layouts.retain(|l| l.placement == placement && live.contains(&l.range));
+        let (kept, gone): (Vec<Layout>, Vec<Layout>) =
+            std::mem::take(&mut s.layouts).into_iter().partition(|l| still_laid_out(l.range, l.placement, placement, &live));
+        s.layouts = kept;
+        for layout in gone {
+            // Evicted once the submissions in flight have run.
+            crate::host::retire(Evicted(layout.heaps));
+        }
         s.refused.retain(|r| r.2 == placement && live.contains(&(r.0, r.1)));
         if s.refused.contains(&(range.0, range.1, placement)) {
             return None;
@@ -268,9 +276,42 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<(ID3D12Heap, u64)
     Some((layout.heaps[place.heap].clone(), place.offset))
 }
 
+/// Whether a layout of `range` made for pool placement `made_for` stays: made for the placement
+/// now, of a reservation the title still has. Else its heaps are evicted ([`Evicted`]).
+fn still_laid_out(range: (usize, usize), made_for: u64, placement: u64, live: &[(usize, usize)]) -> bool {
+    made_for == placement && live.contains(&range)
+}
+
 enum Why {
     Busy,
     NoHeap,
+}
+
+/// The heaps of a layout whose reservation the title freed (at its frame reset), given back to
+/// the card's memory: evicted, not left to the last host copy in them. Every member of the
+/// reservation is gone by then, so no list the title may still submit names one of its copies;
+/// a list it recorded once and never resets nor releases holds a few, which kept a whole heap
+/// (about 500 MB at 1080p) on the card after each change of the upscaler or its mode, past the
+/// card's budget on 8 GB cards. The heap itself goes with its last copy, as before.
+struct Evicted(Vec<ID3D12Heap>);
+
+impl Drop for Evicted {
+    fn drop(&mut self) {
+        use windows::core::Interface;
+        let Some(host) = crate::host::host() else { return };
+        let pageables: Vec<Option<windows::Win32::Graphics::Direct3D12::ID3D12Pageable>> =
+            self.0.iter().map(|h| h.cast().ok()).collect();
+        // SAFETY: the heaps are alive (held here); nothing submitted from now on uses them.
+        match unsafe { host.device.Evict(&pageables) } {
+            Ok(()) => {
+                // SAFETY: plain descriptions of live heaps.
+                let bytes: u64 = self.0.iter().map(|h| unsafe { h.GetDesc() }.SizeInBytes).sum();
+                COUNT[EVICTED].fetch_add(1, Relaxed);
+                tracing::info!(mb = bytes >> 20, "alias pool: the heaps of a reservation the title freed were evicted");
+            }
+            Err(e) => tracing::warn!(error = %e, "alias pool: the heaps of a reservation the title freed could not be evicted"),
+        }
+    }
 }
 
 /// Which heap a resource of `desc` goes in on a host whose heaps hold one
@@ -481,7 +522,7 @@ pub(crate) fn report() {
          of {} members, {} MB with memory of its own each, {} MB in its heaps; host copies placed in a heap since the start: \
          {} textures, {} buffers; made with memory of their own: {} not in the layout (made after it), {} of another \
          description than laid out, {} whose placement the host refused (each expected 0); layouts put off because the \
-         pages' table was busy {}, heaps refused {}",
+         pages' table was busy {}, heaps refused {}; layouts evicted when the title freed them {}",
         u8::from(crate::cardmem::share_pool()),
         c[LAID_OUT],
         LAST[0].load(Relaxed),
@@ -494,5 +535,21 @@ pub(crate) fn report() {
         c[REFUSED],
         c[BUSY],
         c[NO_HEAP],
+        c[EVICTED],
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::still_laid_out;
+
+    #[test]
+    fn a_layout_stays_only_for_the_placement_now_and_a_reservation_the_title_has() {
+        let live = [(0x1000, 0x2000)];
+        assert!(still_laid_out((0x1000, 0x2000), 3, 3, &live));
+        // The title placed the pool again (its frame reset): the old layout's heaps go.
+        assert!(!still_laid_out((0x1000, 0x2000), 2, 3, &live));
+        // The title freed the reservation.
+        assert!(!still_laid_out((0x5000, 0x6000), 3, 3, &live));
+    }
 }
