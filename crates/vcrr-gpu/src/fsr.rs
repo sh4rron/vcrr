@@ -107,6 +107,59 @@ const AUTO_EXPOSURE: u32 = 1 << 5;
 
 static WITHOUT_AUTO_EXPOSURE: OnceLock<bool> = OnceLock::new();
 static PRE_EXPOSURE: OnceLock<Option<f32>> = OnceLock::new();
+static VERSION_OVERRIDE: OnceLock<Option<String>> = OnceLock::new();
+
+fn version_override() -> Option<&'static str> {
+    VERSION_OVERRIDE
+        .get_or_init(|| {
+            std::env::var("VCRR_FSR_VERSION")
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("auto"))
+        })
+        .as_deref()
+}
+
+/// Whether this adapter should allow FidelityFX's default FSR 4.x pick automatically.
+/// FidelityFX 2.4.0 lists FSR 4.1.2 on some RDNA 2/3 GPUs (such as RX 6800 XT) and even
+/// succeeds at `ffxCreateContext`, then crashes with `SetPipelineState(NULL)` in `amdxc64.dll`
+/// on the first dispatch. Only AMD RDNA 4 cards (RX 9000 / R9xxx) default to FSR 4.x; all
+/// other GPUs prefer 3.x (3.1.6) first unless overridden with `VCRR_FSR_VERSION`.
+fn supports_fsr4_by_default(is_amd: bool, adapter_name: Option<&str>) -> bool {
+    if !is_amd {
+        return false;
+    }
+    let Some(name) = adapter_name else { return false };
+    name.split(|c: char| !c.is_ascii_alphanumeric()).any(|tok| {
+        let b = tok.as_bytes();
+        // Matches RDNA 4 consumer/pro model tokens: 9070, 9060, R9700, etc. (not R9 290/390).
+        (b.len() == 4 && b[0] == b'9' && b[1..].iter().all(u8::is_ascii_digit))
+            || (b.len() == 5
+                && b[0].eq_ignore_ascii_case(&b'r')
+                && b[1] == b'9'
+                && b[2..].iter().all(u8::is_ascii_digit))
+    })
+}
+
+/// Chooses the preferred FidelityFX upscaler provider ID before falling back via `ffx::attempts`.
+fn pick_upscaler_version(
+    offered: &[(u64, String)],
+    is_amd: bool,
+    adapter_name: Option<&str>,
+    override_env: Option<&str>,
+) -> Option<u64> {
+    if let Some(raw) = override_env.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto")) {
+        let prefix = format!("{raw}.");
+        return offered
+            .iter()
+            .find(|(_, name)| name == raw || name.starts_with(&prefix))
+            .map(|(id, _)| *id);
+    }
+    if supports_fsr4_by_default(is_amd, adapter_name) {
+        return None;
+    }
+    offered.iter().find(|(_, name)| name.starts_with("3.")).map(|(id, _)| *id)
+}
 
 fn parse_without_auto_exposure(value: Option<&str>) -> bool {
     value.is_some_and(|value| {
@@ -163,11 +216,25 @@ pub fn ready(library: ffx::Library) -> bool {
 static RUNNING: [Mutex<Option<String>>; 2] = [const { Mutex::new(None) }; 2];
 
 /// The version that answers: the one the last context made runs, else the
-/// newest the runtime offers (the one it picks).
+/// preferred version the runtime offers.
 pub fn version(library: ffx::Library) -> Option<String> {
     let running = RUNNING[library as usize].lock().unwrap_or_else(|e| e.into_inner()).clone();
     running.or_else(|| {
-        if ready(library) { ffx::versions(library, ffx::CREATE_UPSCALE).into_iter().next().map(|v| v.1) } else { None }
+        if !ready(library) {
+            return None;
+        }
+        let offered = ffx::versions(library, ffx::CREATE_UPSCALE);
+        if library == ffx::Library::Amd {
+            let host = crate::host::host();
+            let is_amd = host.is_some_and(crate::host::Host::is_amd);
+            let adapter = host.and_then(crate::host::Host::adapter_description);
+            if let Some(id) = pick_upscaler_version(&offered, is_amd, adapter.as_deref(), version_override())
+                && let Some((_, name)) = offered.iter().find(|(v, _)| *v == id)
+            {
+                return Some(name.clone());
+            }
+        }
+        offered.into_iter().next().map(|v| v.1)
     })
 }
 
@@ -311,6 +378,14 @@ pub(crate) fn create(library: ffx::Library, desc: *const u8) -> (Context, u32) {
     } else {
         Vec::new()
     };
+    let asked = if library == ffx::Library::Amd {
+        let host = crate::host::host();
+        let is_amd = host.is_some_and(crate::host::Host::is_amd);
+        let adapter = host.and_then(crate::host::Host::adapter_description);
+        pick_upscaler_version(&offered, is_amd, adapter.as_deref(), version_override())
+    } else {
+        None
+    };
     let mut context: ffx::Context = std::ptr::null_mut();
     // (What the context takes of the card is in no pool of the account:
     // the system's figures around its making say it.)
@@ -321,8 +396,9 @@ pub(crate) fn create(library: ffx::Library, desc: *const u8) -> (Context, u32) {
     };
     memory("right before the upscaler's FidelityFX context is made");
     let mut result = ffx::ERROR;
-    // FSR 3.1 fallback where the runtime's default pick (e.g. FSR 4) is refused.
-    for pick in ffx::attempts(&offered, None) {
+    // Prefer FSR 3.x on non-RDNA4 GPUs (avoiding FidelityFX 2.4.0's 4.1.2 NULL PSO crash on RDNA 2/3),
+    // with automatic fallback across the offered providers.
+    for pick in ffx::attempts(&offered, asked) {
         let mut over = ffx::OverrideVersion {
             header: Header::new(ffx::OVERRIDE_VERSION),
             version_id: pick.unwrap_or(0),
@@ -801,5 +877,42 @@ mod tests {
         assert_eq!(prepared.stated[1], ffx::STATE_COMPUTE_READ);
         assert_eq!(prepared.stated[2], ffx::STATE_COMPUTE_READ);
         assert_eq!(prepared.stated[3], ffx::STATE_COMPUTE_READ);
+    }
+
+    #[test]
+    fn non_rdna4_amd_gpus_prefer_fsr3_over_fsr4_unless_overridden() {
+        use super::{pick_upscaler_version, supports_fsr4_by_default};
+
+        let offered = vec![
+            (0x412, "4.1.2".to_owned()),
+            (0x316, "3.1.6".to_owned()),
+            (0x234, "2.3.4".to_owned()),
+        ];
+
+        // RDNA 1/2/3, legacy R9, iGPUs, and non-AMD GPUs must prefer 3.1.6 over 4.1.2.
+        for (is_amd, name) in [
+            (true, Some("AMD Radeon RX 6800 XT")),
+            (true, Some("AMD Radeon RX 7900 XTX")),
+            (true, Some("AMD Radeon RX 5700 XT")),
+            (true, Some("AMD Radeon R9 390 Series")),
+            (true, Some("AMD Radeon(TM) 780M Graphics")),
+            (true, None),
+            (false, Some("NVIDIA GeForce RTX 4060 Laptop GPU")),
+        ] {
+            assert!(!supports_fsr4_by_default(is_amd, name), "name={name:?}");
+            assert_eq!(pick_upscaler_version(&offered, is_amd, name, None), Some(0x316), "name={name:?}");
+        }
+
+        // RDNA 4 cards (RX 9000 / R9700) allow FidelityFX default (FSR 4.1.2) with 3.1.6 fallback.
+        for name in ["AMD Radeon RX 9070 XT", "AMD Radeon RX 9060", "AMD Radeon AI PRO R9700"] {
+            assert!(supports_fsr4_by_default(true, Some(name)), "name={name}");
+            assert_eq!(pick_upscaler_version(&offered, true, Some(name), None), None, "name={name}");
+        }
+
+        // Explicit VCRR_FSR_VERSION overrides always win.
+        assert_eq!(pick_upscaler_version(&offered, true, Some("AMD Radeon RX 6800 XT"), Some("4")), Some(0x412));
+        assert_eq!(pick_upscaler_version(&offered, true, Some("AMD Radeon RX 9070 XT"), Some("3.1")), Some(0x316));
+        assert_eq!(pick_upscaler_version(&offered, true, Some("AMD Radeon RX 6800 XT"), Some("2")), Some(0x234));
+        assert_eq!(pick_upscaler_version(&offered, true, Some("AMD Radeon RX 6800 XT"), Some("auto")), Some(0x316));
     }
 }

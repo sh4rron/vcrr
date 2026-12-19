@@ -490,6 +490,7 @@ STRINGS.en = {
   'wn.031.vram8': "8 GB cards stream into at least 4000 MB, so textures stay sharp instead of falling back to blurry ones.",
   'wn.031.dlss': "DLSS asks for preset K at Quality, Balanced and DLAA (faster than M at those levels), M at Performance and L at Ultra Performance.",
   'wn.031.fg40': "RTX 40 cards now run frame generation 3x and 4x: NVIDIA’s runtime refused anything past 2x on them before.",
+  'wn.041.amdfsr': "AMD Radeon RX 6000 and 7000 (RDNA 2/3): FSR now selects FSR 3.1.6 by default instead of FSR 4.1.2, fixing the first-frame crash in amdxc64.dll. No shader re-preparation needed from v0.4.0.",
   'cm.tag.general': "General",
   'cm.tag.help': "Help",
   'cm.tag.bug': "Bug",

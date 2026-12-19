@@ -21595,6 +21595,13 @@ impl Host {
             .is_some_and(|d| d.VendorId == 0x8086)
     }
 
+    /// The DXGI adapter description string (e.g. `"AMD Radeon RX 6800 XT"`), if available.
+    pub(crate) fn adapter_description(&self) -> Option<String> {
+        let desc = unsafe { self.adapter.as_ref()?.GetDesc1() }.ok()?;
+        let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+        Some(String::from_utf16_lossy(&desc.Description[..len]))
+    }
+
     /// Whether the host device reports a Unified Memory Architecture (APU / integrated GPU).
     pub(crate) fn is_uma(&self) -> bool {
         static UMA: OnceLock<bool> = OnceLock::new();

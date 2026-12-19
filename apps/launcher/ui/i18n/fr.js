@@ -278,6 +278,7 @@ STRINGS.fr = {
   'wn.031.console': "La console choisie dans le launcher est toujours celle du jeu : un ancien choix du menu F10 ne l’emporte plus.",
   'wn.031.noprep': "Une mise à jour ne demande plus de préparer les graphismes si le traducteur de shaders n’a pas changé : mets à jour, puis joue.",
   'wn.031.fg40': "Les cartes RTX 40 font maintenant la génération d’images en 3x et 4x : le runtime de NVIDIA refusait tout au-delà de 2x.",
+  'wn.041.amdfsr': "AMD Radeon RX 6000 et 7000 (RDNA 2/3) : FSR choisit desormais FSR 3.1.6 par defaut au lieu de FSR 4.1.2, corrigeant le crash a la premiere image dans amdxc64.dll. Aucune repreparation des shaders depuis v0.4.0.",
   'cm.tag.general': "Général",
   'cm.tag.help': "Aide",
   'cm.tag.bug': "Bug",

@@ -289,6 +289,7 @@ STRINGS.es = {
   'wn.031.console': "La consola que eliges en el launcher es siempre la que usa el juego: una elección antigua del menú F10 ya no la reemplaza.",
   'wn.031.noprep': "Actualizar ya no pide preparar los gráficos de nuevo si el traductor de shaders no cambió: actualiza y juega.",
   'wn.031.fg40': "Las tarjetas RTX 40 ya generan fotogramas a 3x y 4x: antes el runtime de NVIDIA rechazaba todo por encima de 2x.",
+  'wn.041.amdfsr': "AMD Radeon RX 6000 y 7000 (RDNA 2/3): FSR ahora elige FSR 3.1.6 por defecto en lugar de FSR 4.1.2, corrigiendo el cierre en el primer fotograma en amdxc64.dll. No requiere repreparar shaders desde v0.4.0.",
   'cm.tag.general': "General",
   'cm.tag.help': "Ayuda",
   'cm.tag.bug': "Error",

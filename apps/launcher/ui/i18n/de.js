@@ -278,6 +278,7 @@ STRINGS.de = {
   'wn.031.console': "Die im Launcher gewählte Konsole ist immer die, die das Spiel nutzt: eine ältere Wahl im F10-Menü gewinnt nicht mehr.",
   'wn.031.noprep': "Ein Update verlangt keine neue Grafikvorbereitung mehr, wenn sich der Shader-Übersetzer nicht geändert hat: updaten und spielen.",
   'wn.031.fg40': "RTX-40-Karten schaffen jetzt Frame Generation 3x und 4x: NVIDIAs Laufzeit lehnte vorher alles über 2x ab.",
+  'wn.041.amdfsr': "AMD Radeon RX 6000 und 7000 (RDNA 2/3): FSR waehlt nun standardmaessig FSR 3.1.6 statt FSR 4.1.2 und behebt damit den Absturz im ersten Frame in amdxc64.dll. Von v0.4.0 ist keine neue Shader-Vorbereitung noetig.",
   'cm.tag.general': "Allgemein",
   'cm.tag.help': "Hilfe",
   'cm.tag.bug': "Fehler",

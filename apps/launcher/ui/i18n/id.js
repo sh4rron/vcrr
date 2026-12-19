@@ -471,6 +471,7 @@ STRINGS.id = {
   'wn.031.vram8': "Kartu 8 GB memakai minimal 4000 MB untuk streaming, jadi tekstur tetap tajam dan tidak jatuh ke versi buram.",
   'wn.031.dlss': "DLSS memakai preset K di Quality, Balanced dan DLAA (lebih cepat daripada M di level itu), M di Performance dan L di Ultra Performance.",
   'wn.031.fg40': "Kartu RTX 40 sekarang bisa frame generation 3x dan 4x: sebelumnya runtime NVIDIA menolak apa pun di atas 2x.",
+  'wn.041.amdfsr': "AMD Radeon RX 6000 dan 7000 (RDNA 2/3): FSR sekarang memilih FSR 3.1.6 secara default alih-alih FSR 4.1.2, memperbaiki crash pada frame pertama di amdxc64.dll. Tidak perlu prepare shader ulang dari v0.4.0.",
   'cm.tag.general': "Umum",
   'cm.tag.help': "Bantuan",
   'cm.tag.bug': "Bug",
