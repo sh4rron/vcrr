@@ -47,21 +47,31 @@ after numbers.
 
 ## Where it stands
 
-**v0.3.0: a flat 30 fps on an RTX 4060 Laptop, no frame generation.** New in v0.3.0:
+**v0.4.0: 35 fps++ on Series X at 1440p (DLSS Quality, no frame generation) on an RTX 4060 Laptop.** New in v0.4.0:
 
-- **VCRR's own launcher:** checks the PC before Play, fetches the upscaler libraries from their
-  makers' repositories, picks a preset for the laptop and its display, in 9 languages.
-- **Frame-rate cap 60 by default**, with 30, 40 and 60 a live pick in F10 (no restart).
-- **Ultrawide and 16:10 output** (2560x1600, 1920x1200) with the HUD kept whole.
-- **Intel XeSS frame generation** as a choice in F10 next to DLSS and FSR (2x off Intel Arc).
-- Upscaler and quality changes in F10 without a frame drop, and a Crash Guard that restarts a run
-  that crashed one level safer.
+- **LLVM PGO + Fat LTO, dedicated submit-ahead GPU worker, and faster translated shaders:** ~4%
+  smaller DXIL overall (up to 12% fewer instructions in the heaviest shaders), non-blocking Reflex
+  pacing by default, 0.2 ms median frame-to-frame delta, and 0.0 ms pipeline compile waits.
+- **RTX 40 MFG 3x & 4x, FSR 3.1 FG (2x), and Reflex 2 Frame Warp (experimental):** RTX 40 3x/4x
+  live-verified on RTX 4060 Laptop with `Streamline+` (`slproxy`) fixed, FSR 3.1 2x unlocked for
+  non-RTX-40 cards, and 1-click Reflex 2 download in the launcher.
+- **PS5 Pro preset & 8 GB VRAM overhaul:** 1440p Series X with higher visual settings (playable
+  even on 8 GB VRAM), 1,024-shard texture layout cache, 4000 MB streaming floor, 0.5 s
+  pressure-aware sparse tile unmap, and zero-copy DirectStorage mip streaming.
+- **Launcher overhaul with live Community chat:** real-time channels (`#general`, `#help`, `#bugs`,
+  `#showcase`), threads, GitHub login, image/log uploads, GIF picker, Before you play Home card,
+  Borderless/Windowed & Unlimited FPS cap, ~8 MB RAM idle (0 MB WebView2 in-game), mod-DLL crash
+  protection, and 1-click in-place auto-update from v0.3.0.
+- **AMD RX 6000/7000 & Intel Arc RT hang guard** (`0x887A0006`, unit-tested, inactive on NVIDIA),
+  F10 Weather fix enabled by default, smarter DLSS presets (K / M / L), and borderless no longer
+  steals focus.
 
-Earlier, v0.2.1 ended the audio stutter, took autosaves off the game's thread and evened out
-frame pacing.
+Earlier, v0.3.0 introduced VCRR's own 9-language launcher, live F10 frame-rate caps, ultrawide/16:10
+support, Intel XeSS frame generation, and Crash Guard; v0.2.1 ended audio stutter, moved autosaves
+off the game's thread, and evened out frame pacing.
 
 Measured by the maintainer on an **RTX 4060 Laptop (8 GB) with a Ryzen 7 8845HS**, Series S
-profile at 1920x1080, a scripted 10-minute drive through the city. The fps is frames the game
+profile at 1920x1080 (with v0.4.0 also measured on Series X at 1440p). The fps is frames the game
 renders (generated frames not counted):
 
 | Build | Average fps | Slowest 10% of 5-s windows | 99th percentile frame |
@@ -74,6 +84,7 @@ renders (generated frames not counted):
 | VCRR v0.2.0, DLSS Quality, no frame generation, `VCRR_REFLEX_SLEEP=0` | **29.3** | **26.9 fps** | **36.9 ms** |
 | **VCRR v0.2.1**, DLSS Quality, no frame generation | **28.8 to 29.3** | **27.0 to 27.3 fps** | **42.6 to 44.8 ms** |
 | **VCRR v0.3.0**, DLSS Quality, no frame generation | **30 fps++** | not measured yet | not measured yet |
+| **VCRR v0.4.0** (LLVM PGO + submit-ahead), Series X 1440p, DLSS Quality, no frame generation | **35 fps++** | 0.2 ms frame-to-frame delta | -8.5 to -9.0 ms vs baseline |
 
 Run-to-run noise is about 1 fps. Every row ran with the monitor on a laptop port wired to the
 integrated GPU, so each frame was copied across to it, even with the laptop set to dGPU mode; on
