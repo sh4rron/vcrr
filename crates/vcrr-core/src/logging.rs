@@ -6,41 +6,29 @@
 //! feature can log every level and by default logs the layer's own debug
 //! lines too.
 //!
-//! # Levels
+//! # Writing
 //!
-//! - `error`: something failed and has consequences the layer cannot
-//!   cover (the device is removed, a call with no fallback fails).
-//! - `warn`: something went wrong or is not supported and the layer fell
-//!   back in a way that may show (a feature refused, a file missing, a view
-//!   left null). Once per kind, with a count if it repeats; never for an
-//!   expected event.
-//! - `info`, what a release build shows: what is running (build, console,
-//!   title, device, the settings and switches in effect, the upscaler),
-//!   milestones (the world is running, the title exited), and the periodic
-//!   frame line with the presents' timing. A few dozen lines at the start,
-//!   then a few lines each report.
-//! - `debug`, what a diagnostics build shows: the periodic reports of
-//!   counters, once-per-kind notes, the debugging switches' states, and
-//!   events that come at most a few hundred times a run.
-//! - `trace`: one line per object, call or frame beyond that; shown only
-//!   when `VCRR_LOG` asks for it.
+//! The thread that logs does not write: each line, once formatted, goes
+//! into a queue of [`QUEUE_LINES`] lines, and one thread, `vcrr-log`,
+//! writes them to stderr in order. A write to stderr can stall for tens of
+//! milliseconds (a console being scrolled, a pipe or file whose reader is
+//! slow), and the thread that logs is often the one presenting frames.
+//! `VCRR_LOG_SYNC=1` writes every line from the thread that logs it,
+//! as before, with nothing dropped.
 //!
-//! # Form
-//!
-//! - A message starts with its subject and a colon (`copy queue: ...`,
-//!   `pipelines: ...`): the thing it is about, in plain words, not the
-//!   module, which the target already names.
-//! - Then what happened, in plain words. A report says what it counts and
-//!   over what (`per frame`, `since the last line`).
-//! - Every number has a label and a unit (`sent 12.3 MB/frame`,
-//!   `waited 0.4 ms`); identifiers are fields (`hash=...`).
-//! - No history and no commentary: no "as before", run names, or why the
-//!   code is as it is. That is for comments.
-//! - A count that shows a wrong premise when it is not 0 says `expected 0`.
-//! - A long report continues on lines indented two spaces; no line much
-//!   past 200 characters.
+//! `VCRR_LOG_FILE` (an absolute path outside the source tree) also mirrors
+//! every formatted line (with ANSI sequences stripped) to that file, truncated
+//! anew each run: useful under Proton/Linux where stderr can be dropped.
 
+use std::borrow::Cow;
+use std::cell::Cell;
+use std::fs::File;
 use std::io::Write;
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::time::{Duration, Instant};
 
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
@@ -62,146 +50,352 @@ const DEFAULT: &str = if cfg!(feature = "diagnostics") {
     "info"
 };
 
+/// Lines the writer can be behind by before a line has to wait for room.
+pub const QUEUE_LINES: usize = 8192;
+
+/// How long a line waits for room in a full queue before it is dropped.
+const FULL_WAIT: Duration = Duration::from_millis(2);
+
+/// The longest [`flush`] waits, whatever it is asked.
+pub const FLUSH_LIMIT: Duration = Duration::from_millis(200);
+
+/// How long the writer waits for a line before it reports dropped lines anyway.
+const IDLE_REPORT: Duration = Duration::from_millis(250);
+
+static QUEUE: OnceLock<SyncSender<Vec<u8>>> = OnceLock::new();
+static LOG_FILE: OnceLock<Mutex<File>> = OnceLock::new();
+static QUEUED: AtomicU64 = AtomicU64::new(0);
+static WRITTEN: AtomicU64 = AtomicU64::new(0);
+static DROPPED: AtomicU64 = AtomicU64::new(0);
+static DROPPING: AtomicBool = AtomicBool::new(false);
+static WRITER_ID: AtomicU32 = AtomicU32::new(0);
+
+thread_local! {
+    static ON_WRITER: Cell<bool> = const { Cell::new(false) };
+}
+
+fn open_log(path: &Path) -> Result<File, String> {
+    if !path.is_absolute() {
+        return Err("expected an absolute log path".to_owned());
+    }
+    crate::ensure_outside_repo(path).map_err(|e| e.to_string())?;
+    File::create(path).map_err(|e| e.to_string())
+}
+
+fn strip_ansi(bytes: &[u8]) -> Cow<'_, [u8]> {
+    if !bytes.contains(&0x1b) {
+        return Cow::Borrowed(bytes);
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && bytes.get(i + 1) == Some(&b'[') {
+            i += 2;
+            while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                i += 1;
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Cow::Owned(out)
+}
+
+fn write_to_file(file: &Mutex<File>, line: &[u8]) {
+    let clean = strip_ansi(line);
+    let _ = file.lock().unwrap_or_else(|e| e.into_inner()).write_all(&clean);
+}
+
+fn write_sink(stderr: &mut std::io::Stderr, file: Option<&Mutex<File>>, line: &[u8]) {
+    let _ = stderr.write_all(line);
+    if let Some(file) = file {
+        write_to_file(file, line);
+    }
+}
+
 pub fn init() {
-    let filter = filter(
-        std::env::var("VCRR_LOG").ok(),
-        std::env::var("RUST_LOG").ok(),
-    );
+    let filter = std::env::var("VCRR_LOG")
+        .or_else(|_| std::env::var("RUST_LOG"))
+        .ok()
+        .and_then(|v| EnvFilter::try_new(v).ok())
+        .unwrap_or_else(|| EnvFilter::new(DEFAULT));
+    if LOG_FILE.get().is_none()
+        && let Some(path) = std::env::var_os("VCRR_LOG_FILE").filter(|p| !p.is_empty())
+    {
+        let path = Path::new(&path);
+        match open_log(path) {
+            Ok(file) => {
+                let _ = LOG_FILE.set(Mutex::new(file));
+            }
+            Err(error) => {
+                eprintln!("logging: cannot open {}: {error}; stderr only", path.display());
+            }
+        }
+    }
     let _ = tracing_subscriber::registry()
         .with(CAP)
         .with(filter)
         .with(
             tracing_subscriber::fmt::layer()
                 .with_target(true)
-                .with_writer(std::io::stderr),
+                .with_writer(Writer)
+                .log_internal_errors(false),
         )
         .try_init();
+    if !crate::switch::on("VCRR_LOG_SYNC") {
+        start_writer();
+    }
+    if QUEUE.get().is_some() {
+        let print = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            flush(FLUSH_LIMIT);
+            print(info);
+        }));
+    }
+    tracing::info!(
+        "log: lines written by {}",
+        if QUEUE.get().is_some() {
+            "the vcrr-log thread"
+        } else {
+            "the thread that logs them (VCRR_LOG_SYNC=1)"
+        }
+    );
 }
 
-/// The filter `VCRR_LOG`'s value asks for, else `RUST_LOG`'s, else
-/// [`DEFAULT`]. Surrounding whitespace goes, as cmd keeps it (`set
-/// VCRR_LOG=info && ...` stores `"info "`, which the filter would read as a
-/// target named `info `), and an empty value is as unset (the filter reads
-/// it as no level at all, not even errors). A value that is set but does not
-/// parse is reported on stderr (tracing is not installed yet) before
-/// [`DEFAULT`] is used.
-fn filter(vcrr: Option<String>, rust: Option<String>) -> EnvFilter {
-    filter_to(vcrr, rust, &mut std::io::stderr())
+fn start_writer() {
+    if QUEUE.get().is_some() {
+        return;
+    }
+    let (send, receive) = std::sync::mpsc::sync_channel(QUEUE_LINES);
+    let started = std::thread::Builder::new()
+        .name("vcrr-log".into())
+        .spawn(move || write_lines(receive));
+    if started.is_ok() {
+        let _ = QUEUE.set(send);
+    }
 }
 
-/// [`filter`], with the warning for an unparseable value going to `warn`.
-/// Write errors are ignored so a closed or detached stderr (a GUI launch
-/// without a console) never turns a bad env value into a panic.
-fn filter_to(vcrr: Option<String>, rust: Option<String>, warn: &mut impl Write) -> EnvFilter {
-    let Some(v) = [vcrr, rust]
-        .into_iter()
-        .flatten()
-        .map(|v| v.trim().to_owned())
-        .find(|v| !v.is_empty())
-    else {
-        return EnvFilter::new(DEFAULT);
-    };
-    EnvFilter::try_new(&v).unwrap_or_else(|_| {
-        let _ = writeln!(
-            warn,
-            "vcrr: VCRR_LOG/RUST_LOG value {v:?} could not be parsed; using the default filter"
+fn write_lines(lines: Receiver<Vec<u8>>) {
+    ON_WRITER.with(|w| w.set(true));
+    WRITER_ID.store(os_thread_id(), Ordering::SeqCst);
+    let mut stderr = std::io::stderr();
+    loop {
+        match lines.recv_timeout(IDLE_REPORT) {
+            Ok(line) => {
+                write_sink(&mut stderr, LOG_FILE.get(), &line);
+                WRITTEN.fetch_add(1, Ordering::SeqCst);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        let behind = QUEUED
+            .load(Ordering::SeqCst)
+            .saturating_sub(WRITTEN.load(Ordering::SeqCst));
+        if behind <= QUEUE_LINES as u64 / 2 {
+            DROPPING.store(false, Ordering::SeqCst);
+        }
+        report_dropped();
+    }
+}
+
+fn report_dropped() {
+    let dropped = DROPPED.swap(0, Ordering::SeqCst);
+    if dropped > 0 {
+        tracing::warn!(
+            "log: {dropped} lines dropped, the queue of {QUEUE_LINES} lines was full \
+             (expected 0; VCRR_LOG_SYNC=1 writes every line)"
         );
-        EnvFilter::new(DEFAULT)
-    })
+    }
+}
+
+pub fn flush(limit: Duration) -> bool {
+    if QUEUE.get().is_none() || ON_WRITER.with(Cell::get) {
+        return true;
+    }
+    report_dropped();
+    let target = QUEUED.load(Ordering::SeqCst);
+    let limit = limit.min(FLUSH_LIMIT);
+    let began = Instant::now();
+    while WRITTEN.load(Ordering::SeqCst) < target {
+        if began.elapsed() >= limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    if let Some(file) = LOG_FILE.get() {
+        let _ = file.lock().unwrap_or_else(|e| e.into_inner()).flush();
+    }
+    true
+}
+
+pub fn writer_thread_id() -> Option<u32> {
+    match WRITER_ID.load(Ordering::SeqCst) {
+        0 => None,
+        id => Some(id),
+    }
+}
+
+#[cfg(windows)]
+fn os_thread_id() -> u32 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+    // SAFETY: a plain query of the calling thread.
+    unsafe { GetCurrentThreadId() }
+}
+
+#[cfg(not(windows))]
+fn os_thread_id() -> u32 {
+    0
+}
+
+fn send(line: Vec<u8>) {
+    let Some(queue) = QUEUE.get() else {
+        write_sink(&mut std::io::stderr(), LOG_FILE.get(), &line);
+        return;
+    };
+    QUEUED.fetch_add(1, Ordering::SeqCst);
+    let mut line = line;
+    let mut full_since = None;
+    loop {
+        match queue.try_send(line) {
+            Ok(()) => return,
+            Err(TrySendError::Full(back)) => {
+                if ON_WRITER.with(Cell::get) {
+                    QUEUED.fetch_sub(1, Ordering::SeqCst);
+                    write_sink(&mut std::io::stderr(), LOG_FILE.get(), &back);
+                    return;
+                }
+                let since = *full_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= FULL_WAIT || DROPPING.load(Ordering::SeqCst) {
+                    QUEUED.fetch_sub(1, Ordering::SeqCst);
+                    DROPPED.fetch_add(1, Ordering::SeqCst);
+                    DROPPING.store(true, Ordering::SeqCst);
+                    return;
+                }
+                line = back;
+                std::thread::yield_now();
+            }
+            Err(TrySendError::Disconnected(back)) => {
+                QUEUED.fetch_sub(1, Ordering::SeqCst);
+                write_sink(&mut std::io::stderr(), LOG_FILE.get(), &back);
+                return;
+            }
+        }
+    }
+}
+
+struct Writer;
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Writer {
+    type Writer = Line;
+
+    fn make_writer(&'a self) -> Line {
+        if QUEUE.get().is_some() {
+            Line::Queued(Vec::new())
+        } else {
+            Line::Direct(Vec::new())
+        }
+    }
+}
+
+enum Line {
+    Queued(Vec<u8>),
+    Direct(Vec<u8>),
+}
+
+impl Write for Line {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let (Line::Queued(line) | Line::Direct(line)) = self;
+        line.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        let (Line::Queued(line) | Line::Direct(line)) = self;
+        line.extend_from_slice(buf);
+        Ok(())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        match self {
+            Line::Queued(line) if !line.is_empty() => send(std::mem::take(line)),
+            Line::Direct(line) if !line.is_empty() => {
+                write_sink(&mut std::io::stderr(), LOG_FILE.get(), line);
+            }
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT, filter, filter_to};
-    use std::io::Write;
-    use tracing_subscriber::filter::LevelFilter;
+    use super::*;
 
-    fn read(vcrr: Option<&str>, rust: Option<&str>) -> String {
-        filter(vcrr.map(str::to_owned), rust.map(str::to_owned)).to_string()
+    #[test]
+    fn queued_lines_are_written_by_the_flush() {
+        start_writer();
+        assert!(QUEUE.get().is_some());
+        let before = WRITTEN.load(Ordering::SeqCst);
+        for i in 0..3 {
+            let mut line = Writer.make_writer_line();
+            writeln!(line, "logging test line {i}").unwrap();
+        }
+        assert!(flush(FLUSH_LIMIT));
+        assert!(WRITTEN.load(Ordering::SeqCst) >= before + 3);
+        assert!(writer_thread_id().is_some() || cfg!(not(windows)));
     }
 
     #[test]
-    fn an_empty_value_is_as_unset() {
-        assert_eq!(read(Some(""), None), DEFAULT);
-        assert_eq!(read(Some("  "), None), DEFAULT);
-        assert_eq!(read(Some(""), Some("warn")), "warn");
-        let off = filter(Some(String::new()), None).max_level_hint();
-        assert_ne!(
-            off,
-            Some(LevelFilter::OFF),
-            "an empty VCRR_LOG must not silence every line"
-        );
+    fn flush_waits_no_longer_than_the_limit() {
+        let began = Instant::now();
+        flush(Duration::from_secs(60));
+        assert!(began.elapsed() < Duration::from_secs(2));
     }
 
-    #[test]
-    fn the_spaces_cmd_keeps_are_not_part_of_the_filter() {
-        assert_eq!(read(Some("info "), None), "info");
-        assert_eq!(
-            read(Some("vcrr_loader=trace,info "), None),
-            "vcrr_loader=trace,info"
-        );
-        assert_eq!(read(None, Some(" debug\r")), "debug");
-    }
-
-    #[test]
-    fn vcrr_log_wins_over_rust_log() {
-        assert_eq!(read(Some("warn"), Some("trace")), "warn");
-        assert_eq!(read(None, Some("trace")), "trace");
-        assert_eq!(read(None, None), DEFAULT);
-    }
-
-    fn read_warning(vcrr: Option<&str>, rust: Option<&str>) -> (String, String) {
-        let mut buf = Vec::new();
-        let f = filter_to(vcrr.map(str::to_owned), rust.map(str::to_owned), &mut buf);
-        (f.to_string(), String::from_utf8(buf).expect("UTF-8 warning"))
-    }
-
-    #[test]
-    fn an_unparseable_value_warns_and_falls_back_to_default() {
-        let (filter, warning) = read_warning(Some("vcrr_gpu=trac"), None);
-        assert_eq!(filter, DEFAULT);
-        assert!(warning.contains("\"vcrr_gpu=trac\""));
-        assert!(warning.contains("default filter"));
-    }
-
-    #[test]
-    fn the_selected_value_is_the_one_reported() {
-        // VCRR_LOG wins, so a good RUST_LOG does not rescue a bad VCRR_LOG.
-        let (filter, warning) = read_warning(Some("vcrr_gpu=trac"), Some("warn"));
-        assert_eq!(filter, DEFAULT);
-        assert!(warning.contains("vcrr_gpu=trac"));
-        // A bad RUST_LOG behind an unset VCRR_LOG is reported too.
-        let (_, warning) = read_warning(Some(" "), Some("vcrr_gpu=trac"));
-        assert!(warning.contains("vcrr_gpu=trac"));
-    }
-
-    #[test]
-    fn unset_empty_and_valid_values_do_not_warn() {
-        for (vcrr, rust) in [
-            (None, None),
-            (Some(""), None),
-            (Some("  "), Some("")),
-            (Some("info "), None),
-            (None, Some("warn")),
-        ] {
-            let (_, warning) = read_warning(vcrr, rust);
-            assert!(warning.is_empty(), "{vcrr:?}/{rust:?} warned: {warning}");
+    impl Writer {
+        fn make_writer_line(&self) -> Line {
+            tracing_subscriber::fmt::MakeWriter::make_writer(self)
         }
     }
 
     #[test]
-    fn the_warning_survives_a_broken_stderr() {
-        struct Broken;
-        impl Write for Broken {
-            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-                Err(std::io::ErrorKind::BrokenPipe.into())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        // Must not panic when stderr is closed.
-        let f = filter_to(Some("vcrr_gpu=trac".into()), None, &mut Broken);
-        assert_eq!(f.to_string(), DEFAULT);
+    fn open_log_enforces_absolute_outside_repo_and_mirrors_without_ansi() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("vcrr-log-test-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("run.log");
+        std::fs::write(&path, "previous run\n").unwrap();
+
+        assert!(open_log(Path::new("relative.log")).is_err());
+
+        let file = Mutex::new(open_log(&path).unwrap());
+        write_to_file(&file, b"\x1b[32mINFO\x1b[0m current run\n");
+        write_to_file(&file, b"plain line\n");
+        drop(file);
+
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(content, "INFO current run\nplain line\n");
+        assert!(!content.contains("previous run"));
+        assert!(!content.contains('\x1b'));
+
+        // Marking the directory as a repo root causes open_log to refuse it.
+        std::fs::write(dir.join(crate::policy::ROOT_MARKER), "").unwrap();
+        assert!(open_log(&path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

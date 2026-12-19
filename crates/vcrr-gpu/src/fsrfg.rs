@@ -38,7 +38,9 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::{ID3D12GraphicsCommandList, ID3D12Resource};
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R16G16B16A16_FLOAT};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
+};
 use windows::core::Interface;
 
 use crate::ffx::{self, Header, OK, Resource};
@@ -58,6 +60,7 @@ const HEADERS_VERSION: u32 = (4 << 22) | 2;
 
 /// `FfxApiBackbufferTransferFunction`.
 const TRANSFER_SRGB: u32 = 0;
+const TRANSFER_PQ: u32 = 1;
 const TRANSFER_SCRGB: u32 = 2;
 
 /// `ffxCreateContextDescFrameGeneration`.
@@ -174,11 +177,97 @@ pub(crate) fn flags(depth_inverted: bool, vectors_jittered: bool, vectors_at_out
     flags
 }
 
-/// The swap chain's colour space is left at DXGI's default, which for a
-/// half-float picture is linear scRGB: the one picture format of ours that
-/// is high dynamic range.
+/// High dynamic range picture formats: linear scRGB (`R16G16B16A16_FLOAT`)
+/// and HDR10 PQ (`R10G10B10A2_UNORM` when HDR output is active).
 fn hdr(picture: DXGI_FORMAT) -> bool {
+    hdr_with(picture, crate::hdr::hdr_active())
+}
+
+fn hdr_with(picture: DXGI_FORMAT, hdr_active: bool) -> bool {
     picture == DXGI_FORMAT_R16G16B16A16_FLOAT
+        || (picture == DXGI_FORMAT_R10G10B10A2_UNORM && hdr_active)
+}
+
+fn transfer_and_luminance(picture: DXGI_FORMAT) -> (u32, [f32; 2]) {
+    transfer_and_luminance_with(picture, crate::hdr::hdr_active())
+}
+
+fn transfer_and_luminance_with(picture: DXGI_FORMAT, hdr_active: bool) -> (u32, [f32; 2]) {
+    if picture == DXGI_FORMAT_R10G10B10A2_UNORM && hdr_active {
+        (TRANSFER_PQ, [0.0, 10000.0])
+    } else if picture == DXGI_FORMAT_R16G16B16A16_FLOAT {
+        // scRGB's 1.0 is 80 nits: a range of 0 to 80 leaves its values
+        // as they are in the runtime's linear colour.
+        (TRANSFER_SCRGB, [0.0, 80.0])
+    } else {
+        (TRANSFER_SRGB, [0.0, 0.0])
+    }
+}
+
+/// Rejects zero sizes, inputs larger than pictures, or unknown surface formats
+/// before calling into the FidelityFX runtime (which may not always return an error).
+fn unfit_context(size: [u32; 2], render: [u32; 2], format: u32) -> Option<String> {
+    let [w, h] = size;
+    let [rw, rh] = render;
+    if w == 0 || h == 0 || rw == 0 || rh == 0 {
+        return Some(format!("a size of nothing (pictures {w}x{h}, inputs {rw}x{rh})"));
+    }
+    if rw > w || rh > h {
+        return Some(format!("inputs of {rw}x{rh}, larger than the pictures of {w}x{h}"));
+    }
+    if format == 0 {
+        return Some("a picture format the runtime has no name for".to_owned());
+    }
+    None
+}
+
+/// Rejects frames whose dimensions do not match the context or whose depth/MV
+/// textures are smaller than the active render size.
+#[allow(clippy::too_many_arguments)]
+fn unfit_frame(
+    size: [u32; 2],
+    max_render: [u32; 2],
+    frame: [u32; 2],
+    render: [u32; 2],
+    depth: [u32; 2],
+    vectors: [u32; 2],
+    picture: [u32; 2],
+    output: [u32; 2],
+) -> Option<String> {
+    let fits = |inner: [u32; 2], outer: [u32; 2]| inner[0] <= outer[0] && inner[1] <= outer[1];
+    let text = |s: [u32; 2]| format!("{}x{}", s[0], s[1]);
+    if frame != size || picture != size || output != size {
+        return Some(format!(
+            "pictures of {} (ours {} and {}) given to a context made for {}",
+            text(frame),
+            text(picture),
+            text(output),
+            text(size)
+        ));
+    }
+    if render[0] == 0 || render[1] == 0 || !fits(render, max_render) {
+        return Some(format!(
+            "inputs of {} given to a context made for {} at most",
+            text(render),
+            text(max_render)
+        ));
+    }
+    if !fits(render, depth) || !fits(render, vectors) {
+        return Some(format!(
+            "inputs of {} in a depth texture of {} and a motion vector texture of {}",
+            text(render),
+            text(depth),
+            text(vectors)
+        ));
+    }
+    None
+}
+
+/// The width and height of a texture.
+fn dims(texture: &ID3D12Resource) -> [u32; 2] {
+    // SAFETY: a live resource.
+    let desc = unsafe { texture.GetDesc() };
+    [u32::try_from(desc.Width).unwrap_or(u32::MAX), desc.Height]
 }
 
 /// A frame generation context of the runtime's.
@@ -186,6 +275,9 @@ pub(crate) struct Context {
     /// The runtime that made it.
     library: ffx::Library,
     handle: ffx::Context,
+    /// The pictures' size and the largest inputs it was made for.
+    size: [u32; 2],
+    max_render: [u32; 2],
     /// The number of the next frame given to it.
     next: AtomicU64,
     /// The version the runtime runs for it, as it names it.
@@ -264,40 +356,51 @@ impl Context {
         flags: u32,
     ) -> Result<Context, String> {
         let api = ffx::api(library).ok_or("no FidelityFX runtime")?;
+        if ffx::device_removed() {
+            return Err("the host device is removed".to_owned());
+        }
+        let surface = ffx::surface_format(format);
+        if let Some(why) = unfit_context(size, render, surface) {
+            return Err(format!("the context is not asked for: {why}"));
+        }
         let mut backend = ffx::backend().ok_or("no host device")?;
-        let mut version =
-            CreateVersion { header: Header { kind: ffx::CREATE_FRAMEGENERATION_VERSION, next: &mut backend.header }, version: HEADERS_VERSION };
-        let mut desc = CreateDesc {
-            header: Header { kind: ffx::CREATE_FRAMEGENERATION, next: &mut version.header },
-            flags,
-            display: size,
-            max_render: render,
-            format: ffx::surface_format(format),
-        };
         let offered = if library == ffx::Library::Amd {
             ffx::versions(library, ffx::CREATE_FRAMEGENERATION)
         } else {
             Vec::new()
         };
-        let requested = std::env::var("VCRR_FSR_FG_VERSION").ok();
-        let pinned = resolve_fg_version_override(library, requested.as_deref(), &offered);
-        let mut handle = create_fg_context_with_fallback(library, pinned.as_ref(), &offered, |override_id| {
-            let mut ov = override_id.map(|id| ffx::OverrideVersion {
+        let mut handle: ffx::Context = std::ptr::null_mut();
+        let mut result = ffx::ERROR;
+        // FSR 3.1 fallback where the runtime's default pick (e.g. FSR 4) is refused.
+        for pick in ffx::attempts(&offered, None) {
+            let mut over = ffx::OverrideVersion {
                 header: Header::new(ffx::OVERRIDE_VERSION),
-                version: id,
-            });
-            backend.header.next = ov.as_mut().map_or(std::ptr::null_mut(), |o| &mut o.header);
-            let mut h: ffx::Context = std::ptr::null_mut();
+                version_id: pick.unwrap_or(0),
+            };
+            backend.header.next = if pick.is_some() { &mut over.header } else { std::ptr::null_mut() };
+            let mut version = CreateVersion {
+                header: Header { kind: ffx::CREATE_FRAMEGENERATION_VERSION, next: &mut backend.header },
+                version: HEADERS_VERSION,
+            };
+            let mut desc = CreateDesc {
+                header: Header { kind: ffx::CREATE_FRAMEGENERATION, next: &mut version.header },
+                flags,
+                display: size,
+                max_render: render,
+                format: surface,
+            };
+            handle = std::ptr::null_mut();
             // SAFETY: a chain of descriptions that live until the call returns;
             // no allocation callbacks.
-            let result = unsafe { (api.create)(&mut h, &mut desc.header, std::ptr::null()) };
-            backend.header.next = std::ptr::null_mut();
-            if result != OK || h.is_null() {
-                Err(format!("the context could not be made (FidelityFX {result})"))
-            } else {
-                Ok(h)
+            result = unsafe { (api.create)(&mut handle, &mut desc.header, std::ptr::null()) };
+            if result == OK && !handle.is_null() {
+                break;
             }
-        })?;
+            tracing::warn!(result, version = ?pick, generator = library.name(), "frame generation: the runtime refused this version");
+        }
+        if result != OK || handle.is_null() {
+            return Err(format!("the context could not be made (FidelityFX {result})"));
+        }
         // (DittoSR's own context answers no version query.)
         let provider = ffx::provider(library, &mut handle).unwrap_or_else(|| match library {
             ffx::Library::Amd => "?".to_owned(),
@@ -307,13 +410,28 @@ impl Context {
         let mut query = MemoryQuery { header: Header::new(ffx::QUERY_FRAMEGENERATION_GPU_MEMORY_USAGE), usage: &mut usage };
         // SAFETY: a context the runtime made; it writes the usage.
         let memory = if unsafe { (api.query)(&mut handle, &mut query.header) } == OK { usage.total } else { 0 };
-        Ok(Context { library, handle, next: AtomicU64::new(0), provider, memory })
+        Ok(Context { library, handle, size, max_render: render, next: AtomicU64::new(0), provider, memory })
     }
 
     /// Records the generation of the frame before `f`'s picture on `list`;
     /// Err: the call that failed and its code.
     pub(crate) fn generate(&self, list: &ID3D12GraphicsCommandList, f: &Frame) -> Result<(), String> {
         let api = ffx::api(self.library).ok_or("no FidelityFX runtime")?;
+        if ffx::device_removed() {
+            return Err("the host device is removed".to_owned());
+        }
+        if let Some(why) = unfit_frame(
+            self.size,
+            self.max_render,
+            f.size,
+            f.render,
+            dims(f.depth),
+            dims(f.vectors),
+            dims(f.picture),
+            dims(f.output),
+        ) {
+            return Err(format!("the frame is not given to the context: {why}"));
+        }
         let frame = self.next.fetch_add(1, Relaxed);
         let rect = [0, 0, f.size[0] as i32, f.size[1] as i32];
         let mut handle = self.handle;
@@ -372,7 +490,7 @@ impl Context {
         }
         let mut outputs = [Resource::NONE; 4];
         outputs[0] = ffx::resource(f.output, ffx::STATE_UNORDERED_ACCESS);
-        let hdr = hdr(f.format);
+        let (transfer, luminance) = transfer_and_luminance(f.format);
         let generate = Generate {
             header: Header::new(ffx::DISPATCH_FRAMEGENERATION),
             list: list.as_raw(),
@@ -380,10 +498,8 @@ impl Context {
             outputs,
             count: 1,
             reset: f.reset,
-            // scRGB's 1.0 is 80 nits: a range of 0 to 80 leaves its values
-            // as they are in the runtime's linear colour.
-            transfer: if hdr { TRANSFER_SCRGB } else { TRANSFER_SRGB },
-            luminance: if hdr { [0.0, 80.0] } else { [0.0, 0.0] },
+            transfer,
+            luminance,
             rect,
             frame,
         };
@@ -396,205 +512,51 @@ impl Context {
     }
 }
 
-fn parse_version_tuple(name: &str) -> Vec<u32> {
-    name.trim()
-        .split('.')
-        .map(|part| part.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<u32>().unwrap_or(0))
-        .collect()
-}
-
-fn version_matches(requested: &str, offered: &str) -> bool {
-    let req = requested.trim();
-    let off = offered.trim();
-    if req.is_empty() {
-        return false;
-    }
-    off.eq_ignore_ascii_case(req)
-        || (off.len() > req.len()
-            && off.get(..req.len()).is_some_and(|p| p.eq_ignore_ascii_case(req))
-            && off.as_bytes().get(req.len()) == Some(&b'.'))
-}
-
-/// Resolves `VCRR_FSR_FG_VERSION` against AMD's offered frame-generation providers.
-/// Ignored on non-AMD runtimes (e.g. DittoSR).
-fn resolve_fg_version_override(
-    library: ffx::Library,
-    requested: Option<&str>,
-    offered: &[(u64, String)],
-) -> Option<(u64, String)> {
-    if library != ffx::Library::Amd {
-        return None;
-    }
-    let req = requested.map(str::trim).filter(|s| !s.is_empty())?;
-    let best = offered
-        .iter()
-        .filter(|(_, name)| version_matches(req, name))
-        .max_by(|(_, a), (_, b)| parse_version_tuple(a).cmp(&parse_version_tuple(b)))
-        .cloned();
-    if let Some((id, name)) = best {
-        tracing::info!(requested = req, selected = %name, id, "FSR frame generation: VCRR_FSR_FG_VERSION selected provider");
-        Some((id, name))
-    } else {
-        let list = offered.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", ");
-        tracing::warn!(
-            requested = req,
-            offered = %list,
-            "FSR frame generation: VCRR_FSR_FG_VERSION matched no offered provider; using runtime default"
-        );
-        None
-    }
-}
-
-/// Returns older offered AMD FG providers in descending version order, skipping
-/// the highest (default) provider already tried by an unpinned create call.
-fn fallback_fg_providers(offered: &[(u64, String)]) -> Vec<(u64, String)> {
-    if offered.len() <= 1 {
-        return Vec::new();
-    }
-    let mut sorted = offered.to_vec();
-    sorted.sort_by(|(_, a), (_, b)| parse_version_tuple(b).cmp(&parse_version_tuple(a)));
-    sorted.into_iter().skip(1).collect()
-}
-
-/// Attempts context creation with either a pinned `VCRR_FSR_FG_VERSION` provider
-/// (retrying once unpinned on failure) or the runtime default (automatically
-/// falling back to older offered AMD FG providers on creation failure).
-fn create_fg_context_with_fallback<T, F>(
-    library: ffx::Library,
-    pinned: Option<&(u64, String)>,
-    offered: &[(u64, String)],
-    mut try_create: F,
-) -> Result<T, String>
-where
-    F: FnMut(Option<u64>) -> Result<T, String>,
-{
-    if library != ffx::Library::Amd {
-        return try_create(None);
-    }
-    if let Some((id, name)) = pinned {
-        match try_create(Some(*id)) {
-            Ok(ctx) => return Ok(ctx),
-            Err(err) => {
-                tracing::warn!(
-                    provider = %name,
-                    id,
-                    %err,
-                    "FSR frame generation: pinned VCRR_FSR_FG_VERSION provider failed; retrying unpinned"
-                );
-                return try_create(None);
-            }
-        }
-    }
-    match try_create(None) {
-        Ok(ctx) => Ok(ctx),
-        Err(first_err) => {
-            let fallbacks = fallback_fg_providers(offered);
-            if fallbacks.is_empty() {
-                return Err(first_err);
-            }
-            tracing::warn!(
-                err = %first_err,
-                "FSR frame generation: default provider failed context creation; trying older offered providers"
-            );
-            let mut last_err = first_err;
-            for (id, name) in fallbacks {
-                match try_create(Some(id)) {
-                    Ok(ctx) => {
-                        tracing::info!(
-                            provider = %name,
-                            id,
-                            "FSR frame generation: fallback provider succeeded"
-                        );
-                        return Ok(ctx);
-                    }
-                    Err(err) => {
-                        tracing::warn!(provider = %name, id, %err, "FSR frame generation: fallback provider failed");
-                        last_err = err;
-                    }
-                }
-            }
-            Err(last_err)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use windows::Win32::Graphics::Dxgi::Common::{
+        DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
+    };
+
+    use super::{
+        TRANSFER_PQ, TRANSFER_SCRGB, TRANSFER_SRGB, hdr_with, transfer_and_luminance_with, unfit_context, unfit_frame,
+    };
 
     #[test]
-    fn resolve_fg_version_override_picks_newest_matching_amd_provider() {
-        let offered = vec![
-            (1, "2.3.4".to_owned()),
-            (2, "3.1.4".to_owned()),
-            (3, "3.1.6".to_owned()),
-            (4, "4.0.1".to_owned()),
-            (5, "4.1.2".to_owned()),
-        ];
+    fn hdr_and_transfer_cover_hdr10_pq_scrgb_and_sdr() {
+        assert!(hdr_with(DXGI_FORMAT_R10G10B10A2_UNORM, true));
+        assert!(!hdr_with(DXGI_FORMAT_R10G10B10A2_UNORM, false));
+        assert!(hdr_with(DXGI_FORMAT_R16G16B16A16_FLOAT, false));
+        assert!(!hdr_with(DXGI_FORMAT_R8G8B8A8_UNORM, true));
 
-        assert_eq!(
-            resolve_fg_version_override(ffx::Library::Amd, Some("3.1"), &offered),
-            Some((3, "3.1.6".to_owned()))
-        );
-        assert_eq!(
-            resolve_fg_version_override(ffx::Library::Amd, Some("4"), &offered),
-            Some((5, "4.1.2".to_owned()))
-        );
-        assert_eq!(
-            resolve_fg_version_override(ffx::Library::Amd, Some("4.0.1"), &offered),
-            Some((4, "4.0.1".to_owned()))
-        );
-        // Must not match "3.1" against "3.10.0" or unknown prefix
-        assert_eq!(
-            resolve_fg_version_override(ffx::Library::Amd, Some("3.1"), &[(9, "3.10.0".to_owned())]),
-            None
-        );
-        assert_eq!(
-            resolve_fg_version_override(ffx::Library::Amd, Some("9.9"), &offered),
-            None
-        );
-        // Non-AMD runtimes ignore VCRR_FSR_FG_VERSION
-        assert_eq!(
-            resolve_fg_version_override(ffx::Library::Ditto, Some("3.1"), &offered),
-            None
-        );
+        assert_eq!(transfer_and_luminance_with(DXGI_FORMAT_R10G10B10A2_UNORM, true), (TRANSFER_PQ, [0.0, 10000.0]));
+        assert_eq!(transfer_and_luminance_with(DXGI_FORMAT_R10G10B10A2_UNORM, false), (TRANSFER_SRGB, [0.0, 0.0]));
+        assert_eq!(transfer_and_luminance_with(DXGI_FORMAT_R16G16B16A16_FLOAT, false), (TRANSFER_SCRGB, [0.0, 80.0]));
+        assert_eq!(transfer_and_luminance_with(DXGI_FORMAT_R8G8B8A8_UNORM, true), (TRANSFER_SRGB, [0.0, 0.0]));
     }
 
     #[test]
-    fn create_fg_context_falls_back_from_default_to_older_providers_in_order() {
-        let offered = vec![
-            (10, "2.3.4".to_owned()),
-            (30, "4.0.1".to_owned()),
-            (20, "3.1.6".to_owned()),
-        ];
-        let mut tried = Vec::new();
-        let res = create_fg_context_with_fallback(ffx::Library::Amd, None, &offered, |ov| {
-            tried.push(ov);
-            match ov {
-                None => Err("FidelityFX 6".to_owned()),
-                Some(20) => Ok("ctx-3.1.6"),
-                other => Err(format!("unexpected {other:?}")),
-            }
-        });
-        assert_eq!(res.as_deref(), Ok("ctx-3.1.6"));
-        // Default (None) failed -> tried 3.1.6 (id 20) next and succeeded.
-        assert_eq!(tried, vec![None, Some(20)]);
+    fn unfit_context_rejects_zero_oversized_or_unknown_format() {
+        assert_eq!(unfit_context([2560, 1440], [1712, 960], 10), None);
+        assert_eq!(unfit_context([2560, 1440], [2560, 1440], 10), None);
+        assert!(unfit_context([0, 1440], [1712, 960], 10).is_some());
+        assert!(unfit_context([2560, 1440], [1712, 0], 10).is_some());
+        assert!(unfit_context([1712, 960], [2560, 1440], 10).is_some());
+        assert!(unfit_context([2560, 1440], [1712, 960], 0).is_some());
     }
 
     #[test]
-    fn create_fg_context_pinned_override_retries_unpinned_on_failure() {
-        let offered = vec![(20, "3.1.6".to_owned()), (30, "4.0.1".to_owned())];
-        let pinned = (30, "4.0.1".to_owned());
-        let mut tried = Vec::new();
-        let res = create_fg_context_with_fallback(ffx::Library::Amd, Some(&pinned), &offered, |ov| {
-            tried.push(ov);
-            match ov {
-                Some(30) => Err("FidelityFX 6".to_owned()),
-                None => Ok("ctx-default"),
-                _ => Err("other".to_owned()),
-            }
-        });
-        assert_eq!(res.as_deref(), Ok("ctx-default"));
-        assert_eq!(tried, vec![Some(30), None]);
+    fn unfit_frame_checks_context_sizes_and_input_coverage() {
+        let size = [2560, 1440];
+        let max_render = [1712, 960];
+        assert_eq!(unfit_frame(size, max_render, size, max_render, max_render, max_render, size, size), None);
+        assert_eq!(unfit_frame(size, max_render, size, [1280, 720], max_render, size, size, size), None);
+        assert!(unfit_frame(size, max_render, [1920, 1080], max_render, max_render, max_render, size, size).is_some());
+        assert!(unfit_frame(size, max_render, size, max_render, max_render, max_render, [1920, 1080], size).is_some());
+        assert!(unfit_frame(size, max_render, size, max_render, max_render, max_render, size, [1920, 1080]).is_some());
+        assert!(unfit_frame(size, max_render, size, [0, 960], max_render, max_render, size, size).is_some());
+        assert!(unfit_frame(size, max_render, size, [1920, 1080], [1920, 1080], [1920, 1080], size, size).is_some());
+        assert!(unfit_frame(size, max_render, size, max_render, [1280, 720], max_render, size, size).is_some());
+        assert!(unfit_frame(size, max_render, size, max_render, max_render, [1280, 720], size, size).is_some());
     }
 }

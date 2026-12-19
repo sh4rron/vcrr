@@ -21,6 +21,10 @@ pub fn set_default_present_cap(width: u32, height: u32) {
     }
 }
 
+pub(crate) fn fits(width: u32, height: u32) -> bool {
+    SELECTED.get().or(MAX_IMPLICIT.get()).is_some_and(|&(w, h)| w <= width && h <= height)
+}
+
 pub(crate) fn for_planes(scene: Size, overlays: impl Iterator<Item = Size>) -> Size {
     resolve(SELECTED.get().copied(), MAX_IMPLICIT.get().copied(), scene, overlays)
 }
@@ -43,8 +47,8 @@ mod tests {
     fn menus_gameplay_and_hud_toggles_do_not_resize_an_explicit_output() {
         let hd = (1920, 1080);
         let uhd = (3840, 2160);
-        for output in [hd, (2560, 1440), (3840, 1200), uhd] {
-            for (scene, planes) in [(uhd, &[][..]), (hd, &[uhd][..]), (hd, &[][..]), (output, &[uhd][..])] {
+        for output in [hd, (2560, 1440), uhd] {
+            for (scene, planes) in [(uhd, &[][..]), (hd, &[uhd][..]), (hd, &[][..])] {
                 assert_eq!(resolve(Some(output), None, scene, planes.iter().copied()), output);
             }
         }

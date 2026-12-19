@@ -20,6 +20,8 @@ pub struct Settings {
     pub preset_pending: bool,
     /// The console the game sees: "series-s" or "series-x" (as `series-s.cmd` / `series-x.cmd`).
     pub console: String,
+    /// Display mode passed to `VCRR_DISPLAY_MODE`: "borderless" (default) or "windowed".
+    pub display_mode: String,
     /// Keep the game's intro video (the `.cmd` files' `-Intro`).
     pub intro: bool,
     /// Crash Guard's safer settings are on (Series S and textures a level down).
@@ -40,6 +42,18 @@ impl Settings {
             s.console = "series-s".into();
         }
         s
+    }
+
+    /// The console `vcrr.exe` is started with, always given on its command line: Series S when
+    /// it is picked or Crash Guard's safer settings are on, else Series X. Left out, `vcrr.exe`
+    /// takes the F10 menu's own last choice, so a Series X picked here ran as Series S.
+    pub fn console_arg(&self) -> &'static str {
+        if self.console == "series-s" || self.safer { "series-s" } else { "series-x" }
+    }
+
+    /// The `VCRR_DISPLAY_MODE` value passed to `vcrr.exe`: borderless fullscreen by default, or windowed.
+    pub fn display_mode_arg(&self) -> &'static str {
+        if self.display_mode == "windowed" { "windowed" } else { "borderless" }
     }
 
     pub fn save(&self, data: &Path) -> anyhow::Result<()> {
@@ -65,5 +79,41 @@ mod tests {
         s.preset = "series-x".into();
         s.save(dir.path()).unwrap();
         assert_eq!(Settings::load(dir.path()), s);
+    }
+
+    #[test]
+    fn the_console_picked_is_always_named_so_the_f10_menus_old_choice_cannot_win() {
+        let mut s = Settings { console: "series-x".into(), ..Settings::default() };
+        assert_eq!(s.console_arg(), "series-x");
+        s.safer = true;
+        assert_eq!(s.console_arg(), "series-s");
+        s = Settings { console: "series-s".into(), ..Settings::default() };
+        assert_eq!(s.console_arg(), "series-s");
+    }
+
+    #[test]
+    fn display_mode_defaults_to_borderless_and_accepts_windowed() {
+        let mut s = Settings::default();
+        assert_eq!(s.display_mode_arg(), "borderless");
+        s.display_mode = "windowed".into();
+        assert_eq!(s.display_mode_arg(), "windowed");
+        s.display_mode = "borderless".into();
+        assert_eq!(s.display_mode_arg(), "borderless");
+    }
+
+    #[test]
+    fn loads_v030_settings_json_without_new_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{"language":"id","theme":"dark","preset":"laptop","preset_pending":false,"console":"series-x","intro":false,"safer":false,"wizard_done":true,"vcrr_hash":"oldhash"}"#,
+        )
+        .unwrap();
+        let loaded = Settings::load(dir.path());
+        assert_eq!(loaded.language, "id");
+        assert_eq!(loaded.console_arg(), "series-x");
+        assert_eq!(loaded.display_mode_arg(), "borderless");
+        assert!(loaded.wizard_done);
+        assert_eq!(loaded.vcrr_hash.as_deref(), Some("oldhash"));
     }
 }

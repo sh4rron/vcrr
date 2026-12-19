@@ -4,8 +4,9 @@
 //! The preparation is `vcrr run ... --execute` with `VCRR_PRELOAD=1` (the pipeline preload run):
 //! it makes the pipelines earlier runs and the seed list beside vcrr.exe name, writes their blobs
 //! and leaves before any input. Ready means all of: the launcher's note of a finished preparation
-//! (`prepared.json`) is for this exact vcrr.exe (its BLAKE3: the translator is built into it) and
-//! this cache folder, the graphics driver is the one it ran with (the driver keeps its own
+//! (`prepared.json`) is for this vcrr.exe (its BLAKE3), or for one whose shader translator is the
+//! same (`vcrr translator-id`: an update that left the translator alone keeps every translation and
+//! pipeline, so it asks for no new preparation), and this cache folder, the graphics driver is the one it ran with (the driver keeps its own
 //! compiled copies), and `cache\shaders` and `cache\pipelines` are still there.
 
 use std::path::Path;
@@ -29,6 +30,21 @@ pub struct Note {
     /// How long it took, in seconds (for the next one's estimate).
     #[serde(default)]
     pub seconds: u64,
+    /// `vcrr translator-id` of that vcrr.exe, when it had the command.
+    #[serde(default)]
+    pub translator: Option<String>,
+}
+
+/// Released vcrr.exe builds older than `vcrr translator-id`: their BLAKE3 and their translator's
+/// identity, so a preparation they noted still counts after an update that kept the translator.
+pub const KNOWN_TRANSLATORS: &[(&str, &str)] = &[
+    // v0.3.0
+    ("7e48aaaaae47644beb6415f901a78b841e1fc648eadde248a78c5c10aac87cef", "23adacf6008e4ed5104234278f0e77a120dc14c301f74eda8c756eed69da2deb"),
+];
+
+/// The translator a note was made with: its own record, else the release table.
+pub fn note_translator(n: &Note) -> Option<&str> {
+    n.translator.as_deref().or_else(|| KNOWN_TRANSLATORS.iter().find(|(exe, _)| *exe == n.vcrr).map(|(_, t)| *t))
 }
 
 /// A preparation that stopped before the end.
@@ -57,6 +73,8 @@ impl State {
 pub struct Seen<'a> {
     /// The package's cache folder.
     pub cache: &'a Path,
+    /// `vcrr translator-id` of this vcrr.exe, when known.
+    pub translator: Option<&'a str>,
     /// BLAKE3 of vcrr.exe (hex).
     pub vcrr: Option<&'a str>,
     /// The graphics driver version now ("" when not known).
@@ -99,7 +117,9 @@ pub fn state(seen: &Seen) -> State {
         return State::Interrupted;
     }
     match note(seen.data) {
-        Some(n) if n.vcrr != hash => State::Needed { reason: "new_version" },
+        Some(n) if n.vcrr != hash && (seen.translator.is_none() || note_translator(&n) != seen.translator) => {
+            State::Needed { reason: "new_version" }
+        }
         Some(n) if !cached || !same_path(&n.cache, seen.cache) => State::Needed { reason: "cache_cleared" },
         Some(n) if !n.driver.is_empty() && !seen.driver.is_empty() && n.driver != seen.driver => State::Needed { reason: "new_driver" },
         Some(_) => State::Ready,
@@ -109,10 +129,17 @@ pub fn state(seen: &Seen) -> State {
 
 /// A preparation finished: noted with the driver it ran with and the cache it filled; any
 /// partial note goes.
-pub fn finished(data: &Path, vcrr: &str, driver: &str, cache: &Path, seconds: u64) -> std::io::Result<()> {
+pub fn finished(data: &Path, vcrr: &str, translator: Option<&str>, driver: &str, cache: &Path, seconds: u64) -> std::io::Result<()> {
     let _ = std::fs::remove_file(data.join(PARTIAL));
     let unix_time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let note = Note { vcrr: vcrr.into(), driver: driver.into(), cache: cache.to_string_lossy().into_owned(), unix_time, seconds };
+    let note = Note {
+        vcrr: vcrr.into(),
+        driver: driver.into(),
+        cache: cache.to_string_lossy().into_owned(),
+        unix_time,
+        seconds,
+        translator: translator.map(str::to_owned),
+    };
     write(&data.join(NOTE), &note)
 }
 
@@ -150,7 +177,7 @@ mod tests {
             }
         }
         fn state(&self, driver: &str) -> State {
-            state(&Seen { cache: &self.cache, vcrr: Some(HASH), driver, data: &self.data })
+            state(&Seen { cache: &self.cache, vcrr: Some(HASH), translator: None, driver, data: &self.data })
         }
     }
 
@@ -165,7 +192,7 @@ mod tests {
     fn a_finished_preparation_is_ready() {
         let r = Rig::new();
         r.fill_cache();
-        finished(&r.data, HASH, "600.00", &r.cache, 240).unwrap();
+        finished(&r.data, HASH, None, "600.00", &r.cache, 240).unwrap();
         assert_eq!(r.state("600.00"), State::Ready);
         assert_eq!(note(&r.data).unwrap().seconds, 240);
     }
@@ -174,7 +201,7 @@ mod tests {
     fn another_driver_needs_it_again() {
         let r = Rig::new();
         r.fill_cache();
-        finished(&r.data, HASH, "600.00", &r.cache, 1).unwrap();
+        finished(&r.data, HASH, None, "600.00", &r.cache, 1).unwrap();
         assert_eq!(r.state("610.12"), State::Needed { reason: "new_driver" });
         // An unknown driver now is not taken as a change.
         assert_eq!(r.state(""), State::Ready);
@@ -183,10 +210,10 @@ mod tests {
     #[test]
     fn a_cleared_or_other_cache_needs_it_again() {
         let r = Rig::new();
-        finished(&r.data, HASH, "600.00", &r.cache, 1).unwrap();
+        finished(&r.data, HASH, None, "600.00", &r.cache, 1).unwrap();
         assert_eq!(r.state("600.00"), State::Needed { reason: "cache_cleared" });
         r.fill_cache();
-        finished(&r.data, HASH, "600.00", &r.data, 1).unwrap();
+        finished(&r.data, HASH, None, "600.00", &r.data, 1).unwrap();
         assert_eq!(r.state("600.00"), State::Needed { reason: "cache_cleared" });
     }
 
@@ -194,7 +221,7 @@ mod tests {
     fn a_new_vcrr_needs_it_again() {
         let r = Rig::new();
         r.fill_cache();
-        finished(&r.data, OTHER, "600.00", &r.cache, 1).unwrap();
+        finished(&r.data, OTHER, None, "600.00", &r.cache, 1).unwrap();
         assert_eq!(r.state("600.00"), State::Needed { reason: "new_version" });
     }
 
@@ -202,13 +229,13 @@ mod tests {
     fn a_stopped_preparation_goes_on_and_finishing_clears_it() {
         let r = Rig::new();
         r.fill_cache();
-        finished(&r.data, HASH, "600.00", &r.cache, 1).unwrap();
+        finished(&r.data, HASH, None, "600.00", &r.cache, 1).unwrap();
         stopped(&r.data, HASH).unwrap();
         assert_eq!(r.state("600.00"), State::Interrupted);
         stopped(&r.data, OTHER).unwrap();
         assert_eq!(r.state("600.00"), State::Ready);
         stopped(&r.data, HASH).unwrap();
-        finished(&r.data, HASH, "600.00", &r.cache, 1).unwrap();
+        finished(&r.data, HASH, None, "600.00", &r.cache, 1).unwrap();
         assert!(!r.data.join(PARTIAL).exists());
         assert!(r.state("600.00").ready());
     }
@@ -216,7 +243,27 @@ mod tests {
     #[test]
     fn no_vcrr_is_never_ready() {
         let r = Rig::new();
-        let s = state(&Seen { cache: &r.cache, vcrr: None, driver: "", data: &r.data });
+        let s = state(&Seen { cache: &r.cache, vcrr: None, translator: None, driver: "", data: &r.data });
         assert_eq!(s, State::Needed { reason: "no_vcrr" });
+    }
+
+    #[test]
+    fn an_update_that_kept_the_translator_needs_no_new_preparation() {
+        let r = Rig::new();
+        r.fill_cache();
+        let seen = |vcrr, translator| state(&Seen { cache: &r.cache, vcrr: Some(vcrr), translator, driver: "600.00", data: &r.data });
+        // Noted by a build with translator "T", now another build with "T": ready.
+        finished(&r.data, OTHER, Some("T"), "600.00", &r.cache, 1).unwrap();
+        assert_eq!(seen(HASH, Some("T")), State::Ready);
+        // Another translator, or one not known: prepare again.
+        assert_eq!(seen(HASH, Some("U")), State::Needed { reason: "new_version" });
+        assert_eq!(seen(HASH, None), State::Needed { reason: "new_version" });
+        // A released build from before the command: known by its BLAKE3.
+        let (exe, translator) = KNOWN_TRANSLATORS[0];
+        finished(&r.data, exe, None, "600.00", &r.cache, 1).unwrap();
+        assert_eq!(seen(HASH, Some(translator)), State::Ready);
+        assert_eq!(seen(HASH, Some("U")), State::Needed { reason: "new_version" });
+        // A new driver still asks, whatever the translator.
+        assert_eq!(state(&Seen { cache: &r.cache, vcrr: Some(HASH), translator: Some(translator), driver: "610.00", data: &r.data }), State::Needed { reason: "new_driver" });
     }
 }

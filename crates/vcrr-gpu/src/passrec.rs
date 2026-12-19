@@ -1225,7 +1225,7 @@ fn trigger(frame: u64, why: String, named: u64) {
 fn base() -> PathBuf {
     crate::capture::folder()
         .cloned()
-        .or_else(|| vcrr_core::config::env_path("VCRR_DATA_DIR"))
+        .or_else(|| std::env::var_os("VCRR_DATA_DIR").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
@@ -1515,6 +1515,7 @@ fn read_back(ring: &ID3D12Resource, reads: &[(u64, u64, PathBuf, Option<[u32; 5]
         }
         let into = own.as_ref().unwrap_or(&s.staging);
         s.list.reset();
+        s.list.mark_work();
         let mut at = Vec::with_capacity(end - i);
         let mut offset = 0u64;
         for r in &reads[i..end] {

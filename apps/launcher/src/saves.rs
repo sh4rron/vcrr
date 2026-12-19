@@ -152,7 +152,7 @@ fn put_title(src: &Path, dst: &Path, settings: bool) -> Result<u64> {
     Ok(bytes)
 }
 
-/// Saves another build left on this PC (VODKA, LarpCity's larp, an older VCRR: they all keep
+/// Saves another build left on this PC (an older VCRR or another build: they all keep
 /// them as `<its folder>\data\<title id>\saves` and `storage`).
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Found {
@@ -297,7 +297,7 @@ mod tests {
         assert_eq!(list(&backups).len(), KEEP);
     }
 
-    /// Another build's folder laid out as VODKA and larp keep it.
+    /// Another build's folder, laid out as such builds keep it.
     fn other_build(root: &Path, name: &str, save: &str) -> PathBuf {
         let title = root.join(name).join("data").join("7952987A");
         std::fs::create_dir_all(title.join("saves").join("slot")).unwrap();
@@ -314,19 +314,19 @@ mod tests {
         let ours = d.path().join("VCRR").join("data");
         std::fs::create_dir_all(ours.join("7952987A").join("saves")).unwrap();
         std::fs::write(ours.join("7952987A").join("saves").join("mine"), "x").unwrap();
-        let title = other_build(d.path(), "vodka-win64", "abc");
+        let title = other_build(d.path(), "other-win64", "abc");
         std::fs::create_dir_all(d.path().join("empty-build").join("data").join("7952987A").join("saves")).unwrap();
-        for picked in [d.path().join("vodka-win64"), title.parent().unwrap().to_path_buf(), title.clone(), title.join("saves")] {
+        for picked in [d.path().join("other-win64"), title.parent().unwrap().to_path_buf(), title.clone(), title.join("saves")] {
             let found = find(&picked, &ours);
             assert_eq!(found.len(), 1, "from {}", picked.display());
-            assert_eq!((found[0].build.as_str(), found[0].files, found[0].bytes), ("vodka-win64", 1, 3));
+            assert_eq!((found[0].build.as_str(), found[0].files, found[0].bytes), ("other-win64", 1, 3));
             assert!(same(&found[0].dir, &title));
         }
         // Our own saves are never offered, nor a build without a save file.
         assert!(find(&d.path().join("VCRR"), &ours).is_empty());
         assert!(find(&d.path().join("empty-build"), &ours).is_empty());
         let beside = beside(&d.path().join("VCRR"), &ours);
-        assert_eq!(beside.iter().map(|f| f.build.as_str()).collect::<Vec<_>>(), ["vodka-win64"]);
+        assert_eq!(beside.iter().map(|f| f.build.as_str()).collect::<Vec<_>>(), ["other-win64"]);
     }
 
     #[test]
@@ -337,7 +337,7 @@ mod tests {
         std::fs::create_dir_all(mine.join("saves").join("old")).unwrap();
         std::fs::write(mine.join("saves").join("old").join("1"), "mine").unwrap();
         std::fs::write(mine.join(SETTINGS), "our switches").unwrap();
-        let title = other_build(d.path(), "larp", "theirs");
+        let title = other_build(d.path(), "another", "theirs");
         import(&data, &backups, &title).unwrap();
         assert_eq!(std::fs::read_to_string(mine.join("saves").join("slot").join("1")).unwrap(), "theirs");
         assert!(!mine.join("saves").join("old").exists(), "saves are replaced as a whole");

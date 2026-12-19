@@ -142,10 +142,111 @@ pub const PROGRAMS: &[Program] = &[
     p("456f02b52910aabc", "PS_CompositeIndirectDrawBlend_b2bfd10d", Role::Composite),
 ];
 
+/// Hash of the title's built-in `CS_SkipComposite` stand-in, which binds a
+/// strict subset of `CS_Composite` (`8bdf68156179f2a0`) and copies unblurred
+/// scene color to `u7` (#108).
+pub(crate) const SKIP_COMPOSITE_HASH: &str = "0e0a8a266fe79a4a";
+
+/// Runtime action taken for a pipeline when Depth of Field is disabled (#108, #39, #68).
+/// Purely runtime — never alters shader cache keys, PSO blob keys, or `VCRR_SKIP_PIPELINES`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Action {
+    /// Run normally even when DoF is disabled (non-DoF, `Role::AwareResolve`,
+    /// non-blended pixel composite, and `PS_MainBlur` while non-blended
+    /// `PS_Composite` can still sample its output).
+    Keep,
+    /// Skip unconditionally when DoF is disabled (blended pixel composites whose
+    /// draw overlays blur onto an already-valid scene target).
+    Skip,
+    /// Skip compute blur (`CS_MainBlur`, `CS_SimpleMainBlur`) only when DoF is
+    /// disabled AND `CS_SkipComposite` (`0e0a8a266fe79a4a`) is compiled and
+    /// ready, so `CS_Composite` never reads stale/uninitialized blur targets.
+    SkipWhenComputeCompositeReady,
+    /// Substitute `CS_SkipComposite` (`0e0a8a266fe79a4a`) for `CS_Composite` when ready.
+    SubstituteSkipComposite,
+}
+
+static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static INIT: std::sync::Once = std::sync::Once::new();
+
+fn parse_enabled(raw: Option<&str>) -> bool {
+    !raw.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false" | "no"
+        )
+    })
+}
+
+fn ensure_init() {
+    INIT.call_once(|| {
+        let on = parse_enabled(std::env::var("VCRR_DOF").ok().as_deref());
+        ENABLED.store(on, std::sync::atomic::Ordering::Release);
+        if !on {
+            tracing::info!("depth of field: disabled at startup (VCRR_DOF=0)");
+        }
+    });
+}
+
+/// Whether Depth of Field rendering is currently enabled (`VCRR_DOF`, default `true`).
+#[inline]
+pub fn enabled() -> bool {
+    ensure_init();
+    ENABLED.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Enables or disables Depth of Field live at runtime (F10 toggle / launcher, #108).
+/// Safe to toggle at any time without recompiling or rebuilding any shader/PSO cache.
+pub fn set_enabled(on: bool) {
+    ensure_init();
+    let prev = ENABLED.swap(on, std::sync::atomic::Ordering::AcqRel);
+    if prev != on {
+        tracing::info!(enabled = on, "depth of field: toggled live");
+    }
+}
+
 /// The effect's program with this hash (16 lower-case hex digits), if it
 /// is one.
 pub fn program(hash: &str) -> Option<&'static Program> {
     PROGRAMS.iter().find(|p| p.hash == hash)
+}
+
+/// Classifies the runtime DoF-off action for a pipeline's shader hashes (#108).
+///
+/// - Never skips `Role::AwareResolve` (`CS_SceneColorTemporalResolve*DOFAware*`)
+///   or `CS_SkipComposite` / `CS_SkipPrefilterColor`.
+/// - Gates compute blur passes (`CS_MainBlur`, `CS_SimpleMainBlur`) on
+///   `Action::SkipWhenComputeCompositeReady` so blur is never dropped while
+///   `CS_Composite` could still run and sample stale/uninitialized blur targets.
+/// - Keeps `PS_MainBlur` and non-blended `PS_Composite` (`fc1d3a0b71275bae` with
+///   `rt0_blend == false`) so non-blended pixel composites never sample stale blur.
+/// - Skips blended pixel overlay composites (`PS_CompositeIndirectDrawBlend`, plus
+///   `PS_Composite` when RT0 blending is enabled).
+/// - Substitutes `CS_SkipComposite` for `CS_Composite` when ready so `u7`
+///   receives crisp unblurred scene color.
+pub(crate) fn action_for_hashes<'a>(hashes: impl IntoIterator<Item = &'a str>, rt0_blend: bool) -> Action {
+    let mut action = Action::Keep;
+    for hash in hashes {
+        let Some(prog) = program(hash) else {
+            continue;
+        };
+        let next = match (prog.stage, prog.role, prog.hash) {
+            ("compute", Role::Composite, _) => Action::SubstituteSkipComposite,
+            ("compute", Role::Blur, _) => Action::SkipWhenComputeCompositeReady,
+            ("pixel", Role::Composite, "456f02b52910aabc") => Action::Skip,
+            ("pixel", Role::Composite, _) if rt0_blend => Action::Skip,
+            _ => Action::Keep,
+        };
+        if next == Action::SubstituteSkipComposite {
+            return Action::SubstituteSkipComposite;
+        }
+        if next != Action::Keep && action == Action::Keep {
+            action = next;
+        } else if next == Action::Skip {
+            action = Action::Skip;
+        }
+    }
+    action
 }
 
 #[cfg(test)]
@@ -204,5 +305,52 @@ mod tests {
         assert_eq!(program("a1bf269d5b19f025"), None);
         assert_eq!(program("8BDF68156179F2A0"), None);
         assert_eq!(program(""), None);
+    }
+
+    #[test]
+    fn parse_enabled_defaults_true_and_accepts_off_values() {
+        assert!(parse_enabled(None));
+        assert!(parse_enabled(Some("")));
+        assert!(parse_enabled(Some("1")));
+        assert!(parse_enabled(Some("on")));
+        assert!(parse_enabled(Some("true")));
+        assert!(!parse_enabled(Some("0")));
+        assert!(!parse_enabled(Some("off")));
+        assert!(!parse_enabled(Some("FALSE")));
+        assert!(!parse_enabled(Some(" no ")));
+    }
+
+    #[test]
+    fn action_for_hashes_handles_blurs_composites_and_preserves_aware_resolve() {
+        assert_eq!(action_for_hashes(["456f02b52910aabc"], false), Action::Skip);
+        assert_eq!(
+            action_for_hashes(["03c01507703d7449"], false),
+            Action::SkipWhenComputeCompositeReady
+        );
+        assert_eq!(
+            action_for_hashes(["71a05a51672e23a0"], false),
+            Action::SkipWhenComputeCompositeReady
+        );
+        // PS_MainBlur stays Keep so non-blended PS_Composite never reads stale blur.
+        assert_eq!(action_for_hashes(["b8f550455b003db7"], false), Action::Keep);
+        assert_eq!(action_for_hashes(["b8f550455b003db7"], true), Action::Keep);
+        assert_eq!(action_for_hashes(["fc1d3a0b71275bae"], false), Action::Keep);
+        assert_eq!(action_for_hashes(["fc1d3a0b71275bae"], true), Action::Skip);
+        assert_eq!(action_for_hashes(["8bdf68156179f2a0"], false), Action::SubstituteSkipComposite);
+        assert_eq!(action_for_hashes([SKIP_COMPOSITE_HASH], false), Action::Keep);
+        for prog in PROGRAMS.iter().filter(|p| p.role == Role::AwareResolve) {
+            assert_eq!(action_for_hashes([prog.hash], true), Action::Keep, "{}", prog.name);
+        }
+        assert_eq!(action_for_hashes(["7c649c422f6208e4"], true), Action::Keep);
+    }
+
+    #[test]
+    fn live_toggle_updates_enabled_state() {
+        let prev = enabled();
+        set_enabled(false);
+        assert!(!enabled());
+        set_enabled(true);
+        assert!(enabled());
+        set_enabled(prev);
     }
 }

@@ -71,12 +71,9 @@ unsafe fn put<T>(at: usize, value: T) {
 }
 
 /// The layer could not give a texture or an item what the title reads:
-/// said in the log and the crash log (`abort` runs no handler that writes
-/// it), then the process stops.
+/// said, then the process stops.
 fn stop(what: &str, why: &str) -> ! {
-    let text = format!("copies back: {what}: {why}; stopping");
-    tracing::error!("{text}");
-    vcrr_loader::log_crash(&format!("vcrr: {text}"));
+    tracing::error!("copies back: {what}: {why}; stopping");
     std::process::abort()
 }
 
@@ -115,7 +112,9 @@ impl At {
         // SAFETY: the thread's block of the title's and its fields; the
         // title's function of no argument.
         unsafe {
-            let block = crate::hooks::title_tls_block();
+            let Some(block) = crate::hooks::title_tls_block() else {
+                return self.call0(self.c.calls.thread_id);
+            };
             if get::<u8>(block + g.tls_thread_id_set) != 1 {
                 put::<u8>(block + g.tls_thread_id_set, 1);
                 let id = self.call0(self.c.calls.thread_id);

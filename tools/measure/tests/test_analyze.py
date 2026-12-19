@@ -706,7 +706,7 @@ class AnalyzeTests(unittest.TestCase):
         self.assertEqual(report["env"]["VCRR_DLSS_PATH"], "<PATH>")
 
     def test_relative_paths_urls_and_ratios_are_kept(self):
-        for text in ("tools/measure/out", "https://github.com/gamingwithhomie/larp/issues/663",
+        for text in ("tools/measure/out", "https://github.com/example/project/issues/663",
                      "1/2 rate", "dlss", "./measure-out/main-1", "~/vcrr"):
             self.assertEqual(analyze.redact(text), text)
 
@@ -719,14 +719,14 @@ class AnalyzeTests(unittest.TestCase):
                 "VCRR_SHADER_REPLACE": "/mnt/c/Users/alice/vcrr/shader-replace",
                 "VCRR_UPSCALER": "dlss",
             },
-            extra_args="--save /home/alice/saves/slot1 --see https://github.com/gamingwithhomie/larp",
+            extra_args="--save /home/alice/saves/slot1 --see https://github.com/example/project",
         )
         code, report, md, paths = self.run_case(summary=summary)
         text = paths["report"].read_text(encoding="utf-8") + "\n" + (md or "")
         for leak in ("alice", "/home/", "/Users/", "/mnt/c"):
             self.assertNotIn(leak, text)
         self.assertEqual(report["env"]["VCRR_UPSCALER"], "dlss")
-        self.assertIn("https://github.com/gamingwithhomie/larp", text)
+        self.assertIn("https://github.com/example/project", text)
 
     def test_forward_slash_paths_are_redacted(self):
         summary = support.make_summary(

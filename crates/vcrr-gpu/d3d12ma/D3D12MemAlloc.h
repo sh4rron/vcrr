@@ -1036,6 +1036,25 @@ public:
     */
     LPCWSTR GetName() const;
 
+    /** \brief vcrr: the completely empty blocks the pool holds now. The pool releases no
+    block when it empties; the layer releases them with `ReleaseOldestEmptyBlock`. */
+    size_t GetEmptyBlockCount();
+
+    /** \brief vcrr: when (`GetTickCount64()`, ms) the block that has been completely empty the
+    longest became empty. FALSE if the pool holds no empty block. */
+    BOOL GetOldestEmptySince(UINT64* pSinceMs);
+
+    /** \brief vcrr: releases the block that has been completely empty the longest, never below
+    the pool's minimum block count. FALSE if it released none. */
+    BOOL ReleaseOldestEmptyBlock();
+
+    HRESULT AllocateDenser(
+        const ALLOCATION_DESC* pAllocDesc,
+        const D3D12_RESOURCE_ALLOCATION_INFO* pAllocInfo,
+        ID3D12Heap* excludeHeap,
+        UINT64 minTakenBytes,
+        Allocation** ppAllocation);
+
     /** \brief Begins defragmentation process of the current pool.
 
     \param pDesc Structure filled with parameters of defragmentation.

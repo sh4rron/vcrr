@@ -8,7 +8,6 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::{CStr, c_void};
-use windows_sys::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
 
 use crate::modules::files::host;
 use crate::{HleModule, HostPolicy, hle_export, registry, runtime};
@@ -65,50 +64,10 @@ pub extern "system" fn GetModuleFileNameA(module: *mut c_void, out: *mut u8, siz
     let Some(path) = title_path(module) else {
         return host::get_module_file_name_a(module, out, size);
     };
-    let path = wide_to_code_page(&path, CP_ACP);
     // SAFETY: the title passes a buffer of `size` bytes.
-    copy_truncated(&path, unsafe {
+    copy_truncated(path.as_bytes(), unsafe {
         std::slice::from_raw_parts_mut(out, size as usize)
     })
-}
-
-/// Converts a Windows path for an `A` API using its specified code page.
-fn wide_to_code_page(text: &str, code_page: u32) -> Vec<u8> {
-    let wide: Vec<u16> = text.encode_utf16().collect();
-    let Ok(wide_len) = i32::try_from(wide.len()) else {
-        return Vec::new();
-    };
-    // SAFETY: `wide` is valid UTF-16 and the null output requests the required size.
-    let len = unsafe {
-        WideCharToMultiByte(
-            code_page,
-            0,
-            wide.as_ptr(),
-            wide_len,
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null(),
-            std::ptr::null_mut(),
-        )
-    };
-    if len <= 0 {
-        return Vec::new();
-    }
-    let mut bytes = vec![0; len as usize];
-    // SAFETY: `bytes` has the capacity returned by the sizing call above.
-    let written = unsafe {
-        WideCharToMultiByte(
-            code_page,
-            0,
-            wide.as_ptr(),
-            wide_len,
-            bytes.as_mut_ptr(),
-            len,
-            std::ptr::null(),
-            std::ptr::null_mut(),
-        )
-    };
-    if written == len { bytes } else { Vec::new() }
 }
 
 fn title_path(module: *mut c_void) -> Option<String> {
@@ -303,12 +262,10 @@ pub extern "C" fn _invalid_parameter_noinfo_noreturn() -> ! {
     host::abort()
 }
 
-/// Logs where the host C runtime's `abort` was called from: an exit (code 3,
-/// or the fast-fail exception 0xC0000409 when the C runtime reports the
-/// fault, as the Windows C runtime does by default in release builds) that
-/// the title's own hooks above never see, from inside a host DLL the title
-/// passes through to (its C++ runtime terminating on an exception nothing
-/// catches, a library's own fatal check) or from ours.
+/// Logs where the host C runtime's `abort` was called from: an exit with
+/// code 3 that the title's own hooks above never see, from inside a host
+/// DLL the title passes through to (its C++ runtime terminating on an
+/// exception nothing catches, a library's own fatal check) or from ours.
 /// Under Proton the title vanished this way during its first load with
 /// nothing in any log. The handler returns, and the abort goes on.
 pub fn report_host_aborts() {
@@ -326,23 +283,17 @@ pub fn report_host_aborts() {
             .iter()
             .map(|&f| vcrr_loader::locate(f as usize))
             .collect();
-        vcrr_loader::log_crash(&host_abort_line(&std::thread::current(), &stack));
+        let thread = std::thread::current();
+        vcrr_loader::log_crash(&format!(
+            "host abort (the process exits with code 3) on thread {:?} ({}): {}",
+            thread.id(),
+            thread.name().unwrap_or("unnamed"),
+            stack.join(" < ")
+        ));
     }
     const SIGABRT: i32 = 22;
     // SAFETY: the C runtime's `signal` with a handler of the right type.
     unsafe { signal(SIGABRT, on_abort) };
-}
-
-/// The crash-log line for a host abort on `thread`, its stack innermost
-/// first.
-fn host_abort_line(thread: &std::thread::Thread, stack: &[String]) -> String {
-    format!(
-        "host abort (the process ends with exit code 3, or 0xC0000409 if the C runtime reports \
-         the fault) on thread {:?} ({}): {}",
-        thread.id(),
-        thread.name().unwrap_or("unnamed"),
-        stack.join(" < ")
-    )
 }
 
 /// The title's unhandled-exception filter. Ours stands in front of it and
@@ -372,6 +323,8 @@ pub extern "system" fn TerminateProcess(process: *mut c_void, code: u32) -> i32 
     if process as isize == -1 {
         tracing::info!(code, from = %host::callers(), "title: terminates the process");
         super::gameinput::shutdown();
+        super::lifecycle::report_exit();
+        vcrr_core::logging::flush(vcrr_core::logging::FLUSH_LIMIT);
     }
     host::terminate_process(process, code)
 }
@@ -451,7 +404,7 @@ static TITLE_ARGS: std::sync::OnceLock<TitleArgs> = std::sync::OnceLock::new();
 /// The title's executable and the arguments given for it. Set once, before
 /// the title starts; without it the title reads ours from the host's C
 /// runtime, where its first argument is our subcommand (the title compares
-/// `argv[1]` alone with `-skipToIIS`, title+0x2216220).
+/// `argv[1]` alone with a launch flag, title+0x2216220).
 pub fn set_title_args(exe: &std::path::Path, args: &[String]) {
     let strings: Vec<*mut std::ffi::c_char> = std::iter::once(exe.to_string_lossy().into_owned())
         .chain(args.iter().cloned())
@@ -680,39 +633,5 @@ mod host {
             .map(|&f| vcrr_loader::locate(f as usize))
             .collect();
         names.join(" < ")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{host_abort_line, wide_to_code_page};
-
-    #[test]
-    fn module_filename_a_uses_the_requested_ansi_code_page() {
-        assert_eq!(
-            wide_to_code_page("C:\\Vcrr\\café.exe", 1252),
-            b"C:\\Vcrr\\caf\xe9.exe"
-        );
-    }
-
-    #[test]
-    fn host_abort_line_names_both_ways_the_process_ends() {
-        let stack = ["vcrr.exe+0x10".to_owned(), "ucrtbase.dll+0x20".to_owned()];
-        let victim = std::thread::Builder::new().name("victim".to_owned());
-        let (line, id) = victim
-            .spawn(move || {
-                let thread = std::thread::current();
-                (host_abort_line(&thread, &stack), thread.id())
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-        assert_eq!(
-            line,
-            format!(
-                "host abort (the process ends with exit code 3, or 0xC0000409 if the C runtime \
-                 reports the fault) on thread {id:?} (victim): vcrr.exe+0x10 < ucrtbase.dll+0x20"
-            )
-        );
     }
 }

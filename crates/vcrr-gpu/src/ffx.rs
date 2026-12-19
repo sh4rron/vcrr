@@ -36,6 +36,14 @@ pub const PARAMETER: u32 = 6;
 /// Description types (`ffx_api.h`, `ffx_api_dx12.h`, `ffx_upscale.h`,
 /// `ffx_framegeneration.h`).
 pub const QUERY_GET_VERSIONS: u64 = 4;
+pub const OVERRIDE_VERSION: u64 = 5;
+
+/// `ffxOverrideVersion`: forces a FidelityFX provider version ID.
+#[repr(C)]
+pub struct OverrideVersion {
+    pub header: Header,
+    pub version_id: u64,
+}
 pub const QUERY_GET_PROVIDER_VERSION: u64 = 6;
 pub const CREATE_BACKEND_DX12: u64 = 0x0000_0002;
 pub const CREATE_UPSCALE: u64 = 0x0001_0000;
@@ -52,27 +60,39 @@ pub const DISPATCH_FRAMEGENERATION_PREPARE_CAMERAINFO: u64 = 0x0002_000A;
 pub const QUERY_FRAMEGENERATION_GPU_MEMORY_USAGE: u64 = 0x0002_0007;
 pub const DISPATCH_FRAMEGENERATION_PREPARE_V2: u64 = 0x0002_000C;
 pub const CREATE_FRAMEGENERATION_VERSION: u64 = 0x0002_000E;
-/// `FFX_API_DESC_TYPE_OVERRIDE_VERSION`: selects a specific AMD FidelityFX
-/// provider by its `version_id` from [`versions`]. AMD runtime only.
-pub const OVERRIDE_VERSION: u64 = 5;
-
-/// `ffxOverrideVersion` (`ffx_api.h`): optional chained header passed to
-/// `ffxCreateContext` to pin an AMD FidelityFX provider version.
-#[repr(C)]
-pub struct OverrideVersion {
-    pub header: Header,
-    pub version: u64,
-}
-
-const _: () = {
-    assert!(std::mem::size_of::<OverrideVersion>() == 24);
-};
 
 /// `FfxApiResourceState`: the state a resource named in a description is
 /// in, and is left in, around the call that records with it.
 pub const STATE_UNORDERED_ACCESS: u32 = 1 << 1;
 pub const STATE_COMPUTE_READ: u32 = 1 << 2;
 pub const STATE_PIXEL_COMPUTE_READ: u32 = (1 << 3) | (1 << 2);
+
+/// `FfxApiResourceState` bits as the legacy D3D12 states the runtime's
+/// barriers give them (`ffxGetDX12StateFromResourceState`). FSR historically
+/// uses the known bits. Optional inputs need a checked source layout.
+pub(crate) fn legacy_state(state: u32) -> u32 {
+    const MAP: [(u32, u32); 9] = [
+        (STATE_UNORDERED_ACCESS, 0x8),
+        (STATE_COMPUTE_READ, 0x40),
+        (1 << 3, 0x80),   // pixel read
+        (1 << 4, 0x800),  // copy source
+        (1 << 5, 0x400),  // copy destination
+        (1 << 6, 0x200),  // indirect argument
+        (1 << 8, 0x4),    // render target
+        (1 << 9, 0x10),   // depth attachment
+        (1 << 0, 0),      // common
+    ];
+    MAP.iter().filter(|(bit, _)| state & bit != 0).fold(0, |s, (_, legacy)| s | legacy)
+}
+
+/// A texture may combine read states, but a write layout stands alone.
+/// Neither an unsupported bit nor an empty state means COMMON (bit 0).
+pub(crate) fn texture_legacy_state(state: u32) -> Option<u32> {
+    const READS: u32 = STATE_PIXEL_COMPUTE_READ | (1 << 4);
+    const SINGLE: u32 = (1 << 0) | STATE_UNORDERED_ACCESS | (1 << 5) | (1 << 8) | (1 << 9);
+    let readable = state != 0 && state & !READS == 0;
+    (readable || (state.is_power_of_two() && state & SINGLE != 0)).then(|| legacy_state(state))
+}
 
 /// `FfxApiResourceDescription`.
 #[repr(C)]
@@ -290,6 +310,13 @@ pub fn api(library: Library) -> Option<&'static Api> {
     API[library.index()].get()
 }
 
+/// Whether the host device is removed. The runtime is then not called: its
+/// frame generation makes objects of the device, which a removed device
+/// does not make, and calls them through the null it was given.
+pub fn device_removed() -> bool {
+    crate::descriptor::host::device_removed().is_some()
+}
+
 /// A [`BackendDx12`] for the host device; `None` before the device is made.
 pub fn backend() -> Option<BackendDx12> {
     let host = crate::host::host()?;
@@ -349,6 +376,24 @@ pub fn versions(library: Library, create_desc_type: u64) -> Vec<(u64, String)> {
         .collect()
 }
 
+/// The providers to try making an effect with, in order: the one asked for
+/// (`None`: the runtime's own pick), then the runtime's pick, then each 3.x
+/// it offers (FSR 3.1 runs on every card: where a newer one is listed and
+/// then refused, the effect still comes up).
+pub(crate) fn attempts(offered: &[(u64, String)], asked: Option<u64>) -> Vec<Option<u64>> {
+    let mut order = vec![asked];
+    if asked.is_some() {
+        order.push(None);
+    }
+    order.extend(
+        offered
+            .iter()
+            .filter(|(id, name)| name.starts_with("3.") && asked != Some(*id))
+            .map(|(id, _)| Some(*id)),
+    );
+    order
+}
+
 /// The version a made context runs, as the runtime names it.
 pub fn provider(library: Library, context: &mut Context) -> Option<String> {
     let api = api(library)?;
@@ -380,12 +425,7 @@ fn beside_exe(dir_name: &str) -> Result<String, String> {
 
 /// The DLL to load for `library`, or why there is none to look for.
 fn library_path(library: Library) -> Result<String, String> {
-    library_path_in(library, |var| vcrr_core::config::env_path(var).and_then(|p| p.to_str().map(str::to_owned)))
-}
-
-/// [`library_path`] with the folder variables read by `named` (none for
-/// unset), without the spaces and quotes cmd keeps.
-fn library_path_in(library: Library, named: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+    let named = |var: &str| std::env::var(var).ok().filter(|p| !p.trim().is_empty());
     match library {
         Library::Amd => {
             let folder = match named("VCRR_FSR_PATH") {
@@ -408,49 +448,6 @@ fn library_path_in(library: Library, named: impl Fn(&str) -> Option<String>) -> 
     }
 }
 
-/// The effect libraries AMD's loader asks for by name alone.
-const EFFECTS: [&str; 2] = [
-    "amd_fidelityfx_upscaler_dx12.dll",
-    "amd_fidelityfx_framegeneration_dx12.dll",
-];
-
-/// The effect libraries ([`EFFECTS`]) that sit in the folder of the loader at
-/// `loader`.
-fn effects_beside(loader: &str) -> Vec<std::path::PathBuf> {
-    let Some(folder) = std::path::Path::new(loader).parent() else {
-        return Vec::new();
-    };
-    EFFECTS
-        .iter()
-        .map(|name| folder.join(name))
-        .filter(|path| path.is_file())
-        .collect()
-}
-
-/// Loads the effect libraries that sit beside the loader at `loader`, so the
-/// loader finds them already loaded. It asks for them by name alone, and a
-/// bare name is looked for beside `vcrr.exe`, not beside the loader: from any
-/// other folder the runtime offered no upscaler and no frame generation.
-fn load_effects_beside(loader: &str) {
-    use windows_sys::Win32::System::LibraryLoader::{
-        LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW,
-    };
-    for path in effects_beside(loader) {
-        let w = wide(&path.display().to_string());
-        // SAFETY: a terminated path; the module stays loaded for the run.
-        let module = unsafe {
-            LoadLibraryExW(
-                w.as_ptr(),
-                std::ptr::null_mut(),
-                LOAD_WITH_ALTERED_SEARCH_PATH,
-            )
-        };
-        if module.is_null() {
-            tracing::warn!("FidelityFX: {} could not be loaded", path.display());
-        }
-    }
-}
-
 fn load(library: Library) -> Result<String, String> {
     use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
     crate::host::host().ok_or("no host D3D12 device")?;
@@ -458,12 +455,9 @@ fn load(library: Library) -> Result<String, String> {
     if !std::path::Path::new(&path).is_file() {
         return Err(format!("no {path}"));
     }
-    if library == Library::Amd {
-        load_effects_beside(&path);
-    }
     let w = wide(&path);
-    // SAFETY: a terminated path. The altered search finds the libraries the
-    // loader itself links to in its own folder.
+    // SAFETY: a terminated path. The altered search finds the effect
+    // libraries the loader loads from its own folder.
     let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
     if module.is_null() {
         return Err(format!("{path} could not be loaded"));
@@ -504,40 +498,36 @@ fn load(library: Library) -> Result<String, String> {
 }
 
 #[cfg(test)]
-mod effects_tests {
-    use super::{EFFECTS, effects_beside};
+mod tests {
+    use super::{STATE_COMPUTE_READ, STATE_PIXEL_COMPUTE_READ, STATE_UNORDERED_ACCESS, attempts, texture_legacy_state};
 
-    /// The effect libraries are taken from the loader's folder, and only the
-    /// ones that are there.
     #[test]
-    fn the_effects_come_from_the_loaders_folder() {
-        let folder = std::env::temp_dir().join(format!("vcrr-ffx-effects-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).expect("the folder");
-        std::fs::write(folder.join(EFFECTS[1]), b"").expect("an effect library");
-        let loader = folder.join("amd_fidelityfx_loader_dx12.dll");
-        let found = effects_beside(&loader.display().to_string());
-        std::fs::remove_dir_all(&folder).expect("the folder removed");
-        assert_eq!(found, [folder.join(EFFECTS[1])]);
+    fn texture_legacy_state_validates_read_masks_and_single_write_states() {
+        assert_eq!(texture_legacy_state(1 << 0), Some(0)); // COMMON
+        assert_eq!(texture_legacy_state(STATE_UNORDERED_ACCESS), Some(0x8));
+        assert_eq!(texture_legacy_state(STATE_COMPUTE_READ), Some(0x40));
+        assert_eq!(texture_legacy_state(STATE_PIXEL_COMPUTE_READ), Some(0xC0));
+        assert_eq!(texture_legacy_state(STATE_COMPUTE_READ | (1 << 4)), Some(0x840));
+        assert_eq!(texture_legacy_state(1 << 5), Some(0x400)); // copy dest
+        assert_eq!(texture_legacy_state(1 << 8), Some(0x4));   // render target
+        assert_eq!(texture_legacy_state(1 << 9), Some(0x10));  // depth
+
+        // Reject empty, unsupported bits (indirect arg, unknown high bit), and mixed write+read.
+        for bad in [0, 1 << 6, 1 << 7, 0x8000_0004, STATE_UNORDERED_ACCESS | STATE_COMPUTE_READ, (1 << 0) | STATE_COMPUTE_READ] {
+            assert_eq!(texture_legacy_state(bad), None, "state={bad:#x}");
+        }
     }
-}
-
-#[cfg(test)]
-mod path_tests {
-    use super::{Library, library_path_in};
 
     #[test]
-    fn a_quoted_folder_variable_names_the_folder_inside_the_quotes() {
-        // As `library_path` reads it: cmd keeps the quotes of
-        // `set VCRR_DITTOSR_PATH="D:\My Games\dittosr"`.
-        let quoted = |var: &str| {
-            (var == "VCRR_DITTOSR_PATH")
-                .then(|| vcrr_core::config::env_path_value(r#" "D:\My Games\dittosr\" "#.as_ref()))
-                .flatten()
-                .map(|p| p.display().to_string())
-        };
-        assert_eq!(
-            library_path_in(Library::Ditto, quoted).as_deref(),
-            Ok(r"D:\My Games\dittosr\amd_fidelityfx_dx12.dll")
-        );
+    fn attempts_falls_back_from_default_or_asked_to_3x_providers() {
+        let offered = vec![
+            (0x400, "4.0.2".to_owned()),
+            (0x314, "3.1.4".to_owned()),
+            (0x310, "3.1.0".to_owned()),
+        ];
+        assert_eq!(attempts(&offered, None), vec![None, Some(0x314), Some(0x310)]);
+        assert_eq!(attempts(&offered, Some(0x400)), vec![Some(0x400), None, Some(0x314), Some(0x310)]);
+        assert_eq!(attempts(&offered, Some(0x314)), vec![Some(0x314), None, Some(0x310)]);
+        assert_eq!(attempts(&[], None), vec![None]);
     }
 }

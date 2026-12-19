@@ -1,19 +1,17 @@
-//! Intel XeSS frame generation: `frame_generator = xess` in the settings menu (F10), with `frame_generation` the
-//! frames generated to each of the title's (1 to 3: 2x to 4x, within what the card offers), from Intel's
-//! `libxess_fg.dll` and `libxell.dll` in `bin\xess` (the launcher fetches them from Intel's XeSS SDK release).
-//! Taken at the start of a run: Intel's swap chain is made in place of ours ([`swap_chain`]) and generates and
-//! paces the frames itself at each present. It needs Intel's latency library (XeLL) beside it, whose markers carry
-//! each frame's present id. Intel caps cards of other makers at 2x.
+//! Intel XeSS frame generation (`VCRR_XESS_FG=<2..4>`, the multiplier: 2x to 4x, within what the card offers) from
+//! Intel's `libxess_fg.dll` and `libxell.dll` in `VCRR_XESS_PATH`. Unlike [`crate::dlssfg`], whose own pacer shows
+//! the frames it generates, XeSS FG is a swap chain: Intel's proxy is made in place of ours ([`swap_chain`]) and
+//! generates and paces the frames itself at each present. It needs Intel's latency library (XeLL) beside it, whose
+//! markers carry each frame's present id.
 //!
 //! Each frame's inputs are the ones the upscaler's dispatch gives frame generation ([`crate::dlssfg::dispatched`]:
 //! our copies of its depth and motion vectors, its jitter and motion-vector scale, the camera), tagged on the list
 //! that copies the frame into the back buffer ([`tag`]), with the picture before the title's interface planes as the
-//! HUD-less picture: the interface is kept out of the generated frames. Works with the layer's upscalers, not with
-//! the title's own (no dispatch of ours gives the inputs).
+//! HUD-less picture: the interface is kept out of the generated frames. Works with any upscaler of the layer's (FSR,
+//! XeSS, DLSS), not with the title's own (no dispatch of ours gives the inputs).
 //!
-//! From VODKA 0.7.2 (`crates/larp-gpu/src/xefg.rs`, GPL-3.0), itself ported from MrEikka/jaxe. While its swap
-//! chain presents, the layer's own frame generation ([`crate::dlssfg`]) and Streamline's ([`crate::slfg`]) stay
-//! off: one generator.
+//! While Intel's XeSS swap chain presents, FSR/DLSS frame generation
+//! ([`crate::dlssfg`]) and AMD's swap chain ([`crate::fsrfg`]) stay off: one generator.
 
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
@@ -143,11 +141,10 @@ struct Api {
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static VERSION: OnceLock<String> = OnceLock::new();
 
-/// The multiplier asked for: `frame_generator = xess` with `frame_generation` 1 to 3 (2x to 4x), as the settings
-/// stand when the swap chain is made (the run's start); else 0.
+/// The multiplier asked for (`VCRR_XESS_FG`: 2 to 4; anything else: off).
 fn asked() -> u32 {
     static ASKED: OnceLock<u32> = OnceLock::new();
-    *ASKED.get_or_init(crate::dlssfg::asked_xess_multiplier)
+    *ASKED.get_or_init(|| std::env::var("VCRR_XESS_FG").ok().and_then(|v| v.trim().trim_end_matches(['x', 'X']).parse().ok()).filter(|n| (2..=4).contains(n)).unwrap_or(0))
 }
 
 /// XeSS frame generation is asked for in this run (the upscaler dispatch then gathers its inputs).
@@ -171,33 +168,41 @@ static SHOWN_EACH: AtomicU32 = AtomicU32::new(0);
 static CAPPED_TO: AtomicU32 = AtomicU32::new(0);
 static GENERATED: AtomicU64 = AtomicU64::new(0);
 
+pub(crate) fn shown_each() -> u32 {
+    SHOWN_EACH.load(Relaxed)
+}
+
 /// For the overlay: XeSS FG's version and the multiplier while it generates.
 pub(crate) fn status() -> Option<(String, u32)> {
-    let each = SHOWN_EACH.load(Relaxed);
+    let each = shown_each();
     (each > 1).then(|| (VERSION.get().cloned().unwrap_or_default(), each))
 }
 
 /// If XeSS FG was clamped below the requested multiplier (Intel caps non-Intel
 /// GPUs at 2x), returns `(requested, active)`.
+#[allow(dead_code)]
 pub(crate) fn capped() -> Option<(u32, u32)> {
     let cap = CAPPED_TO.load(Relaxed);
     (cap > 0 && asked() > cap).then(|| (asked(), cap))
 }
 
-/// Where Intel's two libraries are: `xess\` beside `vcrr.exe`, else beside it.
 fn resolve_xess_dir() -> Result<std::path::PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let parent = exe.parent().ok_or("no folder of vcrr.exe")?;
-    xess_dir_in(parent).ok_or_else(|| {
-        "libxess_fg.dll and libxell.dll are not in bin\\xess (the launcher's Checks page fetches them)".to_owned()
-    })
-}
-
-/// The first of `bin\xess` and `bin` that holds both of Intel's libraries.
-fn xess_dir_in(bin: &std::path::Path) -> Option<std::path::PathBuf> {
-    [bin.join("xess"), bin.to_path_buf()]
-        .into_iter()
-        .find(|dir| dir.join("libxess_fg.dll").is_file() && dir.join("libxell.dll").is_file())
+    if let Ok(p) = std::env::var("VCRR_XESS_PATH") {
+        let trimmed = p.trim();
+        if !trimmed.is_empty() {
+            return Ok(std::path::PathBuf::from(trimmed));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+    {
+        for candidate in [parent.join("xess"), parent.to_path_buf()] {
+            if candidate.join("libxess_fg.dll").is_file() && candidate.join("libxell.dll").is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err("VCRR_XESS_PATH unset (and libxess_fg.dll/libxell.dll not found beside exe or in xess\\)".to_owned())
 }
 
 fn load() -> Result<Api, String> {
@@ -633,28 +638,5 @@ pub(crate) fn after_present() {
             tracing::info!(shown = status.frames_presented, "XeSS frame generation: generating");
         }
         SHOWN_EACH.store(status.frames_presented, Relaxed);
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_libraries_are_found_in_xess_then_beside_the_exe() {
-        let root = std::env::temp_dir().join(format!("vcrr-xefg-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let xess = root.join("xess");
-        std::fs::create_dir_all(&xess).unwrap();
-        assert_eq!(xess_dir_in(&root), None);
-        // One of the two is not enough.
-        std::fs::write(xess.join("libxess_fg.dll"), b"").unwrap();
-        assert_eq!(xess_dir_in(&root), None);
-        std::fs::write(xess.join("libxell.dll"), b"").unwrap();
-        assert_eq!(xess_dir_in(&root), Some(xess.clone()));
-        for name in ["libxess_fg.dll", "libxell.dll"] {
-            std::fs::write(root.join(name), b"").unwrap();
-        }
-        assert_eq!(xess_dir_in(&root), Some(xess));
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

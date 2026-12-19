@@ -4,62 +4,269 @@
 //! the user's cache directory (outside the repository).
 
 mod advisor;
+mod engine_defaults;
+mod header;
 mod agility;
 mod census;
 mod copyback;
-mod fgtools;
-mod header;
+#[cfg(windows)]
+mod cpu_guard;
+mod hair;
 mod heap_events;
 mod hooks;
 mod host_name;
 mod hud_virtual;
 mod inspect;
+mod jobpool;
+mod letterbox;
 mod mips;
 mod mods;
 #[cfg(windows)]
 mod nvprofile;
 mod pieces;
+mod poolfix;
+mod poolfull;
+#[cfg(windows)]
+mod precompile;
+mod prompt_switch;
 mod recommend;
 mod run;
+mod settings_schema;
 mod shader;
-mod startup_report;
 mod subrender;
+mod thread_policy;
+mod title_opt;
+mod tupdate_trace;
 mod translate;
+mod vehfree;
+mod vehlock;
+mod weather;
 mod ziplogs;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 
-/// The process's allocator: mimalloc v3 (3.3.2, as the `mimalloc` crate
-/// bundles it with its default features), whose per-thread heaps keep the
-/// translation workers and the recording threads from queueing on the
-/// system heap's locks. It replaces no `malloc`: only what goes through
-/// Rust's global allocator comes from mimalloc (ours, and the blocks
-/// `XMemAllocDefault` takes with `std::alloc::alloc`), while the title's
-/// CRT `malloc`, `XMemVirtualAlloc`, the graphics runtime and the driver
-/// keep the system's heaps and `VirtualAlloc`, and no block is freed by an
-/// allocator other than its own. Its memory comes from `VirtualAlloc` with
-/// no fixed address, only a hint from 2 TiB up that falls back to an
-/// address the OS picks when that range is taken, so its blocks normally
-/// lie above 2^40 as the system heap's do: the same exposure, not a
-/// guarantee. Freed pages are scheduled for decommit once
-/// `MIMALLOC_PURGE_DELAY` (1000 ms by default) has passed, and that expiry
-/// is checked while the allocator runs or collects, so idle time alone
-/// does not promise the memory back.
+/// The process's global allocator: mimalloc v3 (bundled by `mimalloc`, no
+/// CRT `malloc` override) so multi-threaded translation and recording avoid
+/// Windows system-heap lock contention (PR #2100).
 #[cfg(not(feature = "diagnostics"))]
 #[global_allocator]
 static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-/// In diagnostics builds every block of ours is counted on its way to
-/// mimalloc (`vcrr_gpu` `copystat`'s memory lines). Only this binary's own
-/// `diagnostics` feature selects it: other binaries and the tests, and a
-/// build that turns on just `vcrr-gpu/diagnostics` (feature unification
-/// included), leave their allocator uncounted and those counters at zero.
 #[cfg(feature = "diagnostics")]
 #[global_allocator]
 static HEAP: vcrr_gpu::Counting<mimalloc::MiMalloc> = vcrr_gpu::Counting(mimalloc::MiMalloc);
+
+/// Note on mimalloc large OS pages: on MSVC, mimalloc initializes inside its
+/// PE TLS callback (`.CRT$XLB`) before C/C++ initializers run, so enabling
+/// mimalloc OS large pages requires `MIMALLOC_ALLOW_LARGE_OS_PAGES=1` in the
+/// launcher environment (with `SeLockMemoryPrivilege` granted). `VCRR_LARGE_PAGES`
+/// independently controls explicit `VirtualAlloc(MEM_LARGE_PAGES)` buffers in
+/// `vcrr-core::large_pages` and `vcrr-hle::modules::xmem`.
+#[cfg(test)]
+mod mimalloc_allocator_tests {
+    #[test]
+    fn mimalloc_global_allocator_round_trips_and_large_pages_default_off() {
+        let mut buf: Vec<u64> = Vec::with_capacity(4096);
+        for i in 0..4096u64 {
+            buf.push(i.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        }
+        assert_eq!(buf[4095], 4095u64.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        if std::env::var_os("VCRR_LARGE_PAGES").is_none()
+            && std::env::var_os("VCRR_OPT_ACTIVE").is_none()
+        {
+            assert!(!vcrr_core::large_pages::is_active());
+        }
+    }
+}
+
+const MI_OPTION_PURGE_DELAY: std::ffi::c_int = 15;
+const MI_DEFAULT_PURGE_DELAY_MS: std::ffi::c_long = 1000;
+const LOW_RAM_PURGE_DELAY_MS: std::ffi::c_long = 10;
+const LOW_RAM_MOST_GIB: u64 = 16;
+
+unsafe extern "C" {
+    fn mi_option_get(option: std::ffi::c_int) -> std::ffi::c_long;
+    fn mi_option_set(option: std::ffi::c_int, value: std::ffi::c_long);
+    fn mi_collect(force: bool);
+}
+
+fn explicit_purge_delay() -> Option<String> {
+    ["MIMALLOC_PURGE_DELAY", "MIMALLOC_RESET_DELAY"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|value| !value.trim().is_empty())
+}
+
+fn wants_low_ram_purge_delay(explicit: Option<&str>, ram_gib: Option<u64>) -> bool {
+    explicit.is_none() && ram_gib.is_some_and(|gib| (1..=LOW_RAM_MOST_GIB).contains(&gib))
+}
+
+#[cfg(windows)]
+fn total_ram_gib() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.ullTotalPhys >> 30)
+}
+
+#[cfg(not(windows))]
+fn total_ram_gib() -> Option<u64> {
+    None
+}
+
+enum PurgeDelay {
+    Lowered { ram_gib: u64 },
+    Kept,
+    Unexpected { found: std::ffi::c_long },
+}
+
+fn tune_mimalloc_purge_delay() -> PurgeDelay {
+    let ram_gib = total_ram_gib();
+    if !wants_low_ram_purge_delay(explicit_purge_delay().as_deref(), ram_gib) {
+        return PurgeDelay::Kept;
+    }
+    let found = unsafe { mi_option_get(MI_OPTION_PURGE_DELAY) };
+    if found != MI_DEFAULT_PURGE_DELAY_MS {
+        return PurgeDelay::Unexpected { found };
+    }
+    unsafe { mi_option_set(MI_OPTION_PURGE_DELAY, LOW_RAM_PURGE_DELAY_MS) };
+    PurgeDelay::Lowered { ram_gib: ram_gib.unwrap_or_default() }
+}
+
+fn report_mimalloc_purge_delay(tuned: &PurgeDelay) {
+    match *tuned {
+        PurgeDelay::Lowered { ram_gib } => {
+            tracing::info!(ram_gib, "mimalloc: purge_delay=10 ms (<=16 GiB host, MIMALLOC_PURGE_DELAY unset)")
+        }
+        PurgeDelay::Unexpected { found } => tracing::warn!(
+            found,
+            expected = MI_DEFAULT_PURGE_DELAY_MS,
+            "mimalloc: purge_delay option did not read its default; left unchanged"
+        ),
+        PurgeDelay::Kept => {}
+    }
+}
+
+type WorkingSetSample = (&'static str, u64);
+
+#[cfg(windows)]
+fn private_working_set() -> Option<WorkingSetSample> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        cb: u32,
+        _page_faults: u32,
+        _sizes: [usize; 6],
+        pagefile: usize,
+        _peak_pagefile: usize,
+        _private_usage: usize,
+        private_working_set: usize,
+        _shared_commit: u64,
+    }
+    const SHORT_FORM: u32 = 72;
+    unsafe extern "system" {
+        fn K32GetProcessMemoryInfo(process: windows_sys::Win32::Foundation::HANDLE, counters: *mut Counters, cb: u32) -> i32;
+    }
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut c = Counters { cb: size_of::<Counters>() as u32, ..Default::default() };
+    let filled = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) } != 0;
+    if filled && c.private_working_set != 0 {
+        return Some(("private_ws", c.private_working_set as u64));
+    }
+    c = Counters { cb: SHORT_FORM, ..Default::default() };
+    let filled = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, SHORT_FORM) } != 0;
+    filled.then_some(("pagefile", c.pagefile as u64))
+}
+
+#[cfg(not(windows))]
+fn private_working_set() -> Option<WorkingSetSample> {
+    None
+}
+
+fn comparable_samples(
+    before: Option<WorkingSetSample>,
+    after: Option<WorkingSetSample>,
+) -> Option<(&'static str, u64, u64)> {
+    let ((counter, before), (after_counter, after)) = (before?, after?);
+    (counter == after_counter).then_some((counter, before, after))
+}
+
+fn post_warmup_mimalloc_collect() {
+    let before = private_working_set();
+    unsafe { mi_collect(true) };
+    match comparable_samples(before, private_working_set()) {
+        Some((counter, before, after)) => tracing::info!(
+            counter,
+            ws_before_mb = before >> 20,
+            ws_after_mb = after >> 20,
+            freed_mb = before.saturating_sub(after) >> 20,
+            "mimalloc: post-warmup mi_collect(true)"
+        ),
+        None => tracing::info!("mimalloc: post-warmup mi_collect(true); working-set samples not comparable"),
+    }
+}
+
+#[cfg(test)]
+mod mimalloc_option_tests {
+    use super::*;
+
+    #[test]
+    fn purge_delay_option_index_reads_its_default_and_round_trips() {
+        let original = unsafe { mi_option_get(MI_OPTION_PURGE_DELAY) };
+        if explicit_purge_delay().is_none() {
+            assert_eq!(original, MI_DEFAULT_PURGE_DELAY_MS);
+        }
+        unsafe { mi_option_set(MI_OPTION_PURGE_DELAY, 37) };
+        assert_eq!(unsafe { mi_option_get(MI_OPTION_PURGE_DELAY) }, 37);
+        unsafe { mi_option_set(MI_OPTION_PURGE_DELAY, original) };
+        assert_eq!(unsafe { mi_option_get(MI_OPTION_PURGE_DELAY) }, original);
+        drop(vec![1u8; 4 << 20]);
+        unsafe { mi_collect(true) };
+    }
+
+    #[test]
+    fn only_hosts_up_to_16_gib_without_an_explicit_delay_lower_it() {
+        for (explicit, ram, lowered) in [
+            (None, Some(8), true),
+            (None, Some(15), true),
+            (None, Some(16), true),
+            (None, Some(17), false),
+            (None, Some(23), false),
+            (None, Some(31), false),
+            (None, Some(63), false),
+            (None, Some(0), false),
+            (None, None, false),
+            (Some("1000"), Some(15), false),
+            (Some("0"), Some(8), false),
+        ] {
+            assert_eq!(wants_low_ram_purge_delay(explicit, ram), lowered, "{explicit:?} {ram:?}");
+        }
+    }
+
+    #[test]
+    fn the_post_warmup_collect_runs_and_reads_the_working_set() {
+        let held: Vec<Vec<u8>> = (0..64).map(|i| vec![i as u8; 64 << 10]).collect();
+        drop(held);
+        post_warmup_mimalloc_collect();
+        if cfg!(windows) {
+            assert!(private_working_set().is_some_and(|(_, bytes)| bytes > 0));
+        }
+    }
+
+    #[test]
+    fn working_set_samples_compare_only_when_both_read_one_counter() {
+        assert_eq!(
+            comparable_samples(Some(("private_ws", 900)), Some(("private_ws", 400))),
+            Some(("private_ws", 900, 400))
+        );
+        assert_eq!(comparable_samples(Some(("private_ws", 900)), Some(("pagefile", 400))), None);
+        assert_eq!(comparable_samples(Some(("pagefile", 900)), Some(("private_ws", 400))), None);
+        assert_eq!(comparable_samples(None, Some(("private_ws", 400))), None);
+        assert_eq!(comparable_samples(Some(("private_ws", 900)), None), None);
+    }
+}
 
 #[derive(Parser)]
 #[command(
@@ -99,6 +306,10 @@ enum Command {
         #[arg(long)]
         missing: bool,
     },
+    /// Print the shader translator's identity (the BLAKE3 of its sources and of the cache's
+    /// encoding): two builds that print the same keep each other's translations, so the
+    /// launcher does not ask for graphics to be prepared again after such an update.
+    TranslatorId,
     /// List the `dll!export` pairs an import library describes.
     LibExports {
         lib: PathBuf,
@@ -134,6 +345,40 @@ enum Command {
         /// Worker threads (default: every logical core).
         #[arg(long)]
         jobs: Option<std::num::NonZeroUsize>,
+    },
+    /// Read the ray-tracing sites of every program found (the site finder) and write each
+    /// entry the checker accepts to a folder: `<hash>.sites`, read back by the translator
+    /// where `VCRR_SITES_LOCAL` names the folder. From your own copy of the programs; data only.
+    Sites {
+        paths: Vec<PathBuf>,
+        /// The folder the entries are written to (default: `sites` in vcrr's data folder,
+        /// which the translator reads when explicitly enabled).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Also write entries for the programs vcrr's own table lists.
+        #[arg(long)]
+        listed: bool,
+        /// Only these programs: the starts of their hashes, separated by commas.
+        #[arg(long)]
+        only: Option<String>,
+        /// Every line of the finder's reading (`RT-DERIVE <hash>: ...`), not the verdict alone.
+        #[arg(long)]
+        verbose: bool,
+        /// Print the walks of these programs as the finder sees them (`RT-DUMP`: the native
+        /// instructions before, inside and after each walk); whole hashes, separated by commas.
+        #[arg(long)]
+        dump: Option<String>,
+        /// Do not run the finder: translate with the folder's entries and validate the result
+        /// (`RT-LOCAL` says what was read, `RT-HOST` what became of each program).
+        #[arg(long)]
+        check: bool,
+        /// With --check: the folder's entries alone, vcrr's own table set aside (to try an
+        /// entry for a program the table lists).
+        #[arg(long)]
+        alone: bool,
+        /// Worker threads (default: every logical core).
+        #[arg(long)]
+        jobs: Option<usize>,
     },
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
@@ -180,13 +425,13 @@ enum Command {
         #[arg(long)]
         apply: bool,
     },
-    /// Bundle the latest logs and settings into a ZIP. Review it for personal information before sharing.
+    /// Bundle the latest logs and settings into a `.zip` with the Windows
+    /// username stripped out for safe bug reports.
     ZipLogs,
-    /// Report startup timings from the latest play.log without starting the game.
-    StartupReport {
-        /// Use a specific log instead of looking in the usual logs folders.
-        #[arg(long, value_name = "FILE")]
-        log: Option<PathBuf>,
+    /// Work with pipeline recipe catalogs.
+    Catalog {
+        #[command(subcommand)]
+        action: CatalogAction,
     },
     /// Inspect or set NVIDIA's shader heap (driver setting `0x001ABC0F`) to
     /// 1024 or 2048 MiB to prevent `0x887A0005` Device Lost crashes.
@@ -196,11 +441,43 @@ enum Command {
         #[arg(long, value_name = "MB")]
         mb: Option<u32>,
         /// Remove the "Vcrr (shader heap)" profile (requires Administrator).
-        #[arg(long, conflicts_with_all = ["mb", "exes"])]
+        #[arg(long)]
         remove: bool,
-        /// Extra executables to check by name or full path; --mb installs by basename.
+        /// Remove the profile even while `VCRR_CACHE_DIR` names a preset cache.
+        #[arg(long, requires = "remove")]
+        force: bool,
+        /// Extra executable names to include alongside `vcrr.exe`.
         #[arg(long = "exe", value_name = "EXE")]
         exes: Vec<String>,
+        /// Additional driver profile settings offered by the launcher (ID=VALUE).
+        #[arg(long = "set", value_name = "ID=VALUE", value_parser = nvprofile::parse_driver_setting, requires = "mb", conflicts_with = "remove")]
+        settings: Vec<(u32, u32)>,
+    },
+    #[cfg(windows)]
+    #[command(about = "Print the build this CPU should run: znver5, alderlake or x86-64-v3")]
+    CpuVariant,
+    #[cfg(windows)]
+    #[command(about = "Compile the host pipelines a cache's recipe catalog lists, in worker processes, into its packfile")]
+    Precompile(precompile::Args),
+    #[command(about = "Print every setting the layer reads as canonical JSON")]
+    SettingsSchema {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum CatalogAction {
+    /// Merge the drawn and quad key lists and the recipe lists of each input
+    /// directory into sorted lists and one sanitized `VICPSOS2` catalog.
+    Merge {
+        /// Directory to write the merged files into.
+        #[arg(long)]
+        out: PathBuf,
+        /// Directories holding `drawn-pipelines.txt`, `quad-pipelines.txt`
+        /// or `created-pipelines.bin`.
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
     },
 }
 
@@ -231,38 +508,59 @@ fn parse_budget_mb(value: &str) -> Result<u64, String> {
     }
 }
 
-/// The variables named before the rename: each `LARP_*` one set is also given as
-/// the `VCRR_*` it became, unless that one is set itself.
-fn adopt_old_names() {
-    for (name, value) in old_names(std::env::vars_os()) {
-        if std::env::var_os(&name).is_none() {
-            // SAFETY: the first thing `main` does, before any thread is started.
-            unsafe { std::env::set_var(name, value) };
-        }
-    }
+#[cfg(any(windows, test))]
+fn only_asks_cpu_variant(args: impl IntoIterator<Item = std::ffi::OsString>) -> bool {
+    let mut rest = args.into_iter().skip(1);
+    rest.next().is_some_and(|arg| arg == "cpu-variant") && rest.next().is_none()
 }
 
-/// `VCRR_*` for every `LARP_*` of `vars`, with its value.
-fn old_names(vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> Vec<(String, std::ffi::OsString)> {
-    vars.filter_map(|(name, value)| Some((format!("VCRR_{}", name.to_str()?.strip_prefix("LARP_")?), value))).collect()
+fn only_asks_settings_schema(args: impl IntoIterator<Item = std::ffi::OsString>) -> bool {
+    let rest: Vec<_> = args.into_iter().skip(1).collect();
+    rest == ["settings-schema", "--json"]
 }
 
-#[test]
-fn old_names_become_new_ones() {
-    let vars = [("LARP_CACHE_DIR", "c"), ("VCRR_LOG", "l"), ("PATH", "p")]
-        .map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v)));
-    assert_eq!(old_names(vars.into_iter()), [("VCRR_CACHE_DIR".to_owned(), std::ffi::OsString::from("c"))]);
+fn print_settings_schema() -> Result<()> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    out.write_all(settings_schema::render().as_bytes())?;
+    out.flush()?;
+    Ok(())
 }
 
 fn main() -> Result<()> {
-    adopt_old_names();
+    engine_defaults::apply();
+    if only_asks_settings_schema(std::env::args_os()) {
+        return print_settings_schema();
+    }
+    #[cfg(windows)]
+    if only_asks_cpu_variant(std::env::args_os()) {
+        println!("{}", cpu_guard::host_variant());
+        return Ok(());
+    }
+    let purge_delay = tune_mimalloc_purge_delay();
+    vcrr_core::ram_hooks::register_post_warmup(post_warmup_mimalloc_collect);
     agility::choose();
     vcrr_core::logging::init();
+    vcrr_gpu::bug_bundle::set_commit(env!("VCRR_SOURCE_COMMIT"));
+    tracing::info!(
+        allocator = if cfg!(feature = "diagnostics") {
+            "Counting<mimalloc-v3>"
+        } else {
+            "mimalloc-v3"
+        },
+        "global allocator: active"
+    );
+    report_mimalloc_purge_delay(&purge_delay);
+    let _ = vcrr_core::large_pages::init();
     vcrr_tracy::thread_name("vcrr-main");
     vcrr_tracy::wait_for_profiler();
     let cli = Cli::parse();
     vcrr_core::i18n::initialize(cli.lang.as_deref());
-    match cli.command {
+    let result = match cli.command {
+        Command::TranslatorId => {
+            println!("{}", translator_id());
+            Ok(())
+        }
         Command::Inspect {
             file,
             imports,
@@ -293,6 +591,43 @@ fn main() -> Result<()> {
             }
             translate::run(paths, validate, pipelines, list, jobs.map(std::num::NonZeroUsize::get))
         }
+        Command::Sites { paths, out, listed, only, verbose, dump, check, alone, jobs } => {
+            let out = match out.or_else(sites_folder) {
+                Some(out) => out,
+                None => anyhow::bail!("no data folder is configured: name a folder with --out"),
+            };
+            // SAFETY: set before any other thread is started.
+            unsafe {
+                // The finder and validator work on the translated program.
+                std::env::set_var("VCRR_SHADER_REPLACE", "0");
+                if let Some(only) = only.as_deref().or(dump.as_deref()) {
+                    std::env::set_var("VCRR_TRANSLATE_ONLY", only);
+                }
+                if check {
+                    std::env::remove_var("VCRR_SITES_DERIVE");
+                    std::env::set_var("VCRR_SITES_LOCAL", &out);
+                    if alone {
+                        std::env::set_var("VCRR_SITES_LOCAL_ONLY", "1");
+                    }
+                } else {
+                    std::env::set_var("VCRR_SITES_DERIVE", if verbose || dump.is_some() { "1" } else { "brief" });
+                    std::env::set_var("VCRR_SITES_WRITE", &out);
+                    if listed {
+                        std::env::set_var("VCRR_SITES_WRITE_LISTED", "1");
+                    }
+                    if let Some(dump) = &dump {
+                        std::env::set_var("VCRR_SITES_DERIVE_DUMP", dump);
+                    }
+                }
+            }
+            if check {
+                return translate::run(paths, true, false, false, jobs);
+            }
+            translate::run(paths, false, false, false, jobs)?;
+            let written = std::fs::read_dir(&out).map(|d| d.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == "sites")).count()).unwrap_or(0);
+            println!("sites: {written} entries in {} (set VCRR_SITES_LOCAL to this folder for the translator to read them)", out.display());
+            Ok(())
+        }
         Command::Run {
             exe,
             unimplemented,
@@ -304,39 +639,29 @@ fn main() -> Result<()> {
             title_args,
         } => {
             // The log's first lines: which vcrr this is and what it runs on.
-            header::print(&run_options(unimplemented, strict, execute, console, stream_budget, card_budget, title_args.len()));
-            // Save the real executable path, then apply the mod alias before
-            // querying the driver. Loading `nvapi64.dll` can pull in a
-            // `winmm.dll` proxy beside vcrr.exe as its own dependency.
-            // A proxy or mod reads the process' name once, in its
+            header::print(&format!("--console {}{}", console.map_or("default", |c| if matches!(c, Console::SeriesS) { "series-s" } else { "series-x" }), if execute { ", --execute" } else { "" }));
+            // First thing on the execute path, before anything that can load a
+            // DLL: `menu_choices` below queries NVIDIA's API, and `nvapi64.dll`
+            // pulls in a `winmm.dll` proxy beside vcrr.exe as its own
+            // dependency. A proxy or mod reads the process' name once, in its
             // `DllMain`, so `VCRR_HOST_NAME` (see `host_name::apply`) has to
             // be in place by then, or a patch gated on that name stays off.
-            #[cfg(windows)]
-            let own = nvprofile::own_path();
-            #[cfg(windows)]
-            let own_exe = own
-                .as_ref()
-                .ok()
-                .map(std::path::PathBuf::from)
-                .or_else(|| std::env::current_exe().ok());
-            #[cfg(not(windows))]
-            let own_exe: Option<std::path::PathBuf> = None;
             let host = execute.then(host_name::apply);
-            #[cfg(windows)]
-            let read = nvprofile::startup_heap(own);
-            #[cfg(not(windows))]
-            let read: Option<(Option<u32>, bool)> = None;
-            vcrr_hle::settings::shader_heap_is(read.map(|(mb, _)| mb));
+            if execute {
+                mods::load_xinput()?;
+            }
             // The start options chosen in the settings menu, where the
             // environment and the command line leave them.
             let (stream_budget, card_budget) = run::menu_choices(&exe, stream_budget, card_budget);
-            if let Some(host) = host {
-                advisor::check(
-                    read.and_then(|(mb, same_profile)| same_profile.then_some(mb)),
-                    own_exe.as_deref(),
-                );
-                mods::load_all(host);
-            }
+            let deferred = host.map(|host| {
+                // Load early mods before `advisor::check()` (which pulls in `nvapi64.dll` ->
+                // `winmm.dll` proxies like OptiScaler; loading mods first avoids re-entrant
+                // DllMain AV / stack overflow).
+                let deferred = mods::load_early(host);
+                advisor::check();
+                thread_policy::start();
+                deferred
+            }).unwrap_or_default();
             run::run(
                 &exe,
                 unimplemented,
@@ -346,37 +671,102 @@ fn main() -> Result<()> {
                 stream_budget,
                 card_budget,
                 &title_args,
+                deferred,
             )
         }
+        Command::Config => show_config(),
         Command::Recommend { exe, apply } => {
             #[cfg(windows)]
-            // The effective profile of this vcrr.exe by its full path, as at start (#4313).
-            let heap = nvprofile::startup_heap(nvprofile::own_path()).map(|(mb, _)| mb);
+            let heap = nvprofile::startup_shader_heap();
             #[cfg(not(windows))]
             let heap = None;
             recommend::run(exe.as_deref(), apply, heap)
         }
-        Command::Config => show_config(),
         Command::ZipLogs => ziplogs::run(),
-        Command::StartupReport { log } => startup_report::run(log),
+        Command::Catalog { action: CatalogAction::Merge { out, inputs } } => {
+            vcrr_pipeline::catalog::merge(&inputs, &out).map(|stats| println!("{stats}"))
+        }
         #[cfg(windows)]
-        Command::NvProfile { mb, remove, exes } => {
+        Command::NvProfile { mb, remove, force, exes, settings } => {
+            let own = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+            let names = nvprofile::exe_names(own.as_deref(), &exes);
             if remove {
-                nvprofile::remove()
+                nvprofile::remove(force)
             } else if let Some(mb) = mb {
-                let names = nvprofile::exe_names(Some(&nvprofile::own_name()), &exes);
-                nvprofile::install(mb, &names)
+                nvprofile::install(mb, &names, &settings)
             } else {
-                nvprofile::status(&exes)
+                nvprofile::status(&names)
             }
         }
-    }
+        #[cfg(windows)]
+        Command::CpuVariant => {
+            println!("{}", cpu_guard::host_variant());
+            Ok(())
+        }
+        #[cfg(windows)]
+        Command::Precompile(args) => precompile::run(&args),
+        Command::SettingsSchema { json } => {
+            if json {
+                print_settings_schema()
+            } else {
+                Err(anyhow::anyhow!("settings-schema prints JSON only: pass --json"))
+            }
+        }
+    };
+    vcrr_core::logging::flush(vcrr_core::logging::FLUSH_LIMIT);
+    result
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{describe_game_dir, parse_budget_mb, title_profile_paths, Cli};
+    use super::{only_asks_cpu_variant, only_asks_settings_schema, parse_budget_mb, CatalogAction, Cli, Command};
     use clap::Parser;
+
+    #[test]
+    fn only_settings_schema_json_takes_the_quiet_path() {
+        let asks = |args: &[&str]| only_asks_settings_schema(args.iter().map(std::ffi::OsString::from));
+        assert!(asks(&["vcrr.exe", "settings-schema", "--json"]));
+        assert!(!asks(&["vcrr.exe", "settings-schema"]));
+        assert!(!asks(&["vcrr.exe", "settings-schema", "--json", "extra"]));
+        assert!(!asks(&["vcrr.exe", "--json", "settings-schema"]));
+        assert!(!asks(&["vcrr.exe"]));
+        let parsed = Cli::try_parse_from(["vcrr", "settings-schema", "--json"]).unwrap();
+        assert!(matches!(parsed.command, Command::SettingsSchema { json: true }));
+    }
+
+    #[test]
+    fn only_a_bare_cpu_variant_takes_the_quiet_path() {
+        let asks = |args: &[&str]| only_asks_cpu_variant(args.iter().map(std::ffi::OsString::from));
+        assert!(asks(&["vcrr.exe", "cpu-variant"]));
+        assert!(!asks(&["vcrr.exe"]));
+        assert!(!asks(&["vcrr.exe", "cpu-variant", "extra"]));
+        assert!(!asks(&["vcrr.exe", "--lang", "fr", "cpu-variant"]));
+        assert!(!asks(&["vcrr.exe", "CPU-VARIANT"]));
+        assert!(!asks(&["vcrr.exe", "run"]));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cpu_variant_is_a_subcommand_without_arguments() {
+        let parsed = Cli::try_parse_from(["vcrr", "cpu-variant"]).unwrap();
+        assert!(matches!(parsed.command, Command::CpuVariant));
+        assert!(Cli::try_parse_from(["vcrr", "cpu-variant", "extra"]).is_err());
+    }
+
+    #[test]
+    fn catalog_merge_takes_an_output_and_at_least_one_input() {
+        let parsed = Cli::try_parse_from(["vcrr", "catalog", "merge", "--out", "o", "a", "b"]);
+        let Ok(Cli { command: Command::Catalog { action }, .. }) = parsed else {
+            panic!("catalog merge did not parse");
+        };
+        let CatalogAction::Merge { out, inputs } = action;
+        assert_eq!(out, std::path::Path::new("o"));
+        assert_eq!(inputs, ["a", "b"].map(std::path::PathBuf::from));
+        assert!(Cli::try_parse_from(["vcrr", "catalog", "merge", "--out", "o"]).is_err());
+        assert!(Cli::try_parse_from(["vcrr", "catalog", "merge", "a"]).is_err());
+    }
 
     #[test]
     fn budget_parser_accepts_positive_values_without_shift_overflow() {
@@ -406,149 +796,26 @@ mod tests {
         ])
         .is_ok());
     }
-
-    #[cfg(windows)]
-    #[test]
-    fn nv_profile_remove_rejects_install_and_executable_arguments() {
-        for args in [["--mb", "1024"], ["--exe", "other.exe"]] {
-            let parsed = Cli::try_parse_from(["vcrr", "nv-profile", "--remove", args[0], args[1]]);
-            assert_eq!(
-                parsed.err().unwrap().kind(),
-                clap::error::ErrorKind::ArgumentConflict
-            );
-        }
-        assert!(Cli::try_parse_from(["vcrr", "nv-profile", "--remove"]).is_ok());
-        assert!(
-            Cli::try_parse_from(["vcrr", "nv-profile", "--mb", "1024", "--exe", "other.exe"])
-                .is_ok()
-        );
-    }
-
-    #[test]
-    fn config_distinguishes_a_game_file_from_its_directory() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        assert_eq!(describe_game_dir(Some(dir)), dir.display().to_string());
-        assert!(describe_game_dir(Some(&dir.join("Cargo.toml"))).contains("expected a directory"));
-    }
-
-    #[test]
-    fn config_resolves_title_specific_save_and_storage_paths() {
-        let data_dir = std::path::PathBuf::from("data");
-        let manifest = "<Game><TitleId>7952987A</TitleId></Game>";
-        let (title_id, profile, saves, storage) =
-            title_profile_paths(&data_dir, manifest).expect("manifest has a title id");
-        assert_eq!(title_id, 0x7952_987A);
-        assert_eq!(profile, data_dir.join("7952987A"));
-        assert_eq!(saves, profile.join("saves"));
-        assert_eq!(storage, profile.join("storage"));
-    }
-
-    #[test]
-    fn config_does_not_guess_save_paths_without_a_title_id() {
-        assert!(title_profile_paths(std::path::Path::new("data"), "<Game/>").is_none());
-    }
 }
 
-/// `vcrr run`'s options in words, for the log's `launch` line: the ones
-/// given, without the title's path or its arguments' text.
-fn run_options(
-    unimplemented: Unimplemented,
-    strict: bool,
-    execute: bool,
-    console: Option<Console>,
-    stream_budget: Option<u64>,
-    card_budget: Option<u64>,
-    title_args: usize,
-) -> String {
-    let mut options = Vec::new();
-    match console {
-        Some(Console::SeriesX) => options.push("--console series-x".to_owned()),
-        Some(Console::SeriesS) => options.push("--console series-s".to_owned()),
-        None => options.push("no --console (the settings menu's choice, else Series X)".to_owned()),
-    }
-    if execute {
-        options.push("--execute".to_owned());
-    }
-    if strict {
-        options.push("--strict".to_owned());
-    }
-    if matches!(unimplemented, Unimplemented::Zero) {
-        options.push("--unimplemented zero".to_owned());
-    }
-    if let Some(mb) = stream_budget {
-        options.push(format!("--stream-budget {mb}"));
-    }
-    if let Some(mb) = card_budget {
-        options.push(format!("--card-budget {mb}"));
-    }
-    if title_args > 0 {
-        options.push(format!("{title_args} arguments for the title"));
-    }
-    options.join(" ")
-}
-
-#[cfg(test)]
-#[test]
-fn run_options_are_said_without_the_titles_path() {
-    assert_eq!(
-        run_options(Unimplemented::Trap, false, true, Some(Console::SeriesS), None, Some(6144), 0),
-        "--console series-s --execute --card-budget 6144"
-    );
-    assert_eq!(
-        run_options(Unimplemented::Zero, true, false, None, Some(2500), None, 2),
-        "no --console (the settings menu's choice, else Series X) --strict --unimplemented zero --stream-budget 2500 2 arguments for the title"
-    );
-}
-
-fn describe_game_dir(path: Option<&std::path::Path>) -> String {
-    match path {
-        Some(p) if p.is_dir() => p.display().to_string(),
-        Some(p) if p.is_file() => format!("{}  (expected a directory, got a file)", p.display()),
-        Some(p) => format!("{}  (does not exist)", p.display()),
-        None => "(not set)".to_owned(),
-    }
-}
-
-fn title_profile_paths(
-    data_dir: &Path,
-    manifest: &str,
-) -> Option<(u32, PathBuf, PathBuf, PathBuf)> {
-    let title_id = vcrr_hle::runtime::Title::from_manifest(manifest).id;
-    (title_id != 0).then(|| {
-        let profile = data_dir.join(format!("{title_id:08X}"));
-        (
-            title_id,
-            profile.clone(),
-            profile.join("saves"),
-            profile.join("storage"),
-        )
-    })
+/// Where the user's own sites entries are kept: `sites` in the data folder.
+fn sites_folder() -> Option<PathBuf> {
+    vcrr_core::Config::load().ok().map(|cfg| cfg.data_dir.join("sites"))
 }
 
 fn show_config() -> Result<()> {
     let cfg = vcrr_core::Config::load()?;
-    let game = describe_game_dir(cfg.game_dir.as_deref());
+    let game = match &cfg.game_dir {
+        Some(p) if p.exists() => format!("{}", p.display()),
+        Some(p) => format!("{}  (does not exist)", p.display()),
+        None => "(not set)".to_owned(),
+    };
     let tag = vcrr_core::i18n::language();
     let lang_name = vcrr_core::i18n::language_name(tag).unwrap_or(tag);
     println!("language    : {tag} ({lang_name})");
     println!("game_dir    : {game}");
     println!("cache_dir   : {}", cfg.cache_dir.display());
     println!("data_dir    : {}", cfg.data_dir.display());
-    let title_paths = cfg
-        .game_dir
-        .as_deref()
-        .and_then(|dir| std::fs::read_to_string(dir.join("MicrosoftGame.config")).ok())
-        .and_then(|manifest| title_profile_paths(&cfg.data_dir, &manifest));
-    if let Some((title_id, profile, saves, storage)) = title_paths {
-        println!("title_id    : {title_id:08X}");
-        println!("profile_dir : {}", profile.display());
-        println!("saves_dir   : {}", saves.display());
-        println!("storage_dir : {}", storage.display());
-    } else {
-        println!(
-            "save_paths  : (unresolved; VCRR_GAME_DIR must contain MicrosoftGame.config with Game/TitleId)"
-        );
-    }
     for p in cfg.game_dir.iter().chain([&cfg.cache_dir, &cfg.data_dir]) {
         if let Err(e) = vcrr_core::ensure_outside_repo(p) {
             println!("POLICY VIOLATION: {e}");
@@ -612,5 +879,26 @@ mod view_limit_tests {
         for value in [None, Some(""), Some("   "), Some("abc"), Some("4294967296")] {
             assert_eq!(view_limit_from_env(value), None, "{value:?}");
         }
+    }
+}
+
+/// The source part of `vcrr_gpu::shader_cache`'s build key, hashed the same way: every
+/// translator source, then the cache's own file.
+fn translator_id() -> String {
+    let mut hash = blake3::Hasher::new();
+    for source in vcrr_shader::sources().iter().copied().chain([include_str!("../../../crates/vcrr-gpu/src/shader_cache.rs")]) {
+        hash.update(&(source.len() as u64).to_le_bytes());
+        hash.update(source.as_bytes());
+    }
+    hash.finalize().to_hex().to_string()
+}
+
+#[cfg(test)]
+mod translator_id_tests {
+    #[test]
+    fn the_translator_id_is_a_stable_64_hex_hash() {
+        let id = super::translator_id();
+        assert_eq!(id.len(), 64);
+        assert_eq!(id, super::translator_id());
     }
 }

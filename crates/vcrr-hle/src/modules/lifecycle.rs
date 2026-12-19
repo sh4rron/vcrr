@@ -25,7 +25,7 @@ use crate::{HleModule, hle_export};
 
 type Routine = extern "system" fn(quiesced: u8, context: *mut c_void);
 
-// Port of VIctory's constrained-before-quiesced delivery. A desktop host
+// Constrained-before-quiesced lifecycle delivery. A desktop host
 // does not deliver the constrained notification on a title window close.
 type Registration = (usize, Routine, usize);
 struct Subscribers {
@@ -167,8 +167,6 @@ pub extern "system" fn CreateWindowExW(
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
     // SAFETY: the title's own arguments, forwarded (the size fitted).
-    // A top-level window is named VCRR, not by the title.
-    let name = if parent.is_null() && !name.is_null() { windows_sys::w!("VCRR") } else { name };
     let hwnd = unsafe {
         wm::CreateWindowExW(
             ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
@@ -195,8 +193,6 @@ pub extern "system" fn CreateWindowExA(
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
     // SAFETY: the title's own arguments, forwarded (the size fitted).
-    // A top-level window is named VCRR, not by the title.
-    let name = if parent.is_null() && !name.is_null() { windows_sys::s!("VCRR") } else { name };
     let hwnd = unsafe {
         wm::CreateWindowExA(
             ex_style, class, name, style, x, y, width, height, parent, menu, instance, param,
@@ -246,10 +242,6 @@ fn fit_into(area: &RECT, width: i32, height: i32) -> (i32, i32) {
 
 /// Puts our procedure in front of the title's.
 fn hook(hwnd: HWND) {
-    #[cfg(windows)]
-    {
-        vcrr_gpu::on_presenter_message(Some(super::gameinput::mouse::handle_window_message));
-    }
     if hwnd.is_null() {
         return;
     }
@@ -289,6 +281,33 @@ fn hook(hwnd: HWND) {
     }
     super::theme::apply(hwnd);
     detach_ime(hwnd);
+    start_pgo_stop_watcher();
+}
+
+fn start_pgo_stop_watcher() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let Ok(path) = std::env::var("VCRR_PGO_STOP_FILE") else {
+            return;
+        };
+        let path = path.trim().to_owned();
+        if path.is_empty() {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("pgo-stop-watch".into())
+            .spawn(move || {
+                let p = std::path::Path::new(&path);
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    if p.exists() {
+                        tracing::info!(path = %path, "PGO: stop file detected, triggering clean end_title()");
+                        end_title("pgo stop file", Box::new(|| {}));
+                        break;
+                    }
+                }
+            });
+    });
 }
 
 /// Detaches the Windows IME from `hwnd` so CJK input methods (MS Pinyin,
@@ -337,17 +356,22 @@ extern "system" fn window_proc(
     // Alt+Enter is the layer's (a console title has no such key): the
     // window the picture is shown in becomes a borderless one over its
     // monitor, or goes back.
+    if matches!(message, wm::WM_DISPLAYCHANGE | wm::WM_MOVE) {
+        vcrr_gpu::dlssfg::display_changed();
+    }
     if message == wm::WM_SETTINGCHANGE {
         super::theme::apply_for_setting(hwnd, lparam);
     }
     if message == wm::WM_SETFOCUS {
         detach_ime(hwnd);
     }
-    if vcrr_gpu::alt_enter(hwnd, message, wparam, lparam) {
+    if !super::gameinput::script::physical_input_locked()
+        && vcrr_gpu::alt_enter(hwnd, message, wparam, lparam)
+    {
         return 0;
     }
     if super::gameinput::mouse::handle_window_message(hwnd, message, wparam, lparam) {
-        return 0;
+        return isize::from(message == wm::WM_SETCURSOR);
     }
     let title = {
         let mut procs = TITLE_PROCS.lock().unwrap_or_else(|e| e.into_inner());
@@ -371,16 +395,10 @@ extern "system" fn window_proc(
     }
 }
 
-static ENDING: AtomicBool = AtomicBool::new(false);
-
-/// Whether final shutdown has started, including the title's suspend callbacks.
-pub fn title_ending() -> bool {
-    ENDING.load(Ordering::Acquire)
-}
-
 /// Suspends the title as the console does when it ends it, runs `then`
 /// (once), then ends the process. Returns at once; later calls do nothing.
 pub(crate) fn end_title(why: &'static str, then: Box<dyn FnOnce() + Send>) {
+    static ENDING: AtomicBool = AtomicBool::new(false);
     if ENDING.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -467,16 +485,92 @@ pub fn wait_for_previous() {
     }
 }
 
+static BEFORE_EXIT: std::sync::OnceLock<extern "C" fn()> = std::sync::OnceLock::new();
+
+/// Register optional title-exit reporting before guest code runs.
+pub fn before_exit(callback: extern "C" fn()) {
+    let _ = BEFORE_EXIT.set(callback);
+}
+
+pub(crate) fn report_exit() {
+    if let Some(callback) = BEFORE_EXIT.get() {
+        callback();
+    }
+}
+
 fn end() {
     // Release any stiff DualSense triggers and stop pad rumble before terminating.
     super::gameinput::shutdown();
+    // Drain async frame-meter reports before saving caches or flushing logs.
+    vcrr_gpu::finish_meter_reports();
+    // Restore Windows HDR state if hdrauto enabled it for this run.
+    vcrr_gpu::hdrauto::restore();
     // Compiled host pipelines kept for the next run.
     vcrr_gpu::pipeline::save_pipeline_cache();
+    write_profile();
+    report_exit();
+    vcrr_core::logging::flush(vcrr_core::logging::FLUSH_LIMIT);
     // SAFETY: ends this process, as the console ends a suspended title.
     unsafe { TerminateProcess(GetCurrentProcess(), 0) };
 }
 
+std::arch::global_asm!(
+    ".pushsection .drectve,\"yni\"",
+    ".ascii \" /ALTERNATENAME:__llvm_profile_write_file=vcrr_pgo_write_noop \"",
+    ".ascii \" /ALTERNATENAME:__llvm_profile_reset_counters=vcrr_pgo_reset_noop \"",
+    ".popsection",
+);
+
+const NOT_INSTRUMENTED: std::ffi::c_int = std::ffi::c_int::MIN;
+
+#[unsafe(no_mangle)]
+extern "C" fn vcrr_pgo_write_noop() -> std::ffi::c_int {
+    NOT_INSTRUMENTED
+}
+
+static PGO_RESET_NOOP_HIT: AtomicBool = AtomicBool::new(false);
+
+#[unsafe(no_mangle)]
+extern "C" fn vcrr_pgo_reset_noop() {
+    PGO_RESET_NOOP_HIT.store(true, Ordering::Relaxed);
+}
+
+/// Resets LLVM PGO instrumentation counters to zero if this binary was built
+/// with `-Cprofile-generate`. Returns `true` when real compiler-rt counters
+/// were reset and `false` on an uninstrumented build (COFF `/ALTERNATENAME` noop).
+pub fn reset_pgo_counters() -> bool {
+    unsafe extern "C" {
+        fn __llvm_profile_reset_counters();
+    }
+    // SAFETY: Linked either to compiler-rt `__llvm_profile_reset_counters`
+    // under `-Cprofile-generate` or to `vcrr_pgo_reset_noop` via `.drectve`.
+    unsafe { __llvm_profile_reset_counters() };
+    !PGO_RESET_NOOP_HIT.load(Ordering::Relaxed)
+}
+
+fn write_counters() -> Option<std::ffi::c_int> {
+    unsafe extern "C" {
+        fn __llvm_profile_write_file() -> std::ffi::c_int;
+    }
+    Some(unsafe { __llvm_profile_write_file() }).filter(|&rc| rc != NOT_INSTRUMENTED)
+}
+
+fn write_profile() {
+    static PGO_FLUSHED: AtomicBool = AtomicBool::new(false);
+    if PGO_FLUSHED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    match write_counters() {
+        Some(rc) => tracing::info!(
+            rc,
+            "pgo-flush: __llvm_profile_write_file() completed before TerminateProcess"
+        ),
+        None => tracing::debug!("pgo-flush: noop, this build is not instrumented"),
+    }
+}
+
 pub(crate) fn module() -> HleModule {
+    vcrr_gpu::on_pgo_reset(reset_pgo_counters);
     HleModule {
         name: "lifecycle",
         dlls: &[
@@ -491,6 +585,17 @@ pub(crate) fn module() -> HleModule {
             hle_export!(CreateWindowExW),
             hle_export!(CreateWindowExA),
         ],
+    }
+}
+
+#[cfg(test)]
+mod pgo_noop_tests {
+    use super::*;
+
+    #[test]
+    fn a_build_without_counters_links_and_has_none_to_write_or_reset() {
+        assert_eq!(write_counters(), None);
+        assert!(!reset_pgo_counters());
     }
 }
 
@@ -534,10 +639,6 @@ mod wndproc_tests {
 
     #[test]
     fn subclassed_ansi_window_forwards_paint_and_cleans_up_without_window_props() {
-        // `CreateWindowExA` hooks the window into `mouse::handle_window_message`
-        // and registers the presenter callback; serialize with `mouse` tests that
-        // install process-global `MockOsGuard` / capture state under `MOUSE_TEST_LOCK`.
-        let _mouse_guard = crate::modules::gameinput::mouse::test_lock();
         PAINT_COUNT.store(0, Ordering::SeqCst);
         CUSTOM_COUNT.store(0, Ordering::SeqCst);
 

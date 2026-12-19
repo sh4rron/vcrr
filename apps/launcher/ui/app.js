@@ -22,13 +22,20 @@ const S = {
 // ---------- words ----------
 let lang = 'en';
 function pickLang(code) {
-  // English unless the player picked a language; "auto" follows Windows.
-  if (code !== 'auto') return code && STRINGS[code] ? code : 'en';
-  const nav = (navigator.language || 'en');
-  if (STRINGS[nav]) return nav;
-  const base = nav.split('-')[0];
-  const hit = Object.keys(STRINGS).find(k => k.split('-')[0] === base);
-  return hit || 'en';
+  // The player's pick; with none ("" or "auto") Windows' languages in order, the first the
+  // launcher has, else English.
+  if (code && code !== 'auto') return STRINGS[code] ? code : 'en';
+  return systemLang(navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || 'en'], Object.keys(STRINGS));
+}
+/** The first of `wanted` (BCP 47 tags, best first) that `have` holds, exactly or by its base. */
+function systemLang(wanted, have) {
+  for (const w of wanted) {
+    if (have.includes(w)) return w;
+    const base = w.split('-')[0].toLowerCase();
+    const hit = have.find(k => k.split('-')[0].toLowerCase() === base);
+    if (hit) return hit;
+  }
+  return 'en';
 }
 function t(key, ...vals) {
   let s = (STRINGS[lang] && STRINGS[lang][key]) ?? STRINGS.en[key] ?? key;
@@ -285,19 +292,20 @@ function showPresets() {
   if (hw.gpu) chip('i-cpu', `<b>${esc(hw.gpu)}</b>`);
   if (hw.vram_gb) chip('i-gauge', t('p.vram', `<b>${Math.round(hw.vram_gb)} GB</b>`));
   chip('i-sparkles', t('p.ram', `<b>${Math.round(hw.ram_gb)} GB</b>`));
-  if (hw.laptop) chip('i-laptop', `<b>${esc(t('p.laptop'))}</b>`);
+  if (hw.laptop) chip('i-laptop', `<b>${esc(t('hw.laptop'))}</b>`);
   const box = $('preset-cards');
   box.innerHTML = '';
   const cur = S.settings.preset || S.init.recommended;
   S.init.presets.forEach(p => {
     const best = p.id === S.init.recommended;
     const tooBig = hw.vram_gb && hw.vram_gb + 0.6 < p.min_vram_gb;
+    const lighter = hw.vram_gb && !tooBig && hw.vram_gb + 0.6 < p.recommended_vram_gb;
     const b = el('button', 'preset' + (p.id === cur ? ' on' : '') + (tooBig ? ' dim' : ''));
     b.innerHTML = `<span class="tick">${icon('i-check')}</span>
       <span class="name">${esc(t('p.' + p.id))}</span>
       <span class="spec">${esc(presetSpec(p))}</span>
       <span class="spec">${esc(t('p.' + p.id + '.d'))}</span>
-      <span class="tags">${best ? `<span class="badge accent">${esc(t('p.best'))}</span>` : ''}${tooBig ? `<span class="badge">${esc(t('p.need', p.min_vram_gb))}</span>` : ''}</span>`;
+      <span class="tags">${best ? `<span class="badge accent">${esc(t('p.best'))}</span>` : ''}${tooBig ? `<span class="badge">${esc(t('p.need', p.min_vram_gb))}</span>` : ''}${lighter ? `<span class="badge">${esc(t('p.rec', p.recommended_vram_gb))}</span>` : ''}</span>`;
     b.onclick = () => { S.settings.preset = p.id; showPresets(); };
     box.append(b);
   });
@@ -412,6 +420,8 @@ function nav(page) {
   if (page === 'saves') { renderSaves(); renderImports(); }
   if (page === 'help') renderHelp();
   if (page === 'checks') renderChecks();
+  if (page === 'news') renderNews();
+  if (window.Community) Community.show(page === 'community');
 }
 $$('.nav-item').forEach(n => n.addEventListener('click', () => nav(n.dataset.page)));
 $$('[data-page-go]').forEach(n => n.addEventListener('click', () => nav(n.dataset.pageGo)));
@@ -422,6 +432,7 @@ function presetName() {
 }
 function renderHome() {
   if (!S.init) return;
+  renderQuick();
   const p = S.prepared || { state: 'needed', reason: 'first' };
   const ready = p.state === 'ready';
   const btn = $('play'), status = $('play-status'), bar = $('home-bar');
@@ -460,18 +471,42 @@ function renderHome() {
     $('play-t').textContent = t(p.state === 'interrupted' ? 'g.again' : 'h.prep');
     status.innerHTML = `<span class="dot warn"></span>${esc(t('h.gfx.need'))}`;
   }
+  renderFacts();
+}
+function fgLabel() {
+  const ti = S.init && S.init.title;
+  const c = ti && ti.frame_generation;
+  if (!c || c === 'off' || c === 'default') return t('q.off');
+  const g = (ti && ti.frame_generator || '').toLowerCase();
+  const names = { dlss: 'DLSS', fsr: 'FSR', xess: 'XeSS', mvfg: 'MVFG', ditto: 'DittoSR', slproxy: 'Streamline+' };
+  return names[g] ? `${c} (${names[g]})` : c;
+}
+function renderFacts() {
+  if (!S.init) return;
   // What the game starts with.
   const o = S.options || {};
   const hw = S.init.hw;
   const res = o.resolution === 'default' ? t('st.res.default') : (o.resolution || '').replace('x', ' × ');
+  const fps = fpsNow();
   const facts = [
     [t('f.preset'), presetName()],
     [t('f.console'), (S.settings.safer || S.settings.console === 'series-s') ? 'Xbox Series S' : 'Xbox Series X'],
     [t('f.res'), res],
-    [t('f.fps'), t('fps', fpsNow())],
+    [t('f.fps'), fps === 'unlimited' ? t('st.fps.unlimited') : t('fps', fps)],
     [t('f.up'), hw.nvidia ? 'NVIDIA DLSS' : 'AMD FSR'],
+    [t('f.fg'), fgLabel()],
   ];
+  if (hw.nvidia) {
+    facts.push([t('f.r2'), S.init.title && S.init.title.frame_warp ? t('q.on') : t('q.off')]);
+  }
   if (S.settings.safer) facts.push([t('f.safer'), t('on')]);
+  const lr = S.init.last_run;
+  if (lr) {
+    const val = lr.vram_mb && lr.budget_mb
+      ? t('f.lastrun.v', lr.fps.toFixed(1), (lr.vram_mb / 1024).toFixed(1), (lr.budget_mb / 1024).toFixed(1), lr.minutes)
+      : t('f.lastrun.fps', lr.fps.toFixed(1), lr.minutes);
+    facts.push([t('f.lastrun'), val]);
+  }
   $('facts').innerHTML = facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
 }
 $('play').onclick = () => {
@@ -512,8 +547,13 @@ async function doPlay(force = []) {
 
 // How a game ended. The window is closed while the game runs, so this comes from game_end when
 // the window opens again.
-function gameEnded(p) {
+async function gameEnded(p) {
   S.running = false;
+  try {
+    const fresh = await invoke('init');
+    S.init.title = fresh.title;
+    S.init.last_run = fresh.last_run;
+  } catch (e) {}
   renderHome();
   refreshChecks();
   if (!p.error) return;
@@ -633,10 +673,132 @@ function seg(box, items, current, onPick) {
     box.append(b);
   });
 }
+// Home's "before you play": the preset, and frame generation where the card has it.
+async function renderQuick() {
+  const box = $('quick');
+  if (S.running || S.preparing || !S.settings.wizard_done) { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  const pickPreset = async (id, said) => {
+    try {
+      S.settings = await invoke('apply_preset', { id });
+      const fresh = await invoke('init');
+      S.options = fresh.options;
+      S.init.title = fresh.title;
+    } catch (e) { toast(errText(e)); return; }
+    renderHome(); toast(said || t('saved'));
+  };
+  seg($('q-preset'), S.init.presets.map(p => [p.id, t('p.' + p.id + '.short') + (p.id === S.init.recommended ? ' ★' : '')]), S.settings.preset, id => pickPreset(id));
+  // One click: the preset this PC's card, memory and display call for (the ★ one).
+  $('q-auto').onclick = () => {
+    const hw = S.init.hw, id = S.init.recommended;
+    const why = [hw.gpu, hw.vram_gb ? Math.round(hw.vram_gb) + ' GB' : '', hw.laptop ? t('hw.laptop') : ''].filter(Boolean).join(', ');
+    pickPreset(id, t('q.auto.done', t('p.' + id), why));
+  };
+  let f = null;
+  try { f = await invoke('get_fg'); } catch (e) { f = null; }
+  const fgOn = f && f.counts.length > 1;
+  $('q-fg-row').classList.toggle('hidden', !fgOn);
+  $('q-be-row').classList.toggle('hidden', !fgOn || !f.backends.length || f.count === 'off');
+  const note = [];
+  if (fgOn) {
+    const pick = async (count, backend) => {
+      try {
+        const res = await invoke('set_fg', { count, backend });
+        S.init.title = Object.assign({}, S.init.title, {
+          frame_generation: count,
+          ...(count !== 'off' ? { frame_generator: f.generator } : {}),
+          ...(res && res.reflex2_disabled ? { frame_warp: false } : {}),
+        });
+        renderFacts();
+        if (res && res.reflex2_disabled) toast(t('q.fg.r2off'));
+      } catch (e) { toast(errText(e)); }
+      renderQuick();
+    };
+    seg($('q-fg'), f.counts.map(c => [c, c === 'off' ? t('q.off') : c]), f.count, c => pick(c, f.backend));
+    seg($('q-be'), f.backends.map(b => [b, t('q.be.' + b)]), f.backend, b => pick(f.count, b));
+    if (f.count !== 'off') {
+      note.push(f.backends.length ? t('q.be.' + f.backend + '.d') : t('q.fg.fsr.d'));
+    }
+  } else if (S.init.hw.nvidia) {
+    note.push(t('p.nofg'));
+  }
+  // Reflex 2 Frame Warp (NVIDIA): Download fetches nvngx_latewarp.dll (checked against its pinned checksum), then the
+  // same button turns into Apply. If download fails, offer picking a local nvngx_latewarp.dll file.
+  let r2 = null;
+  try { r2 = await invoke('reflex2_status'); } catch (e) { r2 = null; }
+  $('q-r2-row').classList.toggle('hidden', !(r2 && r2.nvidia));
+  if (r2 && r2.nvidia) {
+    const pickLocalR2 = async () => {
+      try {
+        const res = await invoke('reflex2_add');
+        if (!res) return;
+        S.init.title = Object.assign({}, S.init.title, {
+          frame_warp: !!res.on,
+          ...(res.fg_disabled ? { frame_generation: 'off' } : {}),
+        });
+        renderFacts();
+        toast(t(res.fg_disabled ? 'q.r2.fgoff' : 'q.r2.added'));
+        renderQuick();
+      } catch (e) { toast(errText(e)); }
+    };
+    const applyR2 = async onVal => {
+      try {
+        const res = await invoke('reflex2_set', { on: onVal });
+        S.init.title = Object.assign({}, S.init.title, {
+          frame_warp: !!res.on,
+          ...(res.fg_disabled ? { frame_generation: 'off' } : {}),
+        });
+        renderFacts();
+        if (res.fg_disabled) toast(t('q.r2.fgoff'));
+        else if (onVal) toast(t('q.r2.added'));
+      } catch (e) { toast(errText(e)); }
+      renderQuick();
+    };
+    const btn = $('q-r2-add'), on = r2.on && r2.installed;
+    btn.disabled = !!S.r2busy;
+    btn.textContent = t(S.r2busy ? 'q.r2.downloading' : !r2.installed ? 'q.r2.download' : on ? 'q.r2.applied' : 'q.r2.apply');
+    if (on && !S.r2busy) btn.disabled = true;
+    btn.onclick = async () => {
+      if (!r2.installed) {
+        S.r2busy = true; renderQuick();
+        try {
+          await invoke('reflex2_download');
+          toast(t('q.r2.ready'));
+        } catch (e) {
+          sheet({
+            tone: 'warn', icon: 'i-down', title: t('q.r2.fail.t'), sub: t('q.r2.fail.s'),
+            details: errText(e),
+            actions: [
+              { label: t('cancel'), plain: true },
+              { label: t('q.r2.add'), run: pickLocalR2 },
+              { label: t('e.again'), primary: true, run: () => btn.click() },
+            ],
+          });
+        }
+        S.r2busy = false; renderQuick();
+        return;
+      }
+      await applyR2(true);
+    };
+    seg($('q-r2'), [['off', t('q.off')], ['on', t('q.on')]], on ? 'on' : 'off', async v => {
+      if (v === 'on' && !r2.installed) { btn.click(); return; }
+      await applyR2(v === 'on');
+    });
+    if (on) note.push(t(f && f.count !== 'off' ? 'q.r2.fg' : 'q.r2.d'));
+    else if (!r2.installed) note.push(t('q.r2.how'));
+  }
+  if (S.settings.preset) note.push(t('p.' + S.settings.preset + '.d'));
+  $('q-note').textContent = note.filter(Boolean).join('\n');
+}
 function renderSettings() {
   const o = S.options, s = S.settings;
   seg($('seg-preset'), S.init.presets.map(p => [p.id, t('p.' + p.id + '.short')]), s.preset, async id => {
-    try { S.settings = await invoke('apply_preset', { id }); S.options = (await invoke('init')).options; } catch (e) { toast(errText(e)); }
+    try {
+      S.settings = await invoke('apply_preset', { id });
+      const fresh = await invoke('init');
+      S.options = fresh.options;
+      S.init.title = fresh.title;
+    } catch (e) { toast(errText(e)); }
     renderSettings(); renderHome(); toast(t('saved'));
   });
   seg($('seg-console'), [['series-s', 'Series S'], ['series-x', 'Series X']], s.console, async c => {
@@ -646,7 +808,10 @@ function renderSettings() {
   res.innerHTML = [['default', t('st.res.default')], ...S.init.resolutions.map(r => [r, r.replace('x', ' × ')])]
     .map(([v, l]) => `<option value="${v}"${v === o.resolution ? ' selected' : ''}>${esc(l)}</option>`).join('');
   res.onchange = () => setOpt('resolution', res.value);
-  seg($('seg-fps'), ['30', '40', '60'].map(v => [v, v]), fpsNow(), v => setOpt('frame_rate', v));
+  seg($('seg-display'), [['borderless', t('st.display.borderless')], ['windowed', t('st.display.windowed')]],
+    s.display_mode === 'windowed' ? 'windowed' : 'borderless',
+    async v => { await saveSettings({ display_mode: v }); renderSettings(); toast(t('saved')); });
+  seg($('seg-fps'), [['30', '30'], ['40', '40'], ['60', '60'], ['unlimited', t('st.fps.unlimited')]], fpsNow(), v => setOpt('frame_rate', v));
   const sw = (id, on, fn) => { const b = $(id); b.setAttribute('aria-checked', on ? 'true' : 'false'); b.onclick = () => fn(!on); };
   sw('sw-safer', s.safer, async on => { S.settings = await invoke('set_safer', { on }); renderSettings(); renderHome(); });
   sw('sw-intro', s.intro, async on => { await saveSettings({ intro: on }); renderSettings(); });
@@ -657,6 +822,8 @@ function renderSettings() {
   const bud = $('in-budget');
   bud.value = o.stream_budget === 'default' ? '' : o.stream_budget;
   bud.onchange = () => setOpt('stream_budget', bud.value.trim() || 'default');
+  $('game-path').textContent = o.game_dir || t('f.none');
+  $('adv-game').disabled = !o.game_dir;
   $('pkg-path').textContent = S.init.package;
   invoke('play_command').then(c => { $('cmd').textContent = c; });
 }
@@ -674,7 +841,7 @@ async function setOpt(key, value) {
   renderSettings(); renderHome();
 }
 function fillLangs(sel) {
-  const chosen = S.settings.language || 'en';
+  const chosen = S.settings.language || 'auto';
   sel.innerHTML = `<option value="auto"${chosen === 'auto' ? ' selected' : ''}>${esc(t('st.lang.auto'))}</option>` + LANGS.filter(([c]) => STRINGS[c])
     .map(([c, n]) => `<option value="${c}"${chosen === c ? ' selected' : ''}>${esc(n)}</option>`).join('');
   sel.onchange = async () => {
@@ -694,7 +861,9 @@ $('adv-clear').onclick = () => sheet({ tone: 'warn', title: t('a.clear.sure'), s
 $('adv-force').onclick = () => sheet({ tone: 'warn', title: t('a.force.sure'), sub: t('a.force.sure.s'),
   actions: [{ label: t('cancel'), plain: true }, { label: t('a.force.b'), danger: true, run: () => doPlay(['prepare', 'libs', 'heap']) }] });
 $('adv-setup').onclick = () => go('folder');
+$('adv-game').onclick = () => invoke('open', { what: 'game' });
 $('adv-folder').onclick = () => invoke('open', { what: 'package' });
+$('saves-open').onclick = () => invoke('open', { what: 'saves' });
 
 // ---------- saves ----------
 async function renderSaves() {
@@ -716,7 +885,7 @@ async function renderSaves() {
     list.append(r);
   });
 }
-// Saves of other builds (VODKA, larp, an older VCRR): beside this one, or in a folder picked.
+// Saves of other builds (an older VCRR or another build): beside this one, or in a folder picked.
 function sizeText(bytes) {
   return bytes > 1 << 20 ? (bytes / (1 << 20)).toFixed(1) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB';
 }
@@ -757,6 +926,21 @@ $('backup-now').onclick = async () => {
 };
 
 // ---------- help, updates, report ----------
+function renderNews() {
+  const u = S.update;
+  const upd = !!(u && u.release && u.can_install);
+  $('news-update').classList.toggle('hidden', !upd);
+  if (upd) $('news-update-t').textContent = t('u.new', u.release.tag);
+  const cur = S.update && S.update.current;
+  $('news-list').innerHTML = NEWS.map(r => {
+    const part = (k, items) => items && items.length
+      ? `<div class="news-part"><h3>${esc(t(k))}</h3><ul>${items.map(i => `<li>${esc(t(i))}</li>`).join('')}</ul></div>` : '';
+    return `<div class="card news"><div class="news-head"><b>VCRR ${esc(r.v)}</b>${r.v === cur ? `<span class="pill">${esc(t('wn.this'))}</span>` : ''}</div>`
+      + part('wn.added', r.added) + part('wn.fixed', r.fixed) + '</div>';
+  }).join('');
+  if (NEWS[0]) { localStorage.setItem('vcrr.news', NEWS[0].v); $('nav-news').classList.add('hidden'); }
+}
+$('news-update-go').onclick = installUpdate;
 function renderHelp() {
   const u = S.update;
   $('ver-d').textContent = !u ? t('u.checking') : u.error ? t('u.offline') : u.release ? t('u.new', u.release.tag) : t('u.none', u.current);
@@ -775,6 +959,15 @@ async function checkUpdate(quiet) {
   const banner = $('update-banner');
   banner.classList.toggle('hidden', !(u && u.release));
   $('side-upd-dot').classList.toggle('hidden', !(u && u.release));
+  // "You're N versions behind" with its Update button; gone when up to date.
+  const behind = !!(u && u.release);
+  $('side-behind').classList.toggle('hidden', !behind);
+  if (behind) {
+    const n = Math.max(1, u.behind || 1);
+    $('side-behind-t').textContent = n === 1 ? t('sb.behind.1') : t('sb.behind.n', n);
+    $('side-behind-d').textContent = t('sb.behind.d', u.release.tag);
+    $('side-behind-go').textContent = u.can_install ? t('u.get') : t('sb.behind.see');
+  }
   if (u && u.release) {
     $('upd-title').textContent = t('u.new', u.release.tag);
     $('upd-notes').textContent = u.release.notes.split('\n')[0] || u.release.name;
@@ -782,6 +975,7 @@ async function checkUpdate(quiet) {
   }
   if (!quiet) toast(u.error ? t('u.offline') : u.release ? t('u.new', u.release.tag) : t('u.none', u.current));
   if (S.page === 'help') renderHelp();
+  if (S.page === 'news') renderNews();
 }
 async function installUpdate() {
   const u = S.update;
@@ -812,6 +1006,11 @@ $('open-issues').onclick = () => invoke('open', { what: 'issues' });
 $('open-logs').onclick = () => invoke('open', { what: 'logs' });
 $('open-repo').onclick = () => invoke('open', { what: 'repo' });
 $('open-support').onclick = () => invoke('open', { what: 'support' });
+$('side-behind-go').onclick = () => {
+  const u = S.update;
+  if (!u || !u.release) return;
+  if (u.can_install) installUpdate(); else invoke('open_link', { url: u.release.page }).catch(() => {});
+};
 $('side-updates').onclick = () => { nav('home'); checkUpdate(false); };
 
 // ---------- start ----------
@@ -833,6 +1032,10 @@ async function start() {
   if (S.settings.wizard_done && S.options.game_dir) showMain('home');
   else go('welcome');
   if (S.init.updated) toast(t('h.updated'));
+  if (NEWS[0] && localStorage.getItem('vcrr.news') !== NEWS[0].v) {
+    $('nav-news').classList.remove('hidden');
+    if (S.init.updated && S.settings.wizard_done) nav('news');
+  }
   const ended = await invoke('game_end');
   if (ended && S.settings.wizard_done) gameEnded(ended);
   setTimeout(() => checkUpdate(true), 1200);

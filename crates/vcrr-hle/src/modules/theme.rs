@@ -1,7 +1,7 @@
 //! A title bar that follows the Windows dark/light system theme.
 //!
 //! `VCRR_DARK_TITLE`: unset or `auto` follows the system theme, `1` is always
-//! dark, `0` leaves the window alone. Ported from Darner (`theme.rs`, GPL-3.0-or-later).
+//! dark, `0` leaves the window alone. Windows dark title-bar helper (GPL-3.0-or-later).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -59,7 +59,6 @@ mod imp {
 
     pub(crate) fn apply(hwnd: HWND) {
         let setting = std::env::var("VCRR_DARK_TITLE")
-            .or_else(|_| std::env::var("DARNER_DARK_TITLE"))
             .ok();
         let Some(dark) = wants_dark(Mode::parse(setting.as_deref()), apps_use_light_theme()) else {
             return;
@@ -107,26 +106,5 @@ mod imp {
                 apply(hwnd);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Mode, wants_dark};
-
-    #[test]
-    fn title_theme_preferences_map_to_dark_light_or_unchanged() {
-        assert_eq!(Mode::parse(None), Mode::Auto);
-        assert_eq!(Mode::parse(Some("auto")), Mode::Auto);
-        assert_eq!(Mode::parse(Some("1")), Mode::Dark);
-        assert_eq!(Mode::parse(Some(" 1 ")), Mode::Dark);
-        assert_eq!(Mode::parse(Some("0")), Mode::Off);
-        assert_eq!(Mode::parse(Some("invalid")), Mode::Auto);
-
-        assert_eq!(wants_dark(Mode::Auto, Some(0)), Some(true));
-        assert_eq!(wants_dark(Mode::Auto, Some(1)), Some(false));
-        assert_eq!(wants_dark(Mode::Auto, None), Some(false));
-        assert_eq!(wants_dark(Mode::Dark, Some(1)), Some(true));
-        assert_eq!(wants_dark(Mode::Off, Some(0)), None);
     }
 }

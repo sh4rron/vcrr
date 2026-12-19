@@ -38,8 +38,6 @@ const VERSION: u32 = 1;
 const MAX_BYTES: u64 = 1 << 20;
 
 const HEADER: &str = "vcrr-settings";
-/// The header and format of files exported before the rename, still read.
-const OLD_HEADER: &str = "larp-settings";
 const SETTINGS_SECTION: &str = "settings";
 const MENU_SECTION: &str = "menu";
 const CONTROLS_SECTION: &str = "controls";
@@ -171,10 +169,10 @@ pub(super) fn parse(text: &str) -> Result<Vec<Line>, String> {
             lines.push(Line { number: i + 1, section: section.clone(), key: k.trim().to_ascii_lowercase(), value: v.trim().to_owned() });
         }
     }
-    let header = |key: &str| lines.iter().rev().find(|l| (l.section == HEADER || l.section == OLD_HEADER) && l.key == key).map(|l| l.value.as_str());
+    let header = |key: &str| lines.iter().rev().find(|l| l.section == HEADER && l.key == key).map(|l| l.value.as_str());
     let version = header("version")
         .and_then(|v| v.parse::<u32>().ok())
-        .filter(|_| header("format").is_none_or(|f| f.eq_ignore_ascii_case(FORMAT) || f.eq_ignore_ascii_case(OLD_HEADER)))
+        .filter(|_| header("format").is_none_or(|f| f.eq_ignore_ascii_case(FORMAT)))
         .ok_or_else(|| "not a settings file made by the export (no [vcrr-settings] version)".to_owned())?;
     if version == 0 || version > VERSION {
         return Err(format!("version {version} is not one this build reads (it reads up to {VERSION})"));
@@ -801,10 +799,10 @@ mod tests {
 
     #[test]
     fn an_export_with_an_old_key_still_imports() {
-        let text = "[vcrr-settings]\nversion = 1\n[settings]\ntex_lod_scale_global = 0.75\n";
+        let text = "[vcrr-settings]\nversion = 1\n[settings]\ntexture_distance_all = 0.75\n";
         let plan = plan(&parse(text).unwrap());
         assert_eq!(plan.settings.len(), 1);
-        assert_eq!(SETTINGS[plan.settings[0].0].key, "texture_distance_all");
+        assert_eq!(SETTINGS[plan.settings[0].0].key, "tex_lod_scale_global");
         assert!(plan.ignored.is_empty());
     }
 
@@ -872,7 +870,6 @@ mod tests {
         assert!(parse("[vcrr-settings]\nversion = x\n").is_err());
         assert!(parse("\u{feff}[VCRR-SETTINGS]\nVersion = 1\n").is_ok());
         assert!(parse("[vcrr-settings]\nversion = 1 ; ours\n").is_ok());
-        assert!(parse("[larp-settings]\nformat = larp-settings\nversion = 1\n").is_ok(), "an export from before the rename");
     }
 
     /// Import into a state in a scratch folder: the settings file is the

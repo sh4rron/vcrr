@@ -10,9 +10,11 @@ publish.workspace = true
 [dependencies]
 vcrr-core.workspace = true
 vcrr-gpu.workspace = true
+vcrr-ingame-ui.workspace = true
 vcrr-loader.workspace = true
 vcrr-pe.workspace = true
 vcrr-formats.workspace = true
+vcrr-deflate.workspace = true
 vcrr-game.workspace = true
 opus-pure.workspace = true
 zlib-rs.workspace = true
@@ -43,6 +45,7 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Diagnostics_Debug",
     "Win32_System_IO",
     "Win32_System_Ioctl",
+    "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Power",
@@ -61,6 +64,7 @@ windows-sys = { workspace = true, features = [
 diagnostics = ["vcrr-gpu/diagnostics", "vcrr-loader/diagnostics"]
 # NVIDIA's Aftermath (`vcrr-gpu` `aftermath.rs`).
 aftermath = ["vcrr-gpu/aftermath"]
+# Flush LLVM PGO profile counters before TerminateProcess during `-Cprofile-generate` runs.
 
 [lints]
 workspace = true

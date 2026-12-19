@@ -58,6 +58,10 @@ pub(crate) enum Place {
     /// `execute_late` after the join: the settle or wait it asks for
     /// (fewer than 256 lists in the air; bottom-of-pipe writes).
     Most,
+    /// Retirement after synchronous execution has released the submit lock.
+    Reap,
+    /// Waiting for the worker to drain completed releases before taking the submit lock.
+    ReapWait,
     /// `land`: landed flights' lists reset and kept.
     Land,
     /// `queue::release_held`, outside the submissions it makes.
@@ -115,6 +119,8 @@ fn of(place: Place) -> Zone {
         Place::Queue => at!("the title's ExecuteCommandLists"),
         Place::Join => at!("execute_late: join the line"),
         Place::Most => at!("execute_late: the wait under 256 lists"),
+        Place::Reap => at!("submit: completed retirement"),
+        Place::ReapWait => at!("submit: wait for completion reaper"),
         Place::Land => at!("land: lists reset"),
         Place::Release => at!("release_held"),
         Place::Present => at!("the title's present"),

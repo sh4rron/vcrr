@@ -1,0 +1,10 @@
+// What's New: each release's changes, newest first, as i18n keys (`wn.*`) so every player reads
+// them in their own language. The launcher opens this page once after an update.
+const NEWS = [
+  {
+    v: 'v0.4.0',
+    added: ['wn.031.shaders', 'wn.031.reflex2', 'wn.031.ps5pro', 'wn.031.before', 'wn.031.community', 'wn.031.lang', 'wn.031.news'],
+    fixed: ['wn.031.fg40', 'wn.031.console', 'wn.031.amd', 'wn.031.vram8', 'wn.031.dlss', 'wn.031.noprep'],
+  },
+];
+if (typeof module !== 'undefined') module.exports = { NEWS };

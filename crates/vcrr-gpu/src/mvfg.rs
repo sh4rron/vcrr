@@ -312,7 +312,7 @@ fn texture_desc(size: [u32; 2], format: DXGI_FORMAT, flags: D3D12_RESOURCE_FLAGS
 const HISTORY_REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
 /// A format a shader can read a texture of `format` through: depth formats and typeless ones by their data.
-fn read_format(format: DXGI_FORMAT) -> DXGI_FORMAT {
+pub(crate) fn read_format(format: DXGI_FORMAT) -> DXGI_FORMAT {
     match format {
         DXGI_FORMAT_D32_FLOAT | DXGI_FORMAT_R32_TYPELESS => DXGI_FORMAT_R32_FLOAT,
         DXGI_FORMAT_D32_FLOAT_S8X24_UINT | DXGI_FORMAT_R32G8X24_TYPELESS => DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS,
@@ -671,4 +671,19 @@ pub(crate) fn interface(
         list.ResourceBarrier(std::slice::from_ref(&all_uav));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_passes_compile() {
+        for pass in 0..PASSES {
+            let source = format!("#define PASS {pass}\n{SOURCE}");
+            let code = crate::host::compile(&source, windows::core::s!("main"), windows::core::s!("cs_5_1"))
+                .unwrap_or_else(|e| panic!("mvfg pass {pass} failed to compile: {e}"));
+            assert!(!code.is_empty(), "mvfg pass {pass} compiled to empty bytecode");
+        }
+    }
 }

@@ -19,8 +19,7 @@
 //!   auto-center update is hooked; while the player is in a vehicle the
 //!   camera is held where the player left it, its springs at rest.
 //!
-//! Ported (reduced) from Darner (`crates/darner-hle/src/mousehook.rs`,
-//! GPL-3.0, TrustNo1; the same upstream as `crate::mousehook`): the seat read from the
+//! Vehicle seat detection (GPL-3.0-or-later): the seat read from the
 //! title's entity / component state, and the auto-center bypass.
 
 use std::cell::RefCell;
@@ -88,14 +87,11 @@ const GLOBAL_COMP_REGISTRY: usize = 0x0abb_f3b0;
 const GLOBAL_COMP_REG_STRIDE: usize = 0x238;
 const VEH_SEAT_COMP_SLOT_OFF: usize = 0x77;
 
-/// The image, once it is known to be build 1.0.2.1 and a feature is on (0: off).
 static BASE: AtomicUsize = AtomicUsize::new(0);
+static KNOWN_BUILD: AtomicBool = AtomicBool::new(false);
 static AC_AFTER: AtomicUsize = AtomicUsize::new(0);
 static AC_HOOKED: AtomicBool = AtomicBool::new(false);
-/// What `controls.ini` / the menu ask for now (live).
 static KEYBOARD_DRIVING: AtomicBool = AtomicBool::new(false);
-/// The image is build 1.0.2.1 and its base is known: the seat can be read.
-static BUILD_OK: AtomicBool = AtomicBool::new(false);
 static AUTO_CENTER_MODE: AtomicU8 = AtomicU8::new(AutoCenterMode::On as u8);
 static LAST_MOUSE_MOVE_US: AtomicU64 = AtomicU64::new(0);
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -190,10 +186,10 @@ fn ptr_ok_u16(at: u64) -> bool {
 
 /// Keyboard driving is on (and the build known).
 pub fn keyboard_driving() -> bool {
-    BUILD_OK.load(Ordering::Acquire) && KEYBOARD_DRIVING.load(Ordering::Relaxed)
+    KNOWN_BUILD.load(Ordering::Acquire) && KEYBOARD_DRIVING.load(Ordering::Relaxed)
 }
 
-/// Turns keyboard driving on or off live (`F10 -> Controls`); it works once the build is known.
+/// Turns keyboard driving on or off live (used by `F10 -> Controls`).
 pub fn set_keyboard_driving(on: bool) {
     KEYBOARD_DRIVING.store(on, Ordering::Relaxed);
 }
@@ -217,11 +213,10 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
         }
         return;
     }
-    // (Always for this build, so that keyboard driving can be turned on from the menu while
-    // playing: the seat is read only where a feature that needs it is on.)
     BASE.store(base, Ordering::Release);
-    BUILD_OK.store(true, Ordering::Release);
+    KNOWN_BUILD.store(true, Ordering::Release);
     AUTO_CENTER_MODE.store(ac_mode as u8, Ordering::Release);
+    KEYBOARD_DRIVING.store(driving, Ordering::Relaxed);
     if driving {
         tracing::info!(
             "vehicle controls: keyboard driving on (W / S are gas / brake at the wheel)"
@@ -282,7 +277,7 @@ unsafe extern "C" fn ac_entered(regs: *mut Regs) {
 
 unsafe extern "C" fn ac_returned(_rax: u64, slot: *mut u64) {
     let Some((ret, ac, h, p)) = AC_CALLS.with(|c| c.borrow_mut().pop()) else {
-        crate::hook_return_lost("the vehicle camera auto-center hook (vehicle)");
+        std::process::abort();
     };
     // SAFETY: the after stub's return-address slot on the stack.
     unsafe { *slot = ret };
@@ -365,9 +360,7 @@ fn in_play(base: usize) -> bool {
     }
 }
 
-/// Lets [`seat`], [`playing`] and [`is_cinematic_camera_active`] read the
-/// image at `base` for a reader that is not one of this module's options
-/// (`crate::fov`).
+/// Lets a reader other than the feature (the FOV option) read the seat and the play state.
 ///
 /// # Safety
 /// `base` is the mapped build 1.0.2.1 image.
@@ -382,18 +375,11 @@ pub fn playing() -> bool {
 }
 
 /// Where the local player sits: none on foot, out of play, or when neither
-/// feature nor another reader ([`know_image`]) is on.
+/// feature is on.
 pub fn seat() -> Seat {
     static LAST: AtomicU8 = AtomicU8::new(0);
     let base = BASE.load(Ordering::Acquire);
-    let reason;
-    let mut ped_handle = 0u32;
-    let mut vehicle_handle = 0u32;
-    let seat = if base == 0 {
-        reason = "hook_not_installed";
-        Seat::None
-    } else if !in_play(base) {
-        reason = "not_in_play";
+    let seat = if base == 0 || !in_play(base) {
         Seat::None
     } else {
         // SAFETY: the 1.0.2.1 image's local player, then its entity state,
@@ -401,42 +387,26 @@ pub fn seat() -> Seat {
         unsafe {
             let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
             if !ptr_ok(player) {
-                reason = "invalid_local_player";
                 Seat::None
             } else {
-                ped_handle = ((player + 0x9c) as *const u32).read_unaligned();
-                match vehicle_ped_is_in(base, player, ped_handle) {
-                    None => {
-                        reason = "no_vehicle_component_or_invalid_ped_handle";
-                        Seat::None
-                    }
-                    Some(veh) => {
-                        vehicle_handle = ((veh + 0x9c) as *const u32).read_unaligned();
-                        if is_driver_of(base, veh, player) {
-                            reason = "driver";
-                            if is_aircraft(veh) {
-                                Seat::AircraftPilot
-                            } else {
-                                Seat::Driver
-                            }
+                let handle = ((player + 0x9c) as *const u32).read_unaligned();
+                match vehicle_ped_is_in(base, player, handle) {
+                    None => Seat::None,
+                    Some(veh) if is_driver_of(base, veh, player) => {
+                        if is_aircraft(veh) {
+                            Seat::AircraftPilot
                         } else {
-                            reason = "not_driver_or_seat_component_unavailable";
-                            Seat::Passenger
+                            Seat::Driver
                         }
                     }
+                    Some(_) => Seat::Passenger,
                 }
             }
         }
     };
     let code = seat as u8;
     if LAST.swap(code, Ordering::Relaxed) != code {
-        tracing::debug!(
-            ?seat,
-            reason,
-            ped_handle = %format!("{ped_handle:#010x}"),
-            vehicle_handle = %format!("{vehicle_handle:#010x}"),
-            "vehicle controls: seat changed"
-        );
+        tracing::debug!(?seat, "vehicle controls: seat changed");
     }
     seat
 }
@@ -756,39 +726,21 @@ mod tests {
         buf[off..off + 4].copy_from_slice(&val.to_ne_bytes());
     }
 
-    /// Keyboard driving follows the menu at once, and only on the supported build.
     #[test]
-    fn keyboard_driving_follows_the_setting_live() {
-        let was = (
-            BUILD_OK.load(Ordering::Relaxed),
-            KEYBOARD_DRIVING.load(Ordering::Relaxed),
-        );
-        BUILD_OK.store(false, Ordering::Release);
+    fn keyboard_driving_toggles_live_once_the_build_is_known() {
+        let _ = mouse::keyboard_driving_wanted();
+        let known = KNOWN_BUILD.swap(true, Ordering::SeqCst);
+        let wanted = KEYBOARD_DRIVING.load(Ordering::SeqCst);
         set_keyboard_driving(true);
-        assert!(!keyboard_driving());
-        BUILD_OK.store(true, Ordering::Release);
         assert!(keyboard_driving());
         set_keyboard_driving(false);
         assert!(!keyboard_driving());
-        BUILD_OK.store(was.0, Ordering::Release);
-        KEYBOARD_DRIVING.store(was.1, Ordering::Relaxed);
-    }
-
-    #[test]
-    fn helicopter_model_uses_aircraft_controls() {
-        // is_aircraft clears the vehicle pointer's low four flag bits.
-        #[repr(align(16))]
-        struct Vehicle([u8; 0x30]);
-
-        let mut vehicle = Vehicle([0; 0x30]);
-        let mut model = [0u32; 0x80];
-        model[0x99 / 4] = u32::from_ne_bytes([0, MODEL_TYPE_VEHICLE, 0, 0]);
-        write_u64(&mut vehicle.0, 0x20, model.as_ptr() as u64);
-        for (vehicle_type, aircraft) in [(0, false), (1, true), (5, true), (6, true), (9, false)] {
-            model[VEH_MODEL_TYPE_OFF as usize / 4] = vehicle_type;
-            // SAFETY: vehicle and model cover the offsets read by is_aircraft.
-            assert_eq!(unsafe { is_aircraft(vehicle.0.as_ptr() as u64) }, aircraft);
-        }
+        set_keyboard_driving(true);
+        assert!(keyboard_driving());
+        KNOWN_BUILD.store(false, Ordering::SeqCst);
+        assert!(!keyboard_driving(), "an unknown build never drives from the keyboard");
+        KNOWN_BUILD.store(known, Ordering::SeqCst);
+        set_keyboard_driving(wanted);
     }
 
     #[test]

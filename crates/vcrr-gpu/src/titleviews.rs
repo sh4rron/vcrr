@@ -7,6 +7,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use crate::pagetable::AtomicPageBits;
 
 struct Views {
     /// By address: bytes, the section's handle, the offset in it.
@@ -22,8 +25,37 @@ struct Views {
 
 static VIEWS: Mutex<Views> = Mutex::new(Views { views: BTreeMap::new(), by_bytes: BTreeMap::new() });
 
+/// Lock-free 64 KiB page bitmap mirroring every mapped view when all active
+/// views are 64 KiB-aligned (`UNALIGNED_VIEWS == 0`), so [`shown`] answers
+/// without acquiring `VIEWS`.
+static SHOWN_PAGES: AtomicPageBits = AtomicPageBits::new();
+static UNALIGNED_VIEWS: AtomicUsize = AtomicUsize::new(0);
+
 /// The unit of [`Views::by_bytes`]: the write guards' block.
 const ALIAS_BLOCK: usize = 64 << 10;
+
+fn mark_shown(at: usize, len: usize, add: bool) {
+    if len == 0 {
+        return;
+    }
+    let end = at.saturating_add(len);
+    if at.is_multiple_of(ALIAS_BLOCK)
+        && len.is_multiple_of(ALIAS_BLOCK)
+        && end == at + len
+        && AtomicPageBits::covers(at / ALIAS_BLOCK, end / ALIAS_BLOCK)
+    {
+        let (first, last) = (at / ALIAS_BLOCK, end / ALIAS_BLOCK);
+        if add {
+            SHOWN_PAGES.set_range(first, last);
+        } else {
+            SHOWN_PAGES.clear_range(first, last);
+        }
+    } else if add {
+        UNALIGNED_VIEWS.fetch_add(1, Ordering::Release);
+    } else {
+        UNALIGNED_VIEWS.fetch_sub(1, Ordering::Release);
+    }
+}
 
 impl Views {
     /// Adds (or, with `add` false, removes) the blocks of the view at `at`
@@ -114,8 +146,10 @@ pub fn title_memory_view(at: usize, len: usize, section: usize, offset: u64) {
         let mut v = views();
         if let Some(old) = v.views.insert(at, (len, section, offset)) {
             v.index(at, old, false);
+            mark_shown(at, old.0, false);
         }
         v.index(at, (len, section, offset), true);
+        mark_shown(at, len, true);
     }
     // Writable from now on: guarded blocks at other addresses of these
     // bytes are noted written (`crate::watch`; not under our lock, which
@@ -137,6 +171,7 @@ pub(crate) fn views_gone(at: usize, len: usize) {
     for base in gone {
         if let Some(view) = v.views.remove(&base) {
             v.index(base, view, false);
+            mark_shown(base, view.0, false);
         }
     }
 }
@@ -146,8 +181,13 @@ pub(crate) fn views_gone(at: usize, len: usize) {
 /// in place). Holds only while the caller excludes changes of the mapping
 /// over the range (`crate::watch::title_memory_reading_now`).
 pub(crate) fn shown(at: usize, len: usize) -> bool {
+    let end = at.saturating_add(len.max(1));
+    let first = at / ALIAS_BLOCK;
+    let last = end.div_ceil(ALIAS_BLOCK);
+    if UNALIGNED_VIEWS.load(Ordering::Acquire) == 0 && AtomicPageBits::covers(first, last) {
+        return SHOWN_PAGES.all_set(first, last);
+    }
     let v = views();
-    let end = at + len.max(1);
     let Some((&base, &(bytes, ..))) = v.views.range(..=at).next_back().filter(|(base, view)| *base + view.0 > at) else {
         return false;
     };
@@ -161,21 +201,45 @@ pub(crate) fn shown(at: usize, len: usize) -> bool {
     true
 }
 
+/// Views covering `[at, at + len)` in address order as `(section_handle,
+/// section_offset, title_addr, bytes)`, merging adjacent runs of the same
+/// section. Returns `false` if any byte is uncovered.
+pub(crate) fn runs(at: usize, len: usize, out: &mut Vec<(usize, u64, usize, usize)>) -> bool {
+    out.clear();
+    let v = views();
+    let end = at.saturating_add(len);
+    let mut a = at;
+    while a < end {
+        let Some((&base, &(bytes, section, offset))) =
+            v.views.range(..=a).next_back().filter(|(base, view)| *base + view.0 > a)
+        else {
+            return false;
+        };
+        let b = end.min(base + bytes);
+        let off = offset + (a - base) as u64;
+        match out.last_mut() {
+            Some(last) if last.0 == section && last.1 + last.3 as u64 == off => last.3 += b - a,
+            _ => out.push((section, off, a, b - a)),
+        }
+        a = b;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Maps `[at, at + len)` as a view of `section` from `offset`, as
-    /// [`title_memory_view`] does, without telling the write guards.
     fn map(at: usize, len: usize, section: usize, offset: u64) {
         let mut v = views();
         if let Some(old) = v.views.insert(at, (len, section, offset)) {
             v.index(at, old, false);
+            mark_shown(at, old.0, false);
         }
         v.index(at, (len, section, offset), true);
+        mark_shown(at, len, true);
     }
 
-    /// What [`aliases_of_range`] gives, as the blocks' own answers would.
     fn by_block(at: usize, len: usize, fewer_than: usize) -> Vec<usize> {
         (at / ALIAS_BLOCK..(at + len).div_ceil(ALIAS_BLOCK))
             .flat_map(|b| {
@@ -199,13 +263,9 @@ mod tests {
     fn a_range_gives_what_its_blocks_give() {
         let (section, base) = (0x5ec7_1001, 0x7400_0000_0000);
         let b = ALIAS_BLOCK;
-        // Two views of 8 blocks, the second an alias of the first's last 4
-        // and 4 blocks of their own; a third view at an unaligned address;
-        // and a hole between the views.
         map(base, 8 * b, section, 0);
         map(base + 16 * b, 8 * b, section, 4 * b as u64);
         map(base + 30 * b + 0x1000, 2 * b, section, 0);
-        // A block shown at 5 other addresses: listed under 6, not under 5.
         for i in 0..5 {
             map(base + (40 + i) * b, b, section, 2 * b as u64);
         }
@@ -224,7 +284,6 @@ mod tests {
                 );
             }
         }
-        // The second view's first 4 blocks show the first view's last 4.
         assert_eq!(
             by_range(base + 16 * b, 4 * b, 64),
             (4..8).map(|i| base + i * b).collect::<Vec<_>>()
@@ -236,44 +295,20 @@ mod tests {
         assert!(by_range(0x7500_0000_0000, 8 * ALIAS_BLOCK, 64).is_empty());
     }
 
-    /// Not a check: how long the views of a frame reset take to look up, by
-    /// block and by range (`cargo test --release -p vcrr-gpu -- --ignored
-    /// --nocapture titleviews`). The shape measured in game: about 28,000
-    /// views, most of 5 to 33 or more blocks, most blocks shown at a few
-    /// other addresses.
     #[test]
-    #[ignore]
-    fn time_a_frame_reset_of_views() {
-        let (section, base) = (0x5ec7_1002, 0x7600_0000_0000);
+    fn shown_matches_aligned_contiguous_views_and_views_gone() {
+        let (section, base) = (0x5ec7_1003, 0x7300_0000_0000);
         let b = ALIAS_BLOCK;
-        let (views_n, blocks, shown_at) = (28_000usize, 24usize, 4usize);
-        let mut ranges = Vec::new();
-        for i in 0..views_n {
-            let at = base + i * (blocks + 1) * b;
-            // Every `shown_at` views show the same bytes.
-            map(
-                at,
-                blocks * b,
-                section,
-                ((i / shown_at) * blocks * b) as u64,
-            );
-            ranges.push(at);
-        }
-        let t = std::time::Instant::now();
-        let mut n = 0;
-        for &at in &ranges {
-            n += by_block(at, blocks * b, 64).len();
-        }
-        let old = t.elapsed();
-        let t = std::time::Instant::now();
-        let mut m = 0;
-        for &at in &ranges {
-            aliases_of_range(at, blocks * b, 64, |_| m += 1);
-        }
-        let new = t.elapsed();
-        assert_eq!(n, m);
-        println!(
-            "{views_n} views of {blocks} blocks, each shown at {shown_at} addresses: by block {old:?}, by range {new:?} ({n} aliases)"
-        );
+        map(base, 4 * b, section, 0);
+        map(base + 4 * b, 4 * b, section, 4 * b as u64);
+        assert!(shown(base, 8 * b));
+        assert!(shown(base + 123, 8 * b - 200));
+        assert!(!shown(base, 8 * b + 1));
+        assert!(!shown(base - 1, b));
+        views_gone(base + 4 * b, 4 * b);
+        assert!(shown(base, 4 * b));
+        assert!(!shown(base, 4 * b + 1));
+        views_gone(base, 4 * b);
+        assert!(!shown(base, b));
     }
 }

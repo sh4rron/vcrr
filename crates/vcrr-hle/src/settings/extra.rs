@@ -119,7 +119,7 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "fg_backend",
         store: Store::Menu,
-        values: &[("ngx", "look.fg_backend.vcrr"), ("streamline", "Streamline"), ("skodar", "Skodar")],
+        values: &[("ngx", "look.fg_backend.vcrr"), ("streamline", "Streamline"), ("slproxy", "Streamline+")],
         first: Some("VCRR_FG_BACKEND"),
     },
     Start {
@@ -183,6 +183,18 @@ pub(super) const STARTS: &[Start] = &[
         store: Store::Menu,
         values: &[("", "menu.value.default"), ("4096", "4096 MB"), ("6144", "6144 MB"), ("8192", "8192 MB"), ("10240", "10240 MB"), ("12288", "12288 MB")],
         first: Some("--card-budget"),
+    },
+    Start {
+        key: "mixed_input",
+        store: Store::Menu,
+        values: &[("on", "menu.choice.on"), ("off", "menu.choice.off")],
+        first: Some("VCRR_MIXED_INPUT"),
+    },
+    Start {
+        key: "depth_of_field",
+        store: Store::Menu,
+        values: &[("on", "menu.choice.on"), ("off", "menu.choice.off")],
+        first: None,
     },
     Start {
         key: "graphics_preset",
@@ -403,6 +415,36 @@ fn default_of(o: &Start) -> usize {
         "fg_backend" => at(fg_backend_default()),
         _ => 0,
     }
+}
+
+/// The value the launcher's settings schema shows as a start option's default
+/// (`settings::start_rows`); `None` for the rows whose default depends on the PC.
+pub(super) fn wire_default(o: &Start) -> Option<&'static str> {
+    if matches!(o.key, "mixed_input" | "panel_shown" | "graphics_preset") {
+        return None;
+    }
+    Some(o.values[default_of(o)].0).filter(|v| !v.is_empty())
+}
+
+/// The environment variable a start option is passed as, if any.
+pub(super) fn variable(o: &Start) -> Option<&'static str> {
+    match o.first {
+        _ if o.key == "depth_of_field" => Some("VCRR_DOF"),
+        Some(first) if !first.starts_with("--") => Some(first),
+        _ => None,
+    }
+}
+
+/// Whether a start option takes effect without a restart.
+pub(super) fn live(o: &Start) -> bool {
+    o.store == Store::Controls
+        || o.key.starts_with("panel_")
+        || matches!(o.key, "mixed_input" | "depth_of_field" | "display_mode" | "graphics_preset")
+}
+
+/// Whether a start option's pick is kept in the menu's file.
+pub(super) fn kept(o: &Start) -> bool {
+    !matches!(o.key, "panel_shown" | "graphics_preset")
 }
 
 /// The frame pacing a player gets until they pick one in the menu: Streamline where NVIDIA's
@@ -959,8 +1001,8 @@ mod tests {
         assert_eq!(val("fg_backend", "streamline"), Some("streamline"));
         assert_eq!(val("fg_backend", " STREAMLINE "), Some("streamline"));
         assert_eq!(val("fg_backend", "sl"), Some("streamline"));
-        assert_eq!(val("fg_backend", "skodar"), Some("skodar"));
-        assert_eq!(val("fg_backend", " SKODAR "), Some("skodar"));
+        assert_eq!(val("fg_backend", "slproxy"), Some("slproxy"));
+        assert_eq!(val("fg_backend", " SLPROXY "), Some("slproxy"));
         assert_eq!(val("fg_backend", "ngx"), Some("ngx"));
         assert_eq!(val("fg_backend", "vcrr"), Some("ngx"));
         assert_eq!(val("fg_backend", "unknown"), None);

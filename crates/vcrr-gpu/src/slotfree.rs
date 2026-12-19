@@ -132,14 +132,26 @@ impl Queue {
     }
 }
 
+#[repr(align(64))]
+struct Aligned<T>(T);
+
+impl<T> std::ops::Deref for Aligned<T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
 static QUEUE: Mutex<Queue> = Mutex::new(Queue::new());
 /// Lock-free mirror of `!QUEUE.entries.is_empty()` so [`send`] skips locking
-/// `QUEUE` when idle.
-static HAS_WAITING: AtomicBool = AtomicBool::new(false);
+/// `QUEUE` when idle. Isolated on its own cache line away from [`FRAME`].
+static HAS_WAITING: Aligned<AtomicBool> = Aligned(AtomicBool::new(false));
 
 /// `desc_view_pool_free` as it was (`apps/vcrr` `hooks`), as an address;
-/// 0 until the detour is placed.
-static PUSH: AtomicUsize = AtomicUsize::new(0);
+/// 0 until the detour is placed. Write-once, isolated from hot counters.
+static PUSH: Aligned<AtomicUsize> = Aligned(AtomicUsize::new(0));
 
 const DEFERRED: usize = 0;
 const PUSHED: usize = 1;
@@ -177,15 +189,7 @@ pub fn placed(push: usize) {
 /// slot goes back to the title's pool when no list in flight can name it
 /// (module comment). The slots that can go back now do.
 pub fn defer(slot: u64) {
-    // A write of the record, counted as the layer's writes are
-    // (`crate::descriptor::writing`).
-    {
-        let _writing = crate::descriptor::writing(slot);
-        // SAFETY: the slot's record, which the title gave up with this call
-        // and which no thread writes until the pool hands the slot out
-        // again; the push writes this word.
-        unsafe { (slot as *mut u32).write_unaligned(0) };
-    }
+    crate::descriptor::invalidate_record(slot);
     FRAME[DEFERRED].fetch_add(1, Relaxed);
     #[cfg(feature = "diagnostics")]
     WAITING.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(slot);
@@ -267,6 +271,9 @@ fn finish_send(push: usize, ready: Vec<u64>, early: u64, waited_frames: u64) {
         // on another thread is made at once and must find no hold.
         crate::texevents::slot_returning(slot);
         crate::descriptor::view_slot_returning(slot);
+        // The original push stores the link over the tag. Bracket it too,
+        // without holding the stripe while notifying host slot users above.
+        let _writing = crate::descriptor::writing(slot);
         push(slot);
     }
 }

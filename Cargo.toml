@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "apps/*"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"
@@ -18,9 +18,14 @@ vcrr-hle = { path = "crates/vcrr-hle" }
 vcrr-gpu = { path = "crates/vcrr-gpu" }
 vcrr-shader = { path = "crates/vcrr-shader" }
 vcrr-formats = { path = "crates/vcrr-formats" }
+vcrr-deflate = { path = "crates/vcrr-deflate" }
 vcrr-pipeline = { path = "crates/vcrr-pipeline" }
 vcrr-game = { path = "crates/vcrr-game" }
+vcrr-recomp = { path = "crates/vcrr-recomp" }
 vcrr-tracy = { path = "crates/vcrr-tracy" }
+vcrr-ui = { path = "crates/vcrr-ui" }
+vcrr-ui-d3d12 = { path = "crates/vcrr-ui-d3d12" }
+vcrr-ingame-ui = { path = "crates/vcrr-ingame-ui" }
 
 # External crates
 anyhow = "1.0.104"
@@ -33,6 +38,7 @@ windows-sys = "0.61.2"
 windows = "0.62.2"
 windows-core = "0.62.2"
 blake3 = "1.8.7"
+unicode-ident = "1.0.27"
 memchr = "2.8.3"
 # x86-64 instruction decoding, for the loader's search of title code (MIT).
 iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "instr_info"] }
@@ -41,9 +47,12 @@ zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
 walkdir = "2.5.1"
 # Opus decoding for the console's audio decoder (BSD-3-Clause, pure Rust).
 opus-pure = "0.2.4"
-# The `vcrr` binary's global allocator (MIT; Microsoft's mimalloc, built
-# from C++ source with the host compiler, no malloc override).
+# The `vcrr` binary's global allocator (MIT; Microsoft's mimalloc, built from C/C++ source, no malloc override).
 mimalloc = { version = "0.1.52", default-features = false }
+bytemuck = { version = "1.25", features = ["derive"] }
+fontdue = "0.9"
+png = "0.18"
+sha2 = "0.10"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -66,6 +75,15 @@ undocumented_unsafe_blocks = "allow"
 # gigabytes of game data; keep them fast even in debug builds.
 opt-level = 2
 
+[profile.dev.package.vcrr-ui]
+opt-level = 2
+
+[profile.dev.package.vcrr-ui-d3d12]
+opt-level = 2
+
+[profile.dev.package.vcrr-ingame-ui]
+opt-level = 2
+
 [profile.release]
 debug = "line-tables-only"
 # Across crates: every title call enters `vcrr-hle` and crosses into
@@ -84,22 +102,20 @@ inherits = "release"
 [profile.tracy]
 inherits = "release"
 
-# The release build with whole-program optimization: one code unit per
-# crate and LTO across all of them (`cargo build --profile fast -p vcrr`).
-# Slower to build; the recording threads spend their time in calls that
-# cross crates, which this lets the compiler inline.
-[profile.fast]
+# Maximum cross-crate optimization (Fat LTO + single codegen unit).
+[profile.dist]
 inherits = "release"
 lto = "fat"
 codegen-units = 1
 
-# The launcher's build: small and quick to start rather than fast in hot loops
-# (`cargo build --profile launcher -p vcrr-launcher`). Only the launcher uses it.
-[profile.launcher]
+# Zen 5 canonical Fat-LTO release profile (matches build_pgo_znver5.sh / mt6-merged).
+[profile.release-znver5]
 inherits = "release"
-opt-level = "s"
 lto = "fat"
 codegen-units = 1
-panic = "abort"
-strip = true
-debug = false
+
+# VCRR's release build (tools/package.ps1 takes target\fast): the same as dist.
+[profile.fast]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

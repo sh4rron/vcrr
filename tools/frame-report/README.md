@@ -35,7 +35,7 @@ Use a separate run with `VCRR_CARD_TIMES` unset to measure normal FPS. In
 one RTX 2060 SUPER test, enabling GPU timestamps in the same scene raised
 frame time from about 41 ms to 61–64 ms. The cost can vary with the work
 being measured. Keep the switch the same across runs when comparing FPS or
-frame time. [Measurements and settings from #4172](https://github.com/larpcity/larp/issues/4172).
+frame time.
 
 When the log includes the card-memory summary, the CSV also records per-window
 VRAM and shared GPU-memory use and budgets. The JSON reports peak VRAM and

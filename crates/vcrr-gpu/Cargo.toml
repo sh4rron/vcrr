@@ -17,7 +17,10 @@ anyhow.workspace = true
 vcrr-formats.workspace = true
 vcrr-pipeline.workspace = true
 vcrr-shader.workspace = true
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+vcrr-ui.workspace = true
+vcrr-ui-d3d12.workspace = true
+vcrr-ingame-ui.workspace = true
+windows-sys = { workspace = true, features = ["Wdk_Graphics_Direct3D", "Wdk_System_SystemServices", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 windows = { workspace = true, features = [
     "Win32_Devices_Display",
     "Win32_Graphics_Direct3D",
@@ -26,7 +29,10 @@ windows = { workspace = true, features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
     "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
@@ -36,6 +42,7 @@ windows = { workspace = true, features = [
 # D3D12 Memory Allocator (`d3d12ma/`, `build.rs`).
 [build-dependencies]
 cc = "1"
+unicode-ident.workspace = true
 
 [dev-dependencies]
 vcrr-shader = { workspace = true, features = ["host"] }
@@ -45,6 +52,7 @@ vcrr-shader = { workspace = true, features = ["host"] }
 diagnostics = []
 # NVIDIA's Aftermath (`aftermath.rs`): off in every build unless asked for.
 aftermath = []
+# Reset LLVM PGO counters once startup shader/pipeline compilation settles into gameplay.
 
 [lints]
 workspace = true

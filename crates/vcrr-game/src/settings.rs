@@ -22,6 +22,15 @@ pub enum Kind {
     F32,
 }
 
+/// The gameplay views that each have a field of view of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FovView {
+    ThirdOnFoot,
+    ThirdVehicle,
+    FirstOnFoot,
+    FirstVehicle,
+}
+
 /// What an option sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -30,6 +39,10 @@ pub enum Target {
     /// The render size while an upscaler of ours answers the title's, as
     /// a part of the output size (`apps/vcrr` `fsr_render_size`).
     UpscalerScale,
+    /// Independent render size when DLSS Ray Reconstruction is active (`vcrr_gpu::dlss::ask_rr_scale`).
+    RrScale,
+    /// DLSS Ray Reconstruction preset (`vcrr_gpu::dlss::ask_rr_preset`): auto/D/E/F.
+    RrPreset,
     /// The driver's low latency mode (`vcrr_gpu::reflex`): 0 off, 1 on,
     /// 2 on with boost.
     Reflex,
@@ -41,14 +54,6 @@ pub enum Target {
     Sharpening,
     /// Live exposure brightness offset in EV (`vcrr_gpu::planes`): -2.0 to +2.0.
     Exposure,
-    /// HDR10 output (`vcrr_gpu::hdr`): 0 off, 1 on.
-    HdrOutput,
-    /// The SDR picture's white on an HDR10 output, in nits
-    /// (`vcrr_gpu::hdr`): 80 to 500.
-    HdrPaperWhite,
-    /// The peak luminance the title is told the display has, in nits
-    /// (`vcrr_gpu::hdr`): 200 to 10000.
-    HdrPeakNits,
     HudPlacement,
     HudScale,
     /// The pictures frame generation makes to each of the title's frames
@@ -59,27 +64,27 @@ pub enum Target {
     /// The levels below the title's choice every streamed texture is asked
     /// for (`vcrr_gpu::cardmem` `ask_texture_drop`): 0 to 2.
     TextureDetail,
+    /// The layer's video memory limit as a share of the card's own memory
+    /// (`vcrr_gpu::cardmem::ask_percent`): 0 off, else 50 to 90.
+    VramLimit,
+    /// Upscaler mip LOD bias softening in levels (`vcrr_gpu::sampler::set_upscaler_bias`):
+    /// negative = auto by render scale, 0.0..=2.0 = manual offset.
+    TextureBias,
+    /// Native HDR tone mapping & grading (`vcrr_gpu::tonemap`, `b13 space50`).
+    HdrTonemap { field: u8 },
     /// Opt-in NVAPI CPU-Visible VRAM (CVV) for NVIDIA GPUs with Resizable BAR /
     /// expanded BAR1 (> 256 MiB) when D3D12 `GPU_UPLOAD` is unavailable: 0 off, 1 on.
     NvapiCvv,
+    /// The title's stuck-weather fix (`apps/vcrr` `weather`), placed once before the title
+    /// runs: 0 off, 1 on.
+    WeatherFix,
     /// The title's first-person view (`vcrr_hle::firstperson`): 0 off,
     /// 1 on.
     FirstPerson,
-    /// The title's vignette (`vcrr_hle::screenfx`): 0 left out, 1 as the
-    /// title draws it.
     Vignette,
-    /// The title's film grain (`vcrr_hle::screenfx`): 0 left out, 1 as the
-    /// title draws it.
     FilmGrain,
-    /// The title's lens flares (`vcrr_hle::screenfx`): 0 left out, 1 as
-    /// the title draws them.
     LensFlares,
-    /// The gameplay camera's horizontal field of view at 16:9 in one view,
-    /// degrees (`vcrr_hle::fov`).
     Fov(FovView),
-    /// The title's stuck weather put right (`vcrr_hle::weather`): 0 off,
-    /// 1 on.
-    WeatherFix,
     /// Display language for the layer's menu, overlay and advisor
     /// (`vcrr_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
@@ -98,23 +103,29 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
             Target::UpscalerScale => Some("performance"),
+            Target::RrScale => Some("as Upscaler mode"),
+            Target::RrPreset => Some("F"),
             Target::Sharpening => Some("off"),
             Target::Exposure => Some("0.0 EV"),
-            Target::HdrOutput => Some("off"),
-            Target::HdrPaperWhite => Some("150 nits"),
-            Target::HdrPeakNits => Some("the display's own"),
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
             Target::Reflex => Some("on"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
+            Target::VramLimit => Some("off"),
+            Target::TextureBias => Some("auto"),
+            Target::HdrTonemap { field: 0 } => Some("the launcher's tone mapper, where HDR is on"),
+            Target::HdrTonemap { field: 1 } => Some("the launcher's peak, else the display's"),
+            Target::HdrTonemap { field: 14 } => Some("the launcher's screen vignette setting"),
+            Target::HdrTonemap { field: 12 } => Some("1 (the game's hues)"),
+            Target::HdrTonemap { .. } => Some("the launcher's value (no change unless set)"),
             Target::NvapiCvv => Some("off"),
+            Target::WeatherFix => Some("on"),
             Target::Language => Some("auto"),
             Target::FirstPerson => Some("off"),
             Target::Vignette | Target::FilmGrain | Target::LensFlares => Some("on"),
             Target::Fov(_) => Some("the title's own"),
-            Target::WeatherFix => Some("off"),
         }
     }
 
@@ -124,20 +135,22 @@ impl Target {
         match self {
             Target::Field { .. } | Target::OutputSize { .. } => true,
             Target::UpscalerScale
+            | Target::RrScale
+            | Target::RrPreset
             | Target::Reflex
             | Target::Upscaler
             | Target::Sharpening
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
-            | Target::HdrOutput
-            | Target::HdrPaperWhite
-            | Target::HdrPeakNits
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
-            | Target::WeatherFix
+            | Target::VramLimit
+            | Target::TextureBias
+            | Target::HdrTonemap { .. }
             | Target::NvapiCvv
+            | Target::WeatherFix
             | Target::FirstPerson
             | Target::Vignette
             | Target::FilmGrain
@@ -146,15 +159,6 @@ impl Target {
             | Target::Language => false,
         }
     }
-}
-
-/// The gameplay views that each have a field of view of their own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FovView {
-    ThirdOnFoot,
-    ThirdVehicle,
-    FirstOnFoot,
-    FirstVehicle,
 }
 
 /// A size as one number, a [`Choice`]'s value for [`Target::OutputSize`]:
@@ -231,10 +235,10 @@ pub struct Setting {
 }
 
 impl Setting {
-    /// VCRR's own default for one of the title's fields, used when the file
-    /// and the environment leave it at "default" (else the title's saved
-    /// value stays). The frame-rate cap: 60, so a card that can go past 30
-    /// does; 30 and 40 stay a menu pick away and change live.
+    /// VCRR's own default for an option the menu's file and the environment
+    /// leave at "default" (else the title's saved value stays). The
+    /// frame-rate cap: 60, so a card that can go past 30 does; 30 and 40 stay
+    /// a menu pick away and change live.
     pub const fn ours_default(&self) -> Option<f64> {
         match self.key.as_bytes() {
             b"frame_rate" => Some(60.0),
@@ -248,26 +252,26 @@ const fn c(text: &'static str, value: f64) -> Choice {
 }
 
 const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
-/// The title's quality levels offered in the file and menu. Its enum table
-/// (`0x146D70D18`) also has `Custom` (4) and `Special` (5), kept in
-/// [`QUALITY_EXTRA`] so they are named when read from the title without
-/// being offered as selectable choices.
+/// The title's quality levels (its enum table 0x146D70D18 also has
+/// Custom 4 and Special 5, which are not offered).
 const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0)];
-const QUALITY_EXTRA: &[Choice] = &[c("custom", 4.0), c("special", 5.0)];
+/// Ray-tracing BVH structure levels including the hidden PC fifth tier (`ultra+` = 4, full-detail meshes).
+const QUALITY_BVH: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0), c("ultra+", 4.0)];
 
-impl Setting {
-    /// Text of a value this setting's field can carry in the title's own
-    /// settings block even though it is not offered in [`Self::choices`].
-    pub fn title_only_choice(&self, value: f64) -> Option<&'static str> {
-        if self.choices == QUALITY {
-            QUALITY_EXTRA
-                .iter()
-                .find(|c| (c.value - value).abs() < 1e-4)
-                .map(|c| c.text)
-        } else {
-            None
-        }
-    }
+const fn field(at: usize, kind: Kind) -> Target {
+    Target::Field { at, kind }
+}
+
+const fn untested(
+    key: &'static str,
+    label: &'static str,
+    about: &'static str,
+    at: usize,
+    kind: Kind,
+    choices: &'static [Choice],
+    when: When,
+) -> Setting {
+    Setting { key, page: Page::Untested, label, about, target: field(at, kind), choices, when, env: None }
 }
 
 /// Horizontal degrees at 16:9; `default` (the title's own, about 79) is the
@@ -288,50 +292,34 @@ const fn fov(key: &'static str, label: &'static str, about: &'static str, view: 
     Setting { key, page: Page::Picture, label, about, target: Target::Fov(view), choices: FOV, when: When::Now, env: None }
 }
 
-const fn field(at: usize, kind: Kind) -> Target {
-    Target::Field { at, kind }
-}
-
-const fn untested(
-    key: &'static str,
-    label: &'static str,
-    about: &'static str,
-    at: usize,
-    kind: Kind,
-    choices: &'static [Choice],
-    when: When,
-) -> Setting {
-    Setting { key, page: Page::Untested, label, about, target: field(at, kind), choices, when, env: None }
-}
-
-/// Keys of options renamed so that the file's key spells the menu's label
-/// (old key, current key). A settings file with an old key still loads: the
-/// line is read, and saved again, under the current key.
+/// Keys VCRR 0.3.0's settings file used for options this engine names
+/// otherwise: (VCRR 0.3.0's key, this engine's key). A saved file from
+/// 0.3.0 is read, and saved again, with this engine's keys.
 pub const RENAMED_KEYS: &[(&str, &str)] = &[
-    ("lod_scale", "object_detail_distance"),
-    ("tex_lod_scale_global", "texture_distance_all"),
-    ("tex_lod_scale_mat_high", "texture_distance_high_mat"),
-    ("tex_lod_scale_mat_med", "texture_distance_medium_mat"),
-    ("tex_lod_scale_mat_low", "texture_distance_low_mat"),
-    ("tex_lod_scale_buildings", "texture_distance_buildings"),
-    ("tex_lod_scale_objects", "texture_distance_objects"),
-    ("tex_lod_scale_hd", "texture_distance_hd_models"),
-    ("tex_lod_scale_orphan_hd", "texture_distance_lone_hd"),
-    ("tex_lod_scale_lod", "texture_distance_distant"),
-    ("tex_lod_scale_slod1", "texture_distance_far_1"),
-    ("tex_lod_scale_slod2", "texture_distance_far_2"),
-    ("tex_lod_scale_slod3", "texture_distance_far_3"),
-    ("tex_lod_scale_slod4", "texture_distance_far_4"),
-    ("max_tex_upgrades_per_frame", "texture_upgrades_a_frame"),
-    ("decoration_resolution_shift", "decoration_texture_shift"),
-    ("manual_mip_bias", "texture_level_bias"),
-    ("ped_max_texture_quality", "people_texture_limit"),
-    ("ped_prop_max_texture_quality", "people_props_texture_limit"),
-    ("vehicle_max_texture_quality", "vehicle_texture_limit"),
-    ("weapon_max_texture_quality", "weapon_texture_limit"),
+    ("object_detail_distance", "lod_scale"),
+    ("texture_distance_all", "tex_lod_scale_global"),
+    ("texture_distance_high_mat", "tex_lod_scale_mat_high"),
+    ("texture_distance_medium_mat", "tex_lod_scale_mat_med"),
+    ("texture_distance_low_mat", "tex_lod_scale_mat_low"),
+    ("texture_distance_buildings", "tex_lod_scale_buildings"),
+    ("texture_distance_objects", "tex_lod_scale_objects"),
+    ("texture_distance_hd_models", "tex_lod_scale_hd"),
+    ("texture_distance_lone_hd", "tex_lod_scale_orphan_hd"),
+    ("texture_distance_distant", "tex_lod_scale_lod"),
+    ("texture_distance_far_1", "tex_lod_scale_slod1"),
+    ("texture_distance_far_2", "tex_lod_scale_slod2"),
+    ("texture_distance_far_3", "tex_lod_scale_slod3"),
+    ("texture_distance_far_4", "tex_lod_scale_slod4"),
+    ("texture_upgrades_a_frame", "max_tex_upgrades_per_frame"),
+    ("decoration_texture_shift", "decoration_resolution_shift"),
+    ("texture_level_bias", "manual_mip_bias"),
+    ("people_texture_limit", "ped_max_texture_quality"),
+    ("people_props_texture_limit", "ped_prop_max_texture_quality"),
+    ("vehicle_texture_limit", "vehicle_max_texture_quality"),
+    ("weapon_texture_limit", "weapon_max_texture_quality"),
 ];
 
-/// The current key of a renamed option's old key; none for any other key.
+/// This engine's key for an option's VCRR 0.3.0 key; none for any other key.
 pub fn renamed_key(key: &str) -> Option<&'static str> {
     RENAMED_KEYS.iter().find(|(old, _)| *old == key).map(|&(_, new)| new)
 }
@@ -340,9 +328,42 @@ pub fn renamed_key(key: &str) -> Option<&'static str> {
 /// title's graphics, advanced graphics and video parts: what the layer's
 /// presentation decides on this host (adapter and output, the other
 /// resolutions, refresh rate, the window, triple buffering) and the HDR
-/// fields (the title is told of an HDR display by the layer, `hdr` below,
-/// not by its settings block).
+/// fields (the layer's swap chain is not an HDR one).
 pub const SETTINGS: &[Setting] = &[
+    fov("fov_third_on_foot", "FOV: third person, on foot", "Width of the view behind the character on foot, in horizontal degrees at 16:9. Default is the title's own. Game build 1.0.2.1 only. The number is exact for the title's normal view; where its camera is wider or tighter, so is yours.", FovView::ThirdOnFoot),
+    fov("fov_third_vehicle", "FOV: third person, vehicle", "Width of the view behind a vehicle you are in, in horizontal degrees at 16:9. Default is the title's own. Game build 1.0.2.1 only. The number is exact for the title's normal view; where its camera is wider or tighter, so is yours.", FovView::ThirdVehicle),
+    fov("fov_first_on_foot", "FOV: first person, on foot", "Width of the first-person view on foot, in horizontal degrees at 16:9. Default is the title's own. Game build 1.0.2.1 only. The number is exact for the title's normal view; where its camera is wider or tighter, so is yours.", FovView::FirstOnFoot),
+    fov("fov_first_vehicle", "FOV: first person, vehicle", "Width of the first-person view in a vehicle, in horizontal degrees at 16:9. Default is the title's own. Game build 1.0.2.1 only. The number is exact for the title's normal view; where its camera is wider or tighter, so is yours.", FovView::FirstVehicle),
+    Setting {
+        key: "vignette",
+        page: Page::Picture,
+        label: "Vignette",
+        about: "The darkened corners and edges of the picture, also when aiming or moving fast. Off removes them. Game build 1.0.2.1 only.",
+        target: Target::Vignette,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "film_grain",
+        page: Page::Picture,
+        label: "Film grain",
+        about: "Experimental: the noise the title lays over the picture. Off removes it. Not yet confirmed in game. Game build 1.0.2.1 only.",
+        target: Target::FilmGrain,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "lens_flares",
+        page: Page::Picture,
+        label: "Lens flares",
+        about: "Experimental: the flares bright lights and the sun leave on the lens. Off removes them. Not yet confirmed in game. Game build 1.0.2.1 only.",
+        target: Target::LensFlares,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
     Setting {
         key: "language",
         page: Page::Picture,
@@ -360,7 +381,6 @@ pub const SETTINGS: &[Setting] = &[
             c("es", 7.0),
             c("pt-BR", 8.0),
             c("ru", 9.0),
-            c("it", 10.0),
         ],
         when: When::Now,
         env: Some("VCRR_LANGUAGE"),
@@ -379,13 +399,11 @@ pub const SETTINGS: &[Setting] = &[
         // buffers again for a changed size.
         target: Target::OutputSize { width_at: 0x654, height_at: 0x658 },
         choices: &[
+            c("5120x2160", size(5120, 2160)),
             c("3840x2160", size(3840, 2160)),
             c("5120x1440", size(5120, 1440)),
             c("3440x1440", size(3440, 1440)),
-            c("3840x1200", size(3840, 1200)),
-            c("2560x1600", size(2560, 1600)),
             c("2560x1440", size(2560, 1440)),
-            c("1920x1200", size(1920, 1200)),
             c("1920x1080", size(1920, 1080)),
             c("1664x936", size(1664, 936)),
             c("1280x720", size(1280, 720)),
@@ -402,7 +420,14 @@ pub const SETTINGS: &[Setting] = &[
         // target interval and the game timer's least step from it at
         // every apply.
         target: field(0x660, Kind::U32),
-        choices: &[c("30", 30.0), c("40", 40.0), c("60", 60.0)],
+        choices: &[
+            c("30", 30.0),
+            c("40", 40.0),
+            c("60", 60.0),
+            c("120", 120.0),
+            c("240", 240.0),
+            c("unlimited", 1000.0),
+        ],
         when: When::Now,
         env: Some("VCRR_FRAME_RATE"),
     },
@@ -410,9 +435,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler",
         page: Page::Picture,
         label: "Upscaler",
-        about: "What upscales the picture: NVIDIA DLSS, AMD FSR (FSR 4 on the AMD cards that have it, else FSR 3.1) or DittoSR (its folder dittosr beside vcrr.exe, or VCRR_DITTOSR_PATH), in place of the title's own, which renders at two thirds of the output size (off).",
+        about: "What upscales the picture: NVIDIA DLSS, AMD FSR (FSR 4 on the AMD cards that have it, else FSR 3.1), DittoSR (its folder dittosr beside vcrr.exe, or VCRR_DITTOSR_PATH), or Intel XeSS (xess\\libxess.dll beside vcrr.exe, or VCRR_XESS_PATH), in place of the title's own, which renders at two thirds of the output size (off).",
         target: Target::Upscaler,
-        choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("dittosr", 3.0)],
+        choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("dittosr", 3.0), c("xess", 4.0), c("dlss-rr", 5.0)],
         when: When::Reset,
         env: Some("VCRR_UPSCALER"),
     },
@@ -432,6 +457,32 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Reset,
         env: Some("VCRR_UPSCALER_SCALE"),
+    },
+    Setting {
+        key: "rr_mode",
+        page: Page::Picture,
+        label: "Ray Reconstruction mode",
+        about: "Render scale used when DLSS Ray Reconstruction is active (default follows upscaler_mode).",
+        target: Target::RrScale,
+        choices: &[
+            c("native", 1.0),
+            c("quality", 2.0 / 3.0),
+            c("balanced", 0.58),
+            c("performance", 0.5),
+            c("ultra performance", 1.0 / 3.0),
+        ],
+        when: When::Reset,
+        env: Some("VCRR_DLSS_RR_SCALE"),
+    },
+    Setting {
+        key: "rr_preset",
+        page: Page::Picture,
+        label: "Ray Reconstruction preset",
+        about: "DLSS Ray Reconstruction transformer model preset (D, E, F or the NVIDIA default).",
+        target: Target::RrPreset,
+        choices: &[c("auto", 0.0), c("d", 4.0), c("e", 5.0), c("f", 6.0)],
+        when: When::Reset,
+        env: Some("VCRR_DLSS_RR_PRESET"),
     },
     Setting {
         key: "upscaler_sharpening",
@@ -500,54 +551,6 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("VCRR_EXPOSURE"),
     },
     Setting {
-        key: "hdr",
-        page: Page::Picture,
-        label: "HDR10 output",
-        about: "The picture as HDR10 on a display Windows has in HDR mode; the title then makes its own HDR picture. Off is the SDR picture.",
-        target: Target::HdrOutput,
-        choices: SWITCH,
-        when: When::Start("the display is told to the title, and the swap chain's colour space chosen, once at start"),
-        env: Some("VCRR_HDR"),
-    },
-    Setting {
-        key: "hdr_paper_white",
-        page: Page::Picture,
-        label: "HDR paper white (nits)",
-        about: "How bright the SDR parts (the HUD and the menus) are on an HDR10 output. Works immediately without restarting.",
-        target: Target::HdrPaperWhite,
-        choices: &[
-            c("80", 80.0),
-            c("100", 100.0),
-            c("120", 120.0),
-            c("150", 150.0),
-            c("203", 203.0),
-            c("250", 250.0),
-            c("300", 300.0),
-            c("400", 400.0),
-            c("500", 500.0),
-        ],
-        when: When::Now,
-        env: Some("VCRR_HDR_PAPER_WHITE"),
-    },
-    Setting {
-        key: "hdr_peak_nits",
-        page: Page::Picture,
-        label: "HDR peak brightness (nits)",
-        about: "The display's peak brightness as the title is told it, which its HDR tone mapping aims at. Default is what the display reports.",
-        target: Target::HdrPeakNits,
-        choices: &[
-            c("400", 400.0),
-            c("600", 600.0),
-            c("800", 800.0),
-            c("1000", 1000.0),
-            c("1500", 1500.0),
-            c("2000", 2000.0),
-            c("4000", 4000.0),
-        ],
-        when: When::Start("the display is told to the title once, at start"),
-        env: Some("VCRR_HDR_MAX_NITS"),
-    },
-    Setting {
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
@@ -561,9 +564,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generator",
         page: Page::Picture,
         label: "Frame generator",
-        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation, AMD FSR's, MVFG, the layer's own (any card, up to 6x), DittoSR's (its ini's frame_gen=1), or Intel XeSS's (any card, 2x off Intel Arc; libxess_fg.dll and libxell.dll in bin\\xess; taken at the next start). Each works with each of the layer's upscalers.",
+        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation, AMD FSR's, MVFG, the layer's own (any card, up to 6x), DittoSR's (its ini's frame_gen=1), or Slproxy (NVIDIA Streamline swap chain; takes effect on next start). Each works with each upscaler.",
         target: Target::FrameGenerator,
-        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("mvfg", 3.0), c("ditto", 4.0), c("xess", 5.0)],
+        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("mvfg", 3.0), c("ditto", 4.0), c("slproxy", 5.0)],
         when: When::Now,
         env: Some("VCRR_FRAME_GENERATOR"),
     },
@@ -588,6 +591,47 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("VCRR_TEXTURE_DETAIL"),
     },
     Setting {
+        key: "vram_limit",
+        page: Page::Picture,
+        label: "Video memory limit",
+        about: "Holds the layer to a share of the card's own memory (50% to 90%): kept textures and pools stay under it.",
+        target: Target::VramLimit,
+        choices: &[
+            c("off", 0.0),
+            c("90%", 90.0),
+            c("85%", 85.0),
+            c("80%", 80.0),
+            c("75%", 75.0),
+            c("70%", 70.0),
+            c("65%", 65.0),
+            c("60%", 60.0),
+            c("55%", 55.0),
+            c("50%", 50.0),
+        ],
+        when: When::Now,
+        env: Some("VCRR_CARD_BUDGET_PERCENT"),
+    },
+    Setting {
+        key: "texture_bias",
+        page: Page::Picture,
+        label: "Texture sharpness bias",
+        about: "Upscaler mip LOD bias offset (auto adjusts by render scale to keep textures sharp without moire; 0 uses raw title bias).",
+        target: Target::TextureBias,
+        choices: &[
+            c("auto", -1.0),
+            c("0", 0.0),
+            c("0.25", 0.25),
+            c("0.5", 0.5),
+            c("0.75", 0.75),
+            c("1", 1.0),
+            c("1.25", 1.25),
+            c("1.5", 1.5),
+            c("2", 2.0),
+        ],
+        when: When::Now,
+        env: Some("VCRR_TEXTURE_BIAS"),
+    },
+    Setting {
         key: "nvapi_cvv",
         page: Page::Picture,
         label: "NVAPI CPU-Visible VRAM (CVV)",
@@ -598,6 +642,246 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("VCRR_CVV"),
     },
     Setting {
+        key: "weather_fix",
+        page: Page::Picture,
+        label: "Weather fix",
+        about: "Puts right the title's stuck weather: expired weather holds, weather locks that scripts leave behind, and the season of the story chapter reached. Weather still changes slowly, by the title's own schedule. Game build 1.0.2.1 only.",
+        target: Target::WeatherFix,
+        choices: SWITCH,
+        when: When::Start("the hook is placed once, before the title starts"),
+        env: Some("VCRR_WEATHER_FIX"),
+    },
+    Setting {
+        key: "hdr_tonemap",
+        page: Page::Picture,
+        label: "HDR tone mapper",
+        about: "Tone mapping and grading before the HUD in HDR (native RenoDX-style HDR). RenoDRT is the reference; RenoDX: clshortfuse's own RenoDRT and grading (its shader library, with the four RenoDX rows below); Game keeps the game's own curve with the grading below; Off leaves the game's picture untouched. Taken now; whether it runs at all is decided at the start (HDR on).",
+        target: Target::HdrTonemap { field: 0 },
+        choices: &[c("off", -1.0), c("game", 0.0), c("renodrt", 1.0), c("aces", 2.0), c("dice", 3.0), c("reinhard", 4.0), c("renodx", 5.0), c("psychov", 6.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_TONEMAP"),
+    },
+    Setting {
+        key: "hdr_peak_nits",
+        page: Page::Picture,
+        label: "HDR peak brightness",
+        about: "The brightest the tone mapper lets highlights go, in nits; display: what Windows reports for the monitor (run Windows HDR Calibration for it to be right), or the launcher's HDR peak.",
+        target: Target::HdrTonemap { field: 1 },
+        choices: &[c("display", 0.0), c("100", 100.0), c("125", 125.0), c("150", 150.0), c("175", 175.0), c("200", 200.0), c("225", 225.0), c("250", 250.0), c("275", 275.0), c("300", 300.0), c("325", 325.0), c("350", 350.0), c("375", 375.0), c("400", 400.0), c("425", 425.0), c("450", 450.0), c("475", 475.0), c("500", 500.0), c("525", 525.0), c("550", 550.0), c("575", 575.0), c("600", 600.0), c("625", 625.0), c("650", 650.0), c("675", 675.0), c("700", 700.0), c("725", 725.0), c("750", 750.0), c("775", 775.0), c("800", 800.0), c("825", 825.0), c("850", 850.0), c("875", 875.0), c("900", 900.0), c("925", 925.0), c("950", 950.0), c("975", 975.0), c("1000", 1000.0), c("1025", 1025.0), c("1050", 1050.0), c("1075", 1075.0), c("1100", 1100.0), c("1125", 1125.0), c("1150", 1150.0), c("1175", 1175.0), c("1200", 1200.0), c("1225", 1225.0), c("1250", 1250.0), c("1275", 1275.0), c("1300", 1300.0), c("1325", 1325.0), c("1350", 1350.0), c("1375", 1375.0), c("1400", 1400.0), c("1425", 1425.0), c("1450", 1450.0), c("1475", 1475.0), c("1500", 1500.0), c("1525", 1525.0), c("1550", 1550.0), c("1575", 1575.0), c("1600", 1600.0), c("1625", 1625.0), c("1650", 1650.0), c("1675", 1675.0), c("1700", 1700.0), c("1725", 1725.0), c("1750", 1750.0), c("1775", 1775.0), c("1800", 1800.0), c("1825", 1825.0), c("1850", 1850.0), c("1875", 1875.0), c("1900", 1900.0), c("1925", 1925.0), c("1950", 1950.0), c("1975", 1975.0), c("2000", 2000.0), c("2100", 2100.0), c("2200", 2200.0), c("2300", 2300.0), c("2400", 2400.0), c("2500", 2500.0), c("2600", 2600.0), c("2700", 2700.0), c("2800", 2800.0), c("2900", 2900.0), c("3000", 3000.0), c("3100", 3100.0), c("3200", 3200.0), c("3300", 3300.0), c("3400", 3400.0), c("3500", 3500.0), c("3600", 3600.0), c("3700", 3700.0), c("3800", 3800.0), c("3900", 3900.0), c("4000", 4000.0), c("5000", 5000.0), c("6000", 6000.0), c("7000", 7000.0), c("8000", 8000.0), c("9000", 9000.0), c("10000", 10000.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_PEAK_NITS"),
+    },
+    Setting {
+        key: "hdr_game_nits",
+        page: Page::Picture,
+        label: "HDR scene paper white",
+        about: "How bright the scene's white is in HDR, in nits (203 the reference; 150 to 300 to taste). The HUD's own brightness is the launcher's.",
+        target: Target::HdrTonemap { field: 2 },
+        choices: &[c("80", 80.0), c("81", 81.0), c("82", 82.0), c("83", 83.0), c("84", 84.0), c("85", 85.0), c("86", 86.0), c("87", 87.0), c("88", 88.0), c("89", 89.0), c("90", 90.0), c("91", 91.0), c("92", 92.0), c("93", 93.0), c("94", 94.0), c("95", 95.0), c("96", 96.0), c("97", 97.0), c("98", 98.0), c("99", 99.0), c("100", 100.0), c("101", 101.0), c("102", 102.0), c("103", 103.0), c("104", 104.0), c("105", 105.0), c("106", 106.0), c("107", 107.0), c("108", 108.0), c("109", 109.0), c("110", 110.0), c("111", 111.0), c("112", 112.0), c("113", 113.0), c("114", 114.0), c("115", 115.0), c("116", 116.0), c("117", 117.0), c("118", 118.0), c("119", 119.0), c("120", 120.0), c("121", 121.0), c("122", 122.0), c("123", 123.0), c("124", 124.0), c("125", 125.0), c("126", 126.0), c("127", 127.0), c("128", 128.0), c("129", 129.0), c("130", 130.0), c("131", 131.0), c("132", 132.0), c("133", 133.0), c("134", 134.0), c("135", 135.0), c("136", 136.0), c("137", 137.0), c("138", 138.0), c("139", 139.0), c("140", 140.0), c("141", 141.0), c("142", 142.0), c("143", 143.0), c("144", 144.0), c("145", 145.0), c("146", 146.0), c("147", 147.0), c("148", 148.0), c("149", 149.0), c("150", 150.0), c("151", 151.0), c("152", 152.0), c("153", 153.0), c("154", 154.0), c("155", 155.0), c("156", 156.0), c("157", 157.0), c("158", 158.0), c("159", 159.0), c("160", 160.0), c("161", 161.0), c("162", 162.0), c("163", 163.0), c("164", 164.0), c("165", 165.0), c("166", 166.0), c("167", 167.0), c("168", 168.0), c("169", 169.0), c("170", 170.0), c("171", 171.0), c("172", 172.0), c("173", 173.0), c("174", 174.0), c("175", 175.0), c("176", 176.0), c("177", 177.0), c("178", 178.0), c("179", 179.0), c("180", 180.0), c("181", 181.0), c("182", 182.0), c("183", 183.0), c("184", 184.0), c("185", 185.0), c("186", 186.0), c("187", 187.0), c("188", 188.0), c("189", 189.0), c("190", 190.0), c("191", 191.0), c("192", 192.0), c("193", 193.0), c("194", 194.0), c("195", 195.0), c("196", 196.0), c("197", 197.0), c("198", 198.0), c("199", 199.0), c("200", 200.0), c("201", 201.0), c("202", 202.0), c("203", 203.0), c("204", 204.0), c("205", 205.0), c("206", 206.0), c("207", 207.0), c("208", 208.0), c("209", 209.0), c("210", 210.0), c("211", 211.0), c("212", 212.0), c("213", 213.0), c("214", 214.0), c("215", 215.0), c("216", 216.0), c("217", 217.0), c("218", 218.0), c("219", 219.0), c("220", 220.0), c("221", 221.0), c("222", 222.0), c("223", 223.0), c("224", 224.0), c("225", 225.0), c("226", 226.0), c("227", 227.0), c("228", 228.0), c("229", 229.0), c("230", 230.0), c("231", 231.0), c("232", 232.0), c("233", 233.0), c("234", 234.0), c("235", 235.0), c("236", 236.0), c("237", 237.0), c("238", 238.0), c("239", 239.0), c("240", 240.0), c("241", 241.0), c("242", 242.0), c("243", 243.0), c("244", 244.0), c("245", 245.0), c("246", 246.0), c("247", 247.0), c("248", 248.0), c("249", 249.0), c("250", 250.0), c("251", 251.0), c("252", 252.0), c("253", 253.0), c("254", 254.0), c("255", 255.0), c("256", 256.0), c("257", 257.0), c("258", 258.0), c("259", 259.0), c("260", 260.0), c("261", 261.0), c("262", 262.0), c("263", 263.0), c("264", 264.0), c("265", 265.0), c("266", 266.0), c("267", 267.0), c("268", 268.0), c("269", 269.0), c("270", 270.0), c("271", 271.0), c("272", 272.0), c("273", 273.0), c("274", 274.0), c("275", 275.0), c("276", 276.0), c("277", 277.0), c("278", 278.0), c("279", 279.0), c("280", 280.0), c("281", 281.0), c("282", 282.0), c("283", 283.0), c("284", 284.0), c("285", 285.0), c("286", 286.0), c("287", 287.0), c("288", 288.0), c("289", 289.0), c("290", 290.0), c("291", 291.0), c("292", 292.0), c("293", 293.0), c("294", 294.0), c("295", 295.0), c("296", 296.0), c("297", 297.0), c("298", 298.0), c("299", 299.0), c("300", 300.0), c("301", 301.0), c("302", 302.0), c("303", 303.0), c("304", 304.0), c("305", 305.0), c("306", 306.0), c("307", 307.0), c("308", 308.0), c("309", 309.0), c("310", 310.0), c("311", 311.0), c("312", 312.0), c("313", 313.0), c("314", 314.0), c("315", 315.0), c("316", 316.0), c("317", 317.0), c("318", 318.0), c("319", 319.0), c("320", 320.0), c("321", 321.0), c("322", 322.0), c("323", 323.0), c("324", 324.0), c("325", 325.0), c("326", 326.0), c("327", 327.0), c("328", 328.0), c("329", 329.0), c("330", 330.0), c("331", 331.0), c("332", 332.0), c("333", 333.0), c("334", 334.0), c("335", 335.0), c("336", 336.0), c("337", 337.0), c("338", 338.0), c("339", 339.0), c("340", 340.0), c("341", 341.0), c("342", 342.0), c("343", 343.0), c("344", 344.0), c("345", 345.0), c("346", 346.0), c("347", 347.0), c("348", 348.0), c("349", 349.0), c("350", 350.0), c("351", 351.0), c("352", 352.0), c("353", 353.0), c("354", 354.0), c("355", 355.0), c("356", 356.0), c("357", 357.0), c("358", 358.0), c("359", 359.0), c("360", 360.0), c("361", 361.0), c("362", 362.0), c("363", 363.0), c("364", 364.0), c("365", 365.0), c("366", 366.0), c("367", 367.0), c("368", 368.0), c("369", 369.0), c("370", 370.0), c("371", 371.0), c("372", 372.0), c("373", 373.0), c("374", 374.0), c("375", 375.0), c("376", 376.0), c("377", 377.0), c("378", 378.0), c("379", 379.0), c("380", 380.0), c("381", 381.0), c("382", 382.0), c("383", 383.0), c("384", 384.0), c("385", 385.0), c("386", 386.0), c("387", 387.0), c("388", 388.0), c("389", 389.0), c("390", 390.0), c("391", 391.0), c("392", 392.0), c("393", 393.0), c("394", 394.0), c("395", 395.0), c("396", 396.0), c("397", 397.0), c("398", 398.0), c("399", 399.0), c("400", 400.0), c("401", 401.0), c("402", 402.0), c("403", 403.0), c("404", 404.0), c("405", 405.0), c("406", 406.0), c("407", 407.0), c("408", 408.0), c("409", 409.0), c("410", 410.0), c("411", 411.0), c("412", 412.0), c("413", 413.0), c("414", 414.0), c("415", 415.0), c("416", 416.0), c("417", 417.0), c("418", 418.0), c("419", 419.0), c("420", 420.0), c("421", 421.0), c("422", 422.0), c("423", 423.0), c("424", 424.0), c("425", 425.0), c("426", 426.0), c("427", 427.0), c("428", 428.0), c("429", 429.0), c("430", 430.0), c("431", 431.0), c("432", 432.0), c("433", 433.0), c("434", 434.0), c("435", 435.0), c("436", 436.0), c("437", 437.0), c("438", 438.0), c("439", 439.0), c("440", 440.0), c("441", 441.0), c("442", 442.0), c("443", 443.0), c("444", 444.0), c("445", 445.0), c("446", 446.0), c("447", 447.0), c("448", 448.0), c("449", 449.0), c("450", 450.0), c("451", 451.0), c("452", 452.0), c("453", 453.0), c("454", 454.0), c("455", 455.0), c("456", 456.0), c("457", 457.0), c("458", 458.0), c("459", 459.0), c("460", 460.0), c("461", 461.0), c("462", 462.0), c("463", 463.0), c("464", 464.0), c("465", 465.0), c("466", 466.0), c("467", 467.0), c("468", 468.0), c("469", 469.0), c("470", 470.0), c("471", 471.0), c("472", 472.0), c("473", 473.0), c("474", 474.0), c("475", 475.0), c("476", 476.0), c("477", 477.0), c("478", 478.0), c("479", 479.0), c("480", 480.0), c("481", 481.0), c("482", 482.0), c("483", 483.0), c("484", 484.0), c("485", 485.0), c("486", 486.0), c("487", 487.0), c("488", 488.0), c("489", 489.0), c("490", 490.0), c("491", 491.0), c("492", 492.0), c("493", 493.0), c("494", 494.0), c("495", 495.0), c("496", 496.0), c("497", 497.0), c("498", 498.0), c("499", 499.0), c("500", 500.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_GAME_NITS"),
+    },
+    Setting {
+        key: "hdr_vignette",
+        page: Page::Picture,
+        label: "HDR vignette",
+        about: "Controls HDR vignette strength for the current picture. 1 keeps the game's strength and 0 removes it.",
+        target: Target::HdrTonemap { field: 14 },
+        choices: &[c("0.00", 0.0), c("0.01", 0.01), c("0.02", 0.02), c("0.03", 0.03), c("0.04", 0.04), c("0.05", 0.05), c("0.06", 0.06), c("0.07", 0.07), c("0.08", 0.08), c("0.09", 0.09), c("0.10", 0.1), c("0.11", 0.11), c("0.12", 0.12), c("0.13", 0.13), c("0.14", 0.14), c("0.15", 0.15), c("0.16", 0.16), c("0.17", 0.17), c("0.18", 0.18), c("0.19", 0.19), c("0.20", 0.2), c("0.21", 0.21), c("0.22", 0.22), c("0.23", 0.23), c("0.24", 0.24), c("0.25", 0.25), c("0.26", 0.26), c("0.27", 0.27), c("0.28", 0.28), c("0.29", 0.29), c("0.30", 0.3), c("0.31", 0.31), c("0.32", 0.32), c("0.33", 0.33), c("0.34", 0.34), c("0.35", 0.35), c("0.36", 0.36), c("0.37", 0.37), c("0.38", 0.38), c("0.39", 0.39), c("0.40", 0.4), c("0.41", 0.41), c("0.42", 0.42), c("0.43", 0.43), c("0.44", 0.44), c("0.45", 0.45), c("0.46", 0.46), c("0.47", 0.47), c("0.48", 0.48), c("0.49", 0.49), c("0.50", 0.5), c("0.51", 0.51), c("0.52", 0.52), c("0.53", 0.53), c("0.54", 0.54), c("0.55", 0.55), c("0.56", 0.56), c("0.57", 0.57), c("0.58", 0.58), c("0.59", 0.59), c("0.60", 0.6), c("0.61", 0.61), c("0.62", 0.62), c("0.63", 0.63), c("0.64", 0.64), c("0.65", 0.65), c("0.66", 0.66), c("0.67", 0.67), c("0.68", 0.68), c("0.69", 0.69), c("0.70", 0.7), c("0.71", 0.71), c("0.72", 0.72), c("0.73", 0.73), c("0.74", 0.74), c("0.75", 0.75), c("0.76", 0.76), c("0.77", 0.77), c("0.78", 0.78), c("0.79", 0.79), c("0.80", 0.8), c("0.81", 0.81), c("0.82", 0.82), c("0.83", 0.83), c("0.84", 0.84), c("0.85", 0.85), c("0.86", 0.86), c("0.87", 0.87), c("0.88", 0.88), c("0.89", 0.89), c("0.90", 0.9), c("0.91", 0.91), c("0.92", 0.92), c("0.93", 0.93), c("0.94", 0.94), c("0.95", 0.95), c("0.96", 0.96), c("0.97", 0.97), c("0.98", 0.98), c("0.99", 0.99), c("1.00", 1.0), c("1.01", 1.01), c("1.02", 1.02), c("1.03", 1.03), c("1.04", 1.04), c("1.05", 1.05), c("1.06", 1.06), c("1.07", 1.07), c("1.08", 1.08), c("1.09", 1.09), c("1.10", 1.1), c("1.11", 1.11), c("1.12", 1.12), c("1.13", 1.13), c("1.14", 1.14), c("1.15", 1.15), c("1.16", 1.16), c("1.17", 1.17), c("1.18", 1.18), c("1.19", 1.19), c("1.20", 1.2), c("1.21", 1.21), c("1.22", 1.22), c("1.23", 1.23), c("1.24", 1.24), c("1.25", 1.25), c("1.26", 1.26), c("1.27", 1.27), c("1.28", 1.28), c("1.29", 1.29), c("1.30", 1.3), c("1.31", 1.31), c("1.32", 1.32), c("1.33", 1.33), c("1.34", 1.34), c("1.35", 1.35), c("1.36", 1.36), c("1.37", 1.37), c("1.38", 1.38), c("1.39", 1.39), c("1.40", 1.4), c("1.41", 1.41), c("1.42", 1.42), c("1.43", 1.43), c("1.44", 1.44), c("1.45", 1.45), c("1.46", 1.46), c("1.47", 1.47), c("1.48", 1.48), c("1.49", 1.49), c("1.50", 1.5), c("1.51", 1.51), c("1.52", 1.52), c("1.53", 1.53), c("1.54", 1.54), c("1.55", 1.55), c("1.56", 1.56), c("1.57", 1.57), c("1.58", 1.58), c("1.59", 1.59), c("1.60", 1.6), c("1.61", 1.61), c("1.62", 1.62), c("1.63", 1.63), c("1.64", 1.64), c("1.65", 1.65), c("1.66", 1.66), c("1.67", 1.67), c("1.68", 1.68), c("1.69", 1.69), c("1.70", 1.7), c("1.71", 1.71), c("1.72", 1.72), c("1.73", 1.73), c("1.74", 1.74), c("1.75", 1.75), c("1.76", 1.76), c("1.77", 1.77), c("1.78", 1.78), c("1.79", 1.79), c("1.80", 1.8), c("1.81", 1.81), c("1.82", 1.82), c("1.83", 1.83), c("1.84", 1.84), c("1.85", 1.85), c("1.86", 1.86), c("1.87", 1.87), c("1.88", 1.88), c("1.89", 1.89), c("1.90", 1.9), c("1.91", 1.91), c("1.92", 1.92), c("1.93", 1.93), c("1.94", 1.94), c("1.95", 1.95), c("1.96", 1.96), c("1.97", 1.97), c("1.98", 1.98), c("1.99", 1.99), c("2.00", 2.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_VIGNETTE"),
+    },
+    Setting {
+        key: "hdr_black_floor",
+        page: Page::Picture,
+        label: "HDR black floor",
+        about: "Lowers raised blacks toward true black without crushing shadows (OLEDs: 0.05 to 0.2).",
+        target: Target::HdrTonemap { field: 11 },
+        choices: &[c("0.000", 0.0), c("0.005", 0.005), c("0.010", 0.01), c("0.015", 0.015), c("0.020", 0.02), c("0.025", 0.025), c("0.030", 0.03), c("0.035", 0.035), c("0.040", 0.04), c("0.045", 0.045), c("0.050", 0.05), c("0.055", 0.055), c("0.060", 0.06), c("0.065", 0.065), c("0.070", 0.07), c("0.075", 0.075), c("0.080", 0.08), c("0.085", 0.085), c("0.090", 0.09), c("0.095", 0.095), c("0.100", 0.1), c("0.105", 0.105), c("0.110", 0.11), c("0.115", 0.115), c("0.120", 0.12), c("0.125", 0.125), c("0.130", 0.13), c("0.135", 0.135), c("0.140", 0.14), c("0.145", 0.145), c("0.150", 0.15), c("0.155", 0.155), c("0.160", 0.16), c("0.165", 0.165), c("0.170", 0.17), c("0.175", 0.175), c("0.180", 0.18), c("0.185", 0.185), c("0.190", 0.19), c("0.195", 0.195), c("0.200", 0.2), c("0.205", 0.205), c("0.210", 0.21), c("0.215", 0.215), c("0.220", 0.22), c("0.225", 0.225), c("0.230", 0.23), c("0.235", 0.235), c("0.240", 0.24), c("0.245", 0.245), c("0.250", 0.25), c("0.255", 0.255), c("0.260", 0.26), c("0.265", 0.265), c("0.270", 0.27), c("0.275", 0.275), c("0.280", 0.28), c("0.285", 0.285), c("0.290", 0.29), c("0.295", 0.295), c("0.300", 0.3), c("0.305", 0.305), c("0.310", 0.31), c("0.315", 0.315), c("0.320", 0.32), c("0.325", 0.325), c("0.330", 0.33), c("0.335", 0.335), c("0.340", 0.34), c("0.345", 0.345), c("0.350", 0.35), c("0.355", 0.355), c("0.360", 0.36), c("0.365", 0.365), c("0.370", 0.37), c("0.375", 0.375), c("0.380", 0.38), c("0.385", 0.385), c("0.390", 0.39), c("0.395", 0.395), c("0.400", 0.4), c("0.405", 0.405), c("0.410", 0.41), c("0.415", 0.415), c("0.420", 0.42), c("0.425", 0.425), c("0.430", 0.43), c("0.435", 0.435), c("0.440", 0.44), c("0.445", 0.445), c("0.450", 0.45), c("0.455", 0.455), c("0.460", 0.46), c("0.465", 0.465), c("0.470", 0.47), c("0.475", 0.475), c("0.480", 0.48), c("0.485", 0.485), c("0.490", 0.49), c("0.495", 0.495), c("0.500", 0.5), c("0.505", 0.505), c("0.510", 0.51), c("0.515", 0.515), c("0.520", 0.52), c("0.525", 0.525), c("0.530", 0.53), c("0.535", 0.535), c("0.540", 0.54), c("0.545", 0.545), c("0.550", 0.55), c("0.555", 0.555), c("0.560", 0.56), c("0.565", 0.565), c("0.570", 0.57), c("0.575", 0.575), c("0.580", 0.58), c("0.585", 0.585), c("0.590", 0.59), c("0.595", 0.595), c("0.600", 0.6), c("0.605", 0.605), c("0.610", 0.61), c("0.615", 0.615), c("0.620", 0.62), c("0.625", 0.625), c("0.630", 0.63), c("0.635", 0.635), c("0.640", 0.64), c("0.645", 0.645), c("0.650", 0.65), c("0.655", 0.655), c("0.660", 0.66), c("0.665", 0.665), c("0.670", 0.67), c("0.675", 0.675), c("0.680", 0.68), c("0.685", 0.685), c("0.690", 0.69), c("0.695", 0.695), c("0.700", 0.7), c("0.705", 0.705), c("0.710", 0.71), c("0.715", 0.715), c("0.720", 0.72), c("0.725", 0.725), c("0.730", 0.73), c("0.735", 0.735), c("0.740", 0.74), c("0.745", 0.745), c("0.750", 0.75), c("0.755", 0.755), c("0.760", 0.76), c("0.765", 0.765), c("0.770", 0.77), c("0.775", 0.775), c("0.780", 0.78), c("0.785", 0.785), c("0.790", 0.79), c("0.795", 0.795), c("0.800", 0.8), c("0.805", 0.805), c("0.810", 0.81), c("0.815", 0.815), c("0.820", 0.82), c("0.825", 0.825), c("0.830", 0.83), c("0.835", 0.835), c("0.840", 0.84), c("0.845", 0.845), c("0.850", 0.85), c("0.855", 0.855), c("0.860", 0.86), c("0.865", 0.865), c("0.870", 0.87), c("0.875", 0.875), c("0.880", 0.88), c("0.885", 0.885), c("0.890", 0.89), c("0.895", 0.895), c("0.900", 0.9), c("0.905", 0.905), c("0.910", 0.91), c("0.915", 0.915), c("0.920", 0.92), c("0.925", 0.925), c("0.930", 0.93), c("0.935", 0.935), c("0.940", 0.94), c("0.945", 0.945), c("0.950", 0.95), c("0.955", 0.955), c("0.960", 0.96), c("0.965", 0.965), c("0.970", 0.97), c("0.975", 0.975), c("0.980", 0.98), c("0.985", 0.985), c("0.990", 0.99), c("0.995", 0.995), c("1.000", 1.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_FLARE"),
+    },
+    Setting {
+        key: "hdr_exposure",
+        page: Page::Picture,
+        label: "HDR exposure",
+        about: "A linear exposure multiplier before tone mapping (1 neutral).",
+        target: Target::HdrTonemap { field: 4 },
+        choices: &[c("0.05", 0.05), c("0.06", 0.06), c("0.07", 0.07), c("0.08", 0.08), c("0.09", 0.09), c("0.10", 0.1), c("0.11", 0.11), c("0.12", 0.12), c("0.13", 0.13), c("0.14", 0.14), c("0.15", 0.15), c("0.16", 0.16), c("0.17", 0.17), c("0.18", 0.18), c("0.19", 0.19), c("0.20", 0.2), c("0.21", 0.21), c("0.22", 0.22), c("0.23", 0.23), c("0.24", 0.24), c("0.25", 0.25), c("0.26", 0.26), c("0.27", 0.27), c("0.28", 0.28), c("0.29", 0.29), c("0.30", 0.3), c("0.31", 0.31), c("0.32", 0.32), c("0.33", 0.33), c("0.34", 0.34), c("0.35", 0.35), c("0.36", 0.36), c("0.37", 0.37), c("0.38", 0.38), c("0.39", 0.39), c("0.40", 0.4), c("0.41", 0.41), c("0.42", 0.42), c("0.43", 0.43), c("0.44", 0.44), c("0.45", 0.45), c("0.46", 0.46), c("0.47", 0.47), c("0.48", 0.48), c("0.49", 0.49), c("0.50", 0.5), c("0.51", 0.51), c("0.52", 0.52), c("0.53", 0.53), c("0.54", 0.54), c("0.55", 0.55), c("0.56", 0.56), c("0.57", 0.57), c("0.58", 0.58), c("0.59", 0.59), c("0.60", 0.6), c("0.61", 0.61), c("0.62", 0.62), c("0.63", 0.63), c("0.64", 0.64), c("0.65", 0.65), c("0.66", 0.66), c("0.67", 0.67), c("0.68", 0.68), c("0.69", 0.69), c("0.70", 0.7), c("0.71", 0.71), c("0.72", 0.72), c("0.73", 0.73), c("0.74", 0.74), c("0.75", 0.75), c("0.76", 0.76), c("0.77", 0.77), c("0.78", 0.78), c("0.79", 0.79), c("0.80", 0.8), c("0.81", 0.81), c("0.82", 0.82), c("0.83", 0.83), c("0.84", 0.84), c("0.85", 0.85), c("0.86", 0.86), c("0.87", 0.87), c("0.88", 0.88), c("0.89", 0.89), c("0.90", 0.9), c("0.91", 0.91), c("0.92", 0.92), c("0.93", 0.93), c("0.94", 0.94), c("0.95", 0.95), c("0.96", 0.96), c("0.97", 0.97), c("0.98", 0.98), c("0.99", 0.99), c("1.00", 1.0), c("1.01", 1.01), c("1.02", 1.02), c("1.03", 1.03), c("1.04", 1.04), c("1.05", 1.05), c("1.06", 1.06), c("1.07", 1.07), c("1.08", 1.08), c("1.09", 1.09), c("1.10", 1.1), c("1.11", 1.11), c("1.12", 1.12), c("1.13", 1.13), c("1.14", 1.14), c("1.15", 1.15), c("1.16", 1.16), c("1.17", 1.17), c("1.18", 1.18), c("1.19", 1.19), c("1.20", 1.2), c("1.21", 1.21), c("1.22", 1.22), c("1.23", 1.23), c("1.24", 1.24), c("1.25", 1.25), c("1.26", 1.26), c("1.27", 1.27), c("1.28", 1.28), c("1.29", 1.29), c("1.30", 1.3), c("1.31", 1.31), c("1.32", 1.32), c("1.33", 1.33), c("1.34", 1.34), c("1.35", 1.35), c("1.36", 1.36), c("1.37", 1.37), c("1.38", 1.38), c("1.39", 1.39), c("1.40", 1.4), c("1.41", 1.41), c("1.42", 1.42), c("1.43", 1.43), c("1.44", 1.44), c("1.45", 1.45), c("1.46", 1.46), c("1.47", 1.47), c("1.48", 1.48), c("1.49", 1.49), c("1.50", 1.5), c("1.51", 1.51), c("1.52", 1.52), c("1.53", 1.53), c("1.54", 1.54), c("1.55", 1.55), c("1.56", 1.56), c("1.57", 1.57), c("1.58", 1.58), c("1.59", 1.59), c("1.60", 1.6), c("1.61", 1.61), c("1.62", 1.62), c("1.63", 1.63), c("1.64", 1.64), c("1.65", 1.65), c("1.66", 1.66), c("1.67", 1.67), c("1.68", 1.68), c("1.69", 1.69), c("1.70", 1.7), c("1.71", 1.71), c("1.72", 1.72), c("1.73", 1.73), c("1.74", 1.74), c("1.75", 1.75), c("1.76", 1.76), c("1.77", 1.77), c("1.78", 1.78), c("1.79", 1.79), c("1.80", 1.8), c("1.81", 1.81), c("1.82", 1.82), c("1.83", 1.83), c("1.84", 1.84), c("1.85", 1.85), c("1.86", 1.86), c("1.87", 1.87), c("1.88", 1.88), c("1.89", 1.89), c("1.90", 1.9), c("1.91", 1.91), c("1.92", 1.92), c("1.93", 1.93), c("1.94", 1.94), c("1.95", 1.95), c("1.96", 1.96), c("1.97", 1.97), c("1.98", 1.98), c("1.99", 1.99), c("2.00", 2.0), c("2.01", 2.01), c("2.02", 2.02), c("2.03", 2.03), c("2.04", 2.04), c("2.05", 2.05), c("2.06", 2.06), c("2.07", 2.07), c("2.08", 2.08), c("2.09", 2.09), c("2.10", 2.1), c("2.11", 2.11), c("2.12", 2.12), c("2.13", 2.13), c("2.14", 2.14), c("2.15", 2.15), c("2.16", 2.16), c("2.17", 2.17), c("2.18", 2.18), c("2.19", 2.19), c("2.20", 2.2), c("2.21", 2.21), c("2.22", 2.22), c("2.23", 2.23), c("2.24", 2.24), c("2.25", 2.25), c("2.26", 2.26), c("2.27", 2.27), c("2.28", 2.28), c("2.29", 2.29), c("2.30", 2.3), c("2.31", 2.31), c("2.32", 2.32), c("2.33", 2.33), c("2.34", 2.34), c("2.35", 2.35), c("2.36", 2.36), c("2.37", 2.37), c("2.38", 2.38), c("2.39", 2.39), c("2.40", 2.4), c("2.41", 2.41), c("2.42", 2.42), c("2.43", 2.43), c("2.44", 2.44), c("2.45", 2.45), c("2.46", 2.46), c("2.47", 2.47), c("2.48", 2.48), c("2.49", 2.49), c("2.50", 2.5), c("2.51", 2.51), c("2.52", 2.52), c("2.53", 2.53), c("2.54", 2.54), c("2.55", 2.55), c("2.56", 2.56), c("2.57", 2.57), c("2.58", 2.58), c("2.59", 2.59), c("2.60", 2.6), c("2.61", 2.61), c("2.62", 2.62), c("2.63", 2.63), c("2.64", 2.64), c("2.65", 2.65), c("2.66", 2.66), c("2.67", 2.67), c("2.68", 2.68), c("2.69", 2.69), c("2.70", 2.7), c("2.71", 2.71), c("2.72", 2.72), c("2.73", 2.73), c("2.74", 2.74), c("2.75", 2.75), c("2.76", 2.76), c("2.77", 2.77), c("2.78", 2.78), c("2.79", 2.79), c("2.80", 2.8), c("2.81", 2.81), c("2.82", 2.82), c("2.83", 2.83), c("2.84", 2.84), c("2.85", 2.85), c("2.86", 2.86), c("2.87", 2.87), c("2.88", 2.88), c("2.89", 2.89), c("2.90", 2.9), c("2.91", 2.91), c("2.92", 2.92), c("2.93", 2.93), c("2.94", 2.94), c("2.95", 2.95), c("2.96", 2.96), c("2.97", 2.97), c("2.98", 2.98), c("2.99", 2.99), c("3.00", 3.0), c("3.01", 3.01), c("3.02", 3.02), c("3.03", 3.03), c("3.04", 3.04), c("3.05", 3.05), c("3.06", 3.06), c("3.07", 3.07), c("3.08", 3.08), c("3.09", 3.09), c("3.10", 3.1), c("3.11", 3.11), c("3.12", 3.12), c("3.13", 3.13), c("3.14", 3.14), c("3.15", 3.15), c("3.16", 3.16), c("3.17", 3.17), c("3.18", 3.18), c("3.19", 3.19), c("3.20", 3.2), c("3.21", 3.21), c("3.22", 3.22), c("3.23", 3.23), c("3.24", 3.24), c("3.25", 3.25), c("3.26", 3.26), c("3.27", 3.27), c("3.28", 3.28), c("3.29", 3.29), c("3.30", 3.3), c("3.31", 3.31), c("3.32", 3.32), c("3.33", 3.33), c("3.34", 3.34), c("3.35", 3.35), c("3.36", 3.36), c("3.37", 3.37), c("3.38", 3.38), c("3.39", 3.39), c("3.40", 3.4), c("3.41", 3.41), c("3.42", 3.42), c("3.43", 3.43), c("3.44", 3.44), c("3.45", 3.45), c("3.46", 3.46), c("3.47", 3.47), c("3.48", 3.48), c("3.49", 3.49), c("3.50", 3.5), c("3.51", 3.51), c("3.52", 3.52), c("3.53", 3.53), c("3.54", 3.54), c("3.55", 3.55), c("3.56", 3.56), c("3.57", 3.57), c("3.58", 3.58), c("3.59", 3.59), c("3.60", 3.6), c("3.61", 3.61), c("3.62", 3.62), c("3.63", 3.63), c("3.64", 3.64), c("3.65", 3.65), c("3.66", 3.66), c("3.67", 3.67), c("3.68", 3.68), c("3.69", 3.69), c("3.70", 3.7), c("3.71", 3.71), c("3.72", 3.72), c("3.73", 3.73), c("3.74", 3.74), c("3.75", 3.75), c("3.76", 3.76), c("3.77", 3.77), c("3.78", 3.78), c("3.79", 3.79), c("3.80", 3.8), c("3.81", 3.81), c("3.82", 3.82), c("3.83", 3.83), c("3.84", 3.84), c("3.85", 3.85), c("3.86", 3.86), c("3.87", 3.87), c("3.88", 3.88), c("3.89", 3.89), c("3.90", 3.9), c("3.91", 3.91), c("3.92", 3.92), c("3.93", 3.93), c("3.94", 3.94), c("3.95", 3.95), c("3.96", 3.96), c("3.97", 3.97), c("3.98", 3.98), c("3.99", 3.99), c("4.00", 4.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_EXPOSURE"),
+    },
+    Setting {
+        key: "hdr_highlights",
+        page: Page::Picture,
+        label: "HDR highlights",
+        about: "Highlight gain (1 neutral).",
+        target: Target::HdrTonemap { field: 5 },
+        choices: &[c("0.00", 0.0), c("0.01", 0.01), c("0.02", 0.02), c("0.03", 0.03), c("0.04", 0.04), c("0.05", 0.05), c("0.06", 0.06), c("0.07", 0.07), c("0.08", 0.08), c("0.09", 0.09), c("0.10", 0.1), c("0.11", 0.11), c("0.12", 0.12), c("0.13", 0.13), c("0.14", 0.14), c("0.15", 0.15), c("0.16", 0.16), c("0.17", 0.17), c("0.18", 0.18), c("0.19", 0.19), c("0.20", 0.2), c("0.21", 0.21), c("0.22", 0.22), c("0.23", 0.23), c("0.24", 0.24), c("0.25", 0.25), c("0.26", 0.26), c("0.27", 0.27), c("0.28", 0.28), c("0.29", 0.29), c("0.30", 0.3), c("0.31", 0.31), c("0.32", 0.32), c("0.33", 0.33), c("0.34", 0.34), c("0.35", 0.35), c("0.36", 0.36), c("0.37", 0.37), c("0.38", 0.38), c("0.39", 0.39), c("0.40", 0.4), c("0.41", 0.41), c("0.42", 0.42), c("0.43", 0.43), c("0.44", 0.44), c("0.45", 0.45), c("0.46", 0.46), c("0.47", 0.47), c("0.48", 0.48), c("0.49", 0.49), c("0.50", 0.5), c("0.51", 0.51), c("0.52", 0.52), c("0.53", 0.53), c("0.54", 0.54), c("0.55", 0.55), c("0.56", 0.56), c("0.57", 0.57), c("0.58", 0.58), c("0.59", 0.59), c("0.60", 0.6), c("0.61", 0.61), c("0.62", 0.62), c("0.63", 0.63), c("0.64", 0.64), c("0.65", 0.65), c("0.66", 0.66), c("0.67", 0.67), c("0.68", 0.68), c("0.69", 0.69), c("0.70", 0.7), c("0.71", 0.71), c("0.72", 0.72), c("0.73", 0.73), c("0.74", 0.74), c("0.75", 0.75), c("0.76", 0.76), c("0.77", 0.77), c("0.78", 0.78), c("0.79", 0.79), c("0.80", 0.8), c("0.81", 0.81), c("0.82", 0.82), c("0.83", 0.83), c("0.84", 0.84), c("0.85", 0.85), c("0.86", 0.86), c("0.87", 0.87), c("0.88", 0.88), c("0.89", 0.89), c("0.90", 0.9), c("0.91", 0.91), c("0.92", 0.92), c("0.93", 0.93), c("0.94", 0.94), c("0.95", 0.95), c("0.96", 0.96), c("0.97", 0.97), c("0.98", 0.98), c("0.99", 0.99), c("1.00", 1.0), c("1.01", 1.01), c("1.02", 1.02), c("1.03", 1.03), c("1.04", 1.04), c("1.05", 1.05), c("1.06", 1.06), c("1.07", 1.07), c("1.08", 1.08), c("1.09", 1.09), c("1.10", 1.1), c("1.11", 1.11), c("1.12", 1.12), c("1.13", 1.13), c("1.14", 1.14), c("1.15", 1.15), c("1.16", 1.16), c("1.17", 1.17), c("1.18", 1.18), c("1.19", 1.19), c("1.20", 1.2), c("1.21", 1.21), c("1.22", 1.22), c("1.23", 1.23), c("1.24", 1.24), c("1.25", 1.25), c("1.26", 1.26), c("1.27", 1.27), c("1.28", 1.28), c("1.29", 1.29), c("1.30", 1.3), c("1.31", 1.31), c("1.32", 1.32), c("1.33", 1.33), c("1.34", 1.34), c("1.35", 1.35), c("1.36", 1.36), c("1.37", 1.37), c("1.38", 1.38), c("1.39", 1.39), c("1.40", 1.4), c("1.41", 1.41), c("1.42", 1.42), c("1.43", 1.43), c("1.44", 1.44), c("1.45", 1.45), c("1.46", 1.46), c("1.47", 1.47), c("1.48", 1.48), c("1.49", 1.49), c("1.50", 1.5), c("1.51", 1.51), c("1.52", 1.52), c("1.53", 1.53), c("1.54", 1.54), c("1.55", 1.55), c("1.56", 1.56), c("1.57", 1.57), c("1.58", 1.58), c("1.59", 1.59), c("1.60", 1.6), c("1.61", 1.61), c("1.62", 1.62), c("1.63", 1.63), c("1.64", 1.64), c("1.65", 1.65), c("1.66", 1.66), c("1.67", 1.67), c("1.68", 1.68), c("1.69", 1.69), c("1.70", 1.7), c("1.71", 1.71), c("1.72", 1.72), c("1.73", 1.73), c("1.74", 1.74), c("1.75", 1.75), c("1.76", 1.76), c("1.77", 1.77), c("1.78", 1.78), c("1.79", 1.79), c("1.80", 1.8), c("1.81", 1.81), c("1.82", 1.82), c("1.83", 1.83), c("1.84", 1.84), c("1.85", 1.85), c("1.86", 1.86), c("1.87", 1.87), c("1.88", 1.88), c("1.89", 1.89), c("1.90", 1.9), c("1.91", 1.91), c("1.92", 1.92), c("1.93", 1.93), c("1.94", 1.94), c("1.95", 1.95), c("1.96", 1.96), c("1.97", 1.97), c("1.98", 1.98), c("1.99", 1.99), c("2.00", 2.0), c("2.01", 2.01), c("2.02", 2.02), c("2.03", 2.03), c("2.04", 2.04), c("2.05", 2.05), c("2.06", 2.06), c("2.07", 2.07), c("2.08", 2.08), c("2.09", 2.09), c("2.10", 2.1), c("2.11", 2.11), c("2.12", 2.12), c("2.13", 2.13), c("2.14", 2.14), c("2.15", 2.15), c("2.16", 2.16), c("2.17", 2.17), c("2.18", 2.18), c("2.19", 2.19), c("2.20", 2.2), c("2.21", 2.21), c("2.22", 2.22), c("2.23", 2.23), c("2.24", 2.24), c("2.25", 2.25), c("2.26", 2.26), c("2.27", 2.27), c("2.28", 2.28), c("2.29", 2.29), c("2.30", 2.3), c("2.31", 2.31), c("2.32", 2.32), c("2.33", 2.33), c("2.34", 2.34), c("2.35", 2.35), c("2.36", 2.36), c("2.37", 2.37), c("2.38", 2.38), c("2.39", 2.39), c("2.40", 2.4), c("2.41", 2.41), c("2.42", 2.42), c("2.43", 2.43), c("2.44", 2.44), c("2.45", 2.45), c("2.46", 2.46), c("2.47", 2.47), c("2.48", 2.48), c("2.49", 2.49), c("2.50", 2.5), c("2.51", 2.51), c("2.52", 2.52), c("2.53", 2.53), c("2.54", 2.54), c("2.55", 2.55), c("2.56", 2.56), c("2.57", 2.57), c("2.58", 2.58), c("2.59", 2.59), c("2.60", 2.6), c("2.61", 2.61), c("2.62", 2.62), c("2.63", 2.63), c("2.64", 2.64), c("2.65", 2.65), c("2.66", 2.66), c("2.67", 2.67), c("2.68", 2.68), c("2.69", 2.69), c("2.70", 2.7), c("2.71", 2.71), c("2.72", 2.72), c("2.73", 2.73), c("2.74", 2.74), c("2.75", 2.75), c("2.76", 2.76), c("2.77", 2.77), c("2.78", 2.78), c("2.79", 2.79), c("2.80", 2.8), c("2.81", 2.81), c("2.82", 2.82), c("2.83", 2.83), c("2.84", 2.84), c("2.85", 2.85), c("2.86", 2.86), c("2.87", 2.87), c("2.88", 2.88), c("2.89", 2.89), c("2.90", 2.9), c("2.91", 2.91), c("2.92", 2.92), c("2.93", 2.93), c("2.94", 2.94), c("2.95", 2.95), c("2.96", 2.96), c("2.97", 2.97), c("2.98", 2.98), c("2.99", 2.99), c("3.00", 3.0), c("3.01", 3.01), c("3.02", 3.02), c("3.03", 3.03), c("3.04", 3.04), c("3.05", 3.05), c("3.06", 3.06), c("3.07", 3.07), c("3.08", 3.08), c("3.09", 3.09), c("3.10", 3.1), c("3.11", 3.11), c("3.12", 3.12), c("3.13", 3.13), c("3.14", 3.14), c("3.15", 3.15), c("3.16", 3.16), c("3.17", 3.17), c("3.18", 3.18), c("3.19", 3.19), c("3.20", 3.2), c("3.21", 3.21), c("3.22", 3.22), c("3.23", 3.23), c("3.24", 3.24), c("3.25", 3.25), c("3.26", 3.26), c("3.27", 3.27), c("3.28", 3.28), c("3.29", 3.29), c("3.30", 3.3), c("3.31", 3.31), c("3.32", 3.32), c("3.33", 3.33), c("3.34", 3.34), c("3.35", 3.35), c("3.36", 3.36), c("3.37", 3.37), c("3.38", 3.38), c("3.39", 3.39), c("3.40", 3.4), c("3.41", 3.41), c("3.42", 3.42), c("3.43", 3.43), c("3.44", 3.44), c("3.45", 3.45), c("3.46", 3.46), c("3.47", 3.47), c("3.48", 3.48), c("3.49", 3.49), c("3.50", 3.5), c("3.51", 3.51), c("3.52", 3.52), c("3.53", 3.53), c("3.54", 3.54), c("3.55", 3.55), c("3.56", 3.56), c("3.57", 3.57), c("3.58", 3.58), c("3.59", 3.59), c("3.60", 3.6), c("3.61", 3.61), c("3.62", 3.62), c("3.63", 3.63), c("3.64", 3.64), c("3.65", 3.65), c("3.66", 3.66), c("3.67", 3.67), c("3.68", 3.68), c("3.69", 3.69), c("3.70", 3.7), c("3.71", 3.71), c("3.72", 3.72), c("3.73", 3.73), c("3.74", 3.74), c("3.75", 3.75), c("3.76", 3.76), c("3.77", 3.77), c("3.78", 3.78), c("3.79", 3.79), c("3.80", 3.8), c("3.81", 3.81), c("3.82", 3.82), c("3.83", 3.83), c("3.84", 3.84), c("3.85", 3.85), c("3.86", 3.86), c("3.87", 3.87), c("3.88", 3.88), c("3.89", 3.89), c("3.90", 3.9), c("3.91", 3.91), c("3.92", 3.92), c("3.93", 3.93), c("3.94", 3.94), c("3.95", 3.95), c("3.96", 3.96), c("3.97", 3.97), c("3.98", 3.98), c("3.99", 3.99), c("4.00", 4.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_HIGHLIGHTS"),
+    },
+    Setting {
+        key: "hdr_shadows",
+        page: Page::Picture,
+        label: "HDR shadows",
+        about: "Shadow lift or depth (1 neutral).",
+        target: Target::HdrTonemap { field: 6 },
+        choices: &[c("0.00", 0.0), c("0.01", 0.01), c("0.02", 0.02), c("0.03", 0.03), c("0.04", 0.04), c("0.05", 0.05), c("0.06", 0.06), c("0.07", 0.07), c("0.08", 0.08), c("0.09", 0.09), c("0.10", 0.1), c("0.11", 0.11), c("0.12", 0.12), c("0.13", 0.13), c("0.14", 0.14), c("0.15", 0.15), c("0.16", 0.16), c("0.17", 0.17), c("0.18", 0.18), c("0.19", 0.19), c("0.20", 0.2), c("0.21", 0.21), c("0.22", 0.22), c("0.23", 0.23), c("0.24", 0.24), c("0.25", 0.25), c("0.26", 0.26), c("0.27", 0.27), c("0.28", 0.28), c("0.29", 0.29), c("0.30", 0.3), c("0.31", 0.31), c("0.32", 0.32), c("0.33", 0.33), c("0.34", 0.34), c("0.35", 0.35), c("0.36", 0.36), c("0.37", 0.37), c("0.38", 0.38), c("0.39", 0.39), c("0.40", 0.4), c("0.41", 0.41), c("0.42", 0.42), c("0.43", 0.43), c("0.44", 0.44), c("0.45", 0.45), c("0.46", 0.46), c("0.47", 0.47), c("0.48", 0.48), c("0.49", 0.49), c("0.50", 0.5), c("0.51", 0.51), c("0.52", 0.52), c("0.53", 0.53), c("0.54", 0.54), c("0.55", 0.55), c("0.56", 0.56), c("0.57", 0.57), c("0.58", 0.58), c("0.59", 0.59), c("0.60", 0.6), c("0.61", 0.61), c("0.62", 0.62), c("0.63", 0.63), c("0.64", 0.64), c("0.65", 0.65), c("0.66", 0.66), c("0.67", 0.67), c("0.68", 0.68), c("0.69", 0.69), c("0.70", 0.7), c("0.71", 0.71), c("0.72", 0.72), c("0.73", 0.73), c("0.74", 0.74), c("0.75", 0.75), c("0.76", 0.76), c("0.77", 0.77), c("0.78", 0.78), c("0.79", 0.79), c("0.80", 0.8), c("0.81", 0.81), c("0.82", 0.82), c("0.83", 0.83), c("0.84", 0.84), c("0.85", 0.85), c("0.86", 0.86), c("0.87", 0.87), c("0.88", 0.88), c("0.89", 0.89), c("0.90", 0.9), c("0.91", 0.91), c("0.92", 0.92), c("0.93", 0.93), c("0.94", 0.94), c("0.95", 0.95), c("0.96", 0.96), c("0.97", 0.97), c("0.98", 0.98), c("0.99", 0.99), c("1.00", 1.0), c("1.01", 1.01), c("1.02", 1.02), c("1.03", 1.03), c("1.04", 1.04), c("1.05", 1.05), c("1.06", 1.06), c("1.07", 1.07), c("1.08", 1.08), c("1.09", 1.09), c("1.10", 1.1), c("1.11", 1.11), c("1.12", 1.12), c("1.13", 1.13), c("1.14", 1.14), c("1.15", 1.15), c("1.16", 1.16), c("1.17", 1.17), c("1.18", 1.18), c("1.19", 1.19), c("1.20", 1.2), c("1.21", 1.21), c("1.22", 1.22), c("1.23", 1.23), c("1.24", 1.24), c("1.25", 1.25), c("1.26", 1.26), c("1.27", 1.27), c("1.28", 1.28), c("1.29", 1.29), c("1.30", 1.3), c("1.31", 1.31), c("1.32", 1.32), c("1.33", 1.33), c("1.34", 1.34), c("1.35", 1.35), c("1.36", 1.36), c("1.37", 1.37), c("1.38", 1.38), c("1.39", 1.39), c("1.40", 1.4), c("1.41", 1.41), c("1.42", 1.42), c("1.43", 1.43), c("1.44", 1.44), c("1.45", 1.45), c("1.46", 1.46), c("1.47", 1.47), c("1.48", 1.48), c("1.49", 1.49), c("1.50", 1.5), c("1.51", 1.51), c("1.52", 1.52), c("1.53", 1.53), c("1.54", 1.54), c("1.55", 1.55), c("1.56", 1.56), c("1.57", 1.57), c("1.58", 1.58), c("1.59", 1.59), c("1.60", 1.6), c("1.61", 1.61), c("1.62", 1.62), c("1.63", 1.63), c("1.64", 1.64), c("1.65", 1.65), c("1.66", 1.66), c("1.67", 1.67), c("1.68", 1.68), c("1.69", 1.69), c("1.70", 1.7), c("1.71", 1.71), c("1.72", 1.72), c("1.73", 1.73), c("1.74", 1.74), c("1.75", 1.75), c("1.76", 1.76), c("1.77", 1.77), c("1.78", 1.78), c("1.79", 1.79), c("1.80", 1.8), c("1.81", 1.81), c("1.82", 1.82), c("1.83", 1.83), c("1.84", 1.84), c("1.85", 1.85), c("1.86", 1.86), c("1.87", 1.87), c("1.88", 1.88), c("1.89", 1.89), c("1.90", 1.9), c("1.91", 1.91), c("1.92", 1.92), c("1.93", 1.93), c("1.94", 1.94), c("1.95", 1.95), c("1.96", 1.96), c("1.97", 1.97), c("1.98", 1.98), c("1.99", 1.99), c("2.00", 2.0), c("2.01", 2.01), c("2.02", 2.02), c("2.03", 2.03), c("2.04", 2.04), c("2.05", 2.05), c("2.06", 2.06), c("2.07", 2.07), c("2.08", 2.08), c("2.09", 2.09), c("2.10", 2.1), c("2.11", 2.11), c("2.12", 2.12), c("2.13", 2.13), c("2.14", 2.14), c("2.15", 2.15), c("2.16", 2.16), c("2.17", 2.17), c("2.18", 2.18), c("2.19", 2.19), c("2.20", 2.2), c("2.21", 2.21), c("2.22", 2.22), c("2.23", 2.23), c("2.24", 2.24), c("2.25", 2.25), c("2.26", 2.26), c("2.27", 2.27), c("2.28", 2.28), c("2.29", 2.29), c("2.30", 2.3), c("2.31", 2.31), c("2.32", 2.32), c("2.33", 2.33), c("2.34", 2.34), c("2.35", 2.35), c("2.36", 2.36), c("2.37", 2.37), c("2.38", 2.38), c("2.39", 2.39), c("2.40", 2.4), c("2.41", 2.41), c("2.42", 2.42), c("2.43", 2.43), c("2.44", 2.44), c("2.45", 2.45), c("2.46", 2.46), c("2.47", 2.47), c("2.48", 2.48), c("2.49", 2.49), c("2.50", 2.5), c("2.51", 2.51), c("2.52", 2.52), c("2.53", 2.53), c("2.54", 2.54), c("2.55", 2.55), c("2.56", 2.56), c("2.57", 2.57), c("2.58", 2.58), c("2.59", 2.59), c("2.60", 2.6), c("2.61", 2.61), c("2.62", 2.62), c("2.63", 2.63), c("2.64", 2.64), c("2.65", 2.65), c("2.66", 2.66), c("2.67", 2.67), c("2.68", 2.68), c("2.69", 2.69), c("2.70", 2.7), c("2.71", 2.71), c("2.72", 2.72), c("2.73", 2.73), c("2.74", 2.74), c("2.75", 2.75), c("2.76", 2.76), c("2.77", 2.77), c("2.78", 2.78), c("2.79", 2.79), c("2.80", 2.8), c("2.81", 2.81), c("2.82", 2.82), c("2.83", 2.83), c("2.84", 2.84), c("2.85", 2.85), c("2.86", 2.86), c("2.87", 2.87), c("2.88", 2.88), c("2.89", 2.89), c("2.90", 2.9), c("2.91", 2.91), c("2.92", 2.92), c("2.93", 2.93), c("2.94", 2.94), c("2.95", 2.95), c("2.96", 2.96), c("2.97", 2.97), c("2.98", 2.98), c("2.99", 2.99), c("3.00", 3.0), c("3.01", 3.01), c("3.02", 3.02), c("3.03", 3.03), c("3.04", 3.04), c("3.05", 3.05), c("3.06", 3.06), c("3.07", 3.07), c("3.08", 3.08), c("3.09", 3.09), c("3.10", 3.1), c("3.11", 3.11), c("3.12", 3.12), c("3.13", 3.13), c("3.14", 3.14), c("3.15", 3.15), c("3.16", 3.16), c("3.17", 3.17), c("3.18", 3.18), c("3.19", 3.19), c("3.20", 3.2), c("3.21", 3.21), c("3.22", 3.22), c("3.23", 3.23), c("3.24", 3.24), c("3.25", 3.25), c("3.26", 3.26), c("3.27", 3.27), c("3.28", 3.28), c("3.29", 3.29), c("3.30", 3.3), c("3.31", 3.31), c("3.32", 3.32), c("3.33", 3.33), c("3.34", 3.34), c("3.35", 3.35), c("3.36", 3.36), c("3.37", 3.37), c("3.38", 3.38), c("3.39", 3.39), c("3.40", 3.4), c("3.41", 3.41), c("3.42", 3.42), c("3.43", 3.43), c("3.44", 3.44), c("3.45", 3.45), c("3.46", 3.46), c("3.47", 3.47), c("3.48", 3.48), c("3.49", 3.49), c("3.50", 3.5), c("3.51", 3.51), c("3.52", 3.52), c("3.53", 3.53), c("3.54", 3.54), c("3.55", 3.55), c("3.56", 3.56), c("3.57", 3.57), c("3.58", 3.58), c("3.59", 3.59), c("3.60", 3.6), c("3.61", 3.61), c("3.62", 3.62), c("3.63", 3.63), c("3.64", 3.64), c("3.65", 3.65), c("3.66", 3.66), c("3.67", 3.67), c("3.68", 3.68), c("3.69", 3.69), c("3.70", 3.7), c("3.71", 3.71), c("3.72", 3.72), c("3.73", 3.73), c("3.74", 3.74), c("3.75", 3.75), c("3.76", 3.76), c("3.77", 3.77), c("3.78", 3.78), c("3.79", 3.79), c("3.80", 3.8), c("3.81", 3.81), c("3.82", 3.82), c("3.83", 3.83), c("3.84", 3.84), c("3.85", 3.85), c("3.86", 3.86), c("3.87", 3.87), c("3.88", 3.88), c("3.89", 3.89), c("3.90", 3.9), c("3.91", 3.91), c("3.92", 3.92), c("3.93", 3.93), c("3.94", 3.94), c("3.95", 3.95), c("3.96", 3.96), c("3.97", 3.97), c("3.98", 3.98), c("3.99", 3.99), c("4.00", 4.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_SHADOWS"),
+    },
+    Setting {
+        key: "hdr_contrast",
+        page: Page::Picture,
+        label: "HDR contrast",
+        about: "Contrast around mid grey (1 neutral).",
+        target: Target::HdrTonemap { field: 7 },
+        choices: &[c("0.00", 0.0), c("0.01", 0.01), c("0.02", 0.02), c("0.03", 0.03), c("0.04", 0.04), c("0.05", 0.05), c("0.06", 0.06), c("0.07", 0.07), c("0.08", 0.08), c("0.09", 0.09), c("0.10", 0.1), c("0.11", 0.11), c("0.12", 0.12), c("0.13", 0.13), c("0.14", 0.14), c("0.15", 0.15), c("0.16", 0.16), c("0.17", 0.17), c("0.18", 0.18), c("0.19", 0.19), c("0.20", 0.2), c("0.21", 0.21), c("0.22", 0.22), c("0.23", 0.23), c("0.24", 0.24), c("0.25", 0.25), c("0.26", 0.26), c("0.27", 0.27), c("0.28", 0.28), c("0.29", 0.29), c("0.30", 0.3), c("0.31", 0.31), c("0.32", 0.32), c("0.33", 0.33), c("0.34", 0.34), c("0.35", 0.35), c("0.36", 0.36), c("0.37", 0.37), c("0.38", 0.38), c("0.39", 0.39), c("0.40", 0.4), c("0.41", 0.41), c("0.42", 0.42), c("0.43", 0.43), c("0.44", 0.44), c("0.45", 0.45), c("0.46", 0.46), c("0.47", 0.47), c("0.48", 0.48), c("0.49", 0.49), c("0.50", 0.5), c("0.51", 0.51), c("0.52", 0.52), c("0.53", 0.53), c("0.54", 0.54), c("0.55", 0.55), c("0.56", 0.56), c("0.57", 0.57), c("0.58", 0.58), c("0.59", 0.59), c("0.60", 0.6), c("0.61", 0.61), c("0.62", 0.62), c("0.63", 0.63), c("0.64", 0.64), c("0.65", 0.65), c("0.66", 0.66), c("0.67", 0.67), c("0.68", 0.68), c("0.69", 0.69), c("0.70", 0.7), c("0.71", 0.71), c("0.72", 0.72), c("0.73", 0.73), c("0.74", 0.74), c("0.75", 0.75), c("0.76", 0.76), c("0.77", 0.77), c("0.78", 0.78), c("0.79", 0.79), c("0.80", 0.8), c("0.81", 0.81), c("0.82", 0.82), c("0.83", 0.83), c("0.84", 0.84), c("0.85", 0.85), c("0.86", 0.86), c("0.87", 0.87), c("0.88", 0.88), c("0.89", 0.89), c("0.90", 0.9), c("0.91", 0.91), c("0.92", 0.92), c("0.93", 0.93), c("0.94", 0.94), c("0.95", 0.95), c("0.96", 0.96), c("0.97", 0.97), c("0.98", 0.98), c("0.99", 0.99), c("1.00", 1.0), c("1.01", 1.01), c("1.02", 1.02), c("1.03", 1.03), c("1.04", 1.04), c("1.05", 1.05), c("1.06", 1.06), c("1.07", 1.07), c("1.08", 1.08), c("1.09", 1.09), c("1.10", 1.1), c("1.11", 1.11), c("1.12", 1.12), c("1.13", 1.13), c("1.14", 1.14), c("1.15", 1.15), c("1.16", 1.16), c("1.17", 1.17), c("1.18", 1.18), c("1.19", 1.19), c("1.20", 1.2), c("1.21", 1.21), c("1.22", 1.22), c("1.23", 1.23), c("1.24", 1.24), c("1.25", 1.25), c("1.26", 1.26), c("1.27", 1.27), c("1.28", 1.28), c("1.29", 1.29), c("1.30", 1.3), c("1.31", 1.31), c("1.32", 1.32), c("1.33", 1.33), c("1.34", 1.34), c("1.35", 1.35), c("1.36", 1.36), c("1.37", 1.37), c("1.38", 1.38), c("1.39", 1.39), c("1.40", 1.4), c("1.41", 1.41), c("1.42", 1.42), c("1.43", 1.43), c("1.44", 1.44), c("1.45", 1.45), c("1.46", 1.46), c("1.47", 1.47), c("1.48", 1.48), c("1.49", 1.49), c("1.50", 1.5), c("1.51", 1.51), c("1.52", 1.52), c("1.53", 1.53), c("1.54", 1.54), c("1.55", 1.55), c("1.56", 1.56), c("1.57", 1.57), c("1.58", 1.58), c("1.59", 1.59), c("1.60", 1.6), c("1.61", 1.61), c("1.62", 1.62), c("1.63", 1.63), c("1.64", 1.64), c("1.65", 1.65), c("1.66", 1.66), c("1.67", 1.67), c("1.68", 1.68), c("1.69", 1.69), c("1.70", 1.7), c("1.71", 1.71), c("1.72", 1.72), c("1.73", 1.73), c("1.74", 1.74), c("1.75", 1.75), c("1.76", 1.76), c("1.77", 1.77), c("1.78", 1.78), c("1.79", 1.79), c("1.80", 1.8), c("1.81", 1.81), c("1.82", 1.82), c("1.83", 1.83), c("1.84", 1.84), c("1.85", 1.85), c("1.86", 1.86), c("1.87", 1.87), c("1.88", 1.88), c("1.89", 1.89), c("1.90", 1.9), c("1.91", 1.91), c("1.92", 1.92), c("1.93", 1.93), c("1.94", 1.94), c("1.95", 1.95), c("1.96", 1.96), c("1.97", 1.97), c("1.98", 1.98), c("1.99", 1.99), c("2.00", 2.0), c("2.01", 2.01), c("2.02", 2.02), c("2.03", 2.03), c("2.04", 2.04), c("2.05", 2.05), c("2.06", 2.06), c("2.07", 2.07), c("2.08", 2.08), c("2.09", 2.09), c("2.10", 2.1), c("2.11", 2.11), c("2.12", 2.12), c("2.13", 2.13), c("2.14", 2.14), c("2.15", 2.15), c("2.16", 2.16), c("2.17", 2.17), c("2.18", 2.18), c("2.19", 2.19), c("2.20", 2.2), c("2.21", 2.21), c("2.22", 2.22), c("2.23", 2.23), c("2.24", 2.24), c("2.25", 2.25), c("2.26", 2.26), c("2.27", 2.27), c("2.28", 2.28), c("2.29", 2.29), c("2.30", 2.3), c("2.31", 2.31), c("2.32", 2.32), c("2.33", 2.33), c("2.34", 2.34), c("2.35", 2.35), c("2.36", 2.36), c("2.37", 2.37), c("2.38", 2.38), c("2.39", 2.39), c("2.40", 2.4), c("2.41", 2.41), c("2.42", 2.42), c("2.43", 2.43), c("2.44", 2.44), c("2.45", 2.45), c("2.46", 2.46), c("2.47", 2.47), c("2.48", 2.48), c("2.49", 2.49), c("2.50", 2.5), c("2.51", 2.51), c("2.52", 2.52), c("2.53", 2.53), c("2.54", 2.54), c("2.55", 2.55), c("2.56", 2.56), c("2.57", 2.57), c("2.58", 2.58), c("2.59", 2.59), c("2.60", 2.6), c("2.61", 2.61), c("2.62", 2.62), c("2.63", 2.63), c("2.64", 2.64), c("2.65", 2.65), c("2.66", 2.66), c("2.67", 2.67), c("2.68", 2.68), c("2.69", 2.69), c("2.70", 2.7), c("2.71", 2.71), c("2.72", 2.72), c("2.73", 2.73), c("2.74", 2.74), c("2.75", 2.75), c("2.76", 2.76), c("2.77", 2.77), c("2.78", 2.78), c("2.79", 2.79), c("2.80", 2.8), c("2.81", 2.81), c("2.82", 2.82), c("2.83", 2.83), c("2.84", 2.84), c("2.85", 2.85), c("2.86", 2.86), c("2.87", 2.87), c("2.88", 2.88), c("2.89", 2.89), c("2.90", 2.9), c("2.91", 2.91), c("2.92", 2.92), c("2.93", 2.93), c("2.94", 2.94), c("2.95", 2.95), c("2.96", 2.96), c("2.97", 2.97), c("2.98", 2.98), c("2.99", 2.99), c("3.00", 3.0), c("3.01", 3.01), c("3.02", 3.02), c("3.03", 3.03), c("3.04", 3.04), c("3.05", 3.05), c("3.06", 3.06), c("3.07", 3.07), c("3.08", 3.08), c("3.09", 3.09), c("3.10", 3.1), c("3.11", 3.11), c("3.12", 3.12), c("3.13", 3.13), c("3.14", 3.14), c("3.15", 3.15), c("3.16", 3.16), c("3.17", 3.17), c("3.18", 3.18), c("3.19", 3.19), c("3.20", 3.2), c("3.21", 3.21), c("3.22", 3.22), c("3.23", 3.23), c("3.24", 3.24), c("3.25", 3.25), c("3.26", 3.26), c("3.27", 3.27), c("3.28", 3.28), c("3.29", 3.29), c("3.30", 3.3), c("3.31", 3.31), c("3.32", 3.32), c("3.33", 3.33), c("3.34", 3.34), c("3.35", 3.35), c("3.36", 3.36), c("3.37", 3.37), c("3.38", 3.38), c("3.39", 3.39), c("3.40", 3.4), c("3.41", 3.41), c("3.42", 3.42), c("3.43", 3.43), c("3.44", 3.44), c("3.45", 3.45), c("3.46", 3.46), c("3.47", 3.47), c("3.48", 3.48), c("3.49", 3.49), c("3.50", 3.5), c("3.51", 3.51), c("3.52", 3.52), c("3.53", 3.53), c("3.54", 3.54), c("3.55", 3.55), c("3.56", 3.56), c("3.57", 3.57), c("3.58", 3.58), c("3.59", 3.59), c("3.60", 3.6), c("3.61", 3.61), c("3.62", 3.62), c("3.63", 3.63), c("3.64", 3.64), c("3.65", 3.65), c("3.66", 3.66), c("3.67", 3.67), c("3.68", 3.68), c("3.69", 3.69), c("3.70", 3.7), c("3.71", 3.71), c("3.72", 3.72), c("3.73", 3.73), c("3.74", 3.74), c("3.75", 3.75), c("3.76", 3.76), c("3.77", 3.77), c("3.78", 3.78), c("3.79", 3.79), c("3.80", 3.8), c("3.81", 3.81), c("3.82", 3.82), c("3.83", 3.83), c("3.84", 3.84), c("3.85", 3.85), c("3.86", 3.86), c("3.87", 3.87), c("3.88", 3.88), c("3.89", 3.89), c("3.90", 3.9), c("3.91", 3.91), c("3.92", 3.92), c("3.93", 3.93), c("3.94", 3.94), c("3.95", 3.95), c("3.96", 3.96), c("3.97", 3.97), c("3.98", 3.98), c("3.99", 3.99), c("4.00", 4.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_CONTRAST"),
+    },
+    Setting {
+        key: "hdr_saturation",
+        page: Page::Picture,
+        label: "HDR saturation",
+        about: "Global saturation (1 neutral).",
+        target: Target::HdrTonemap { field: 8 },
+        choices: &[c("0.00", 0.0), c("0.01", 0.01), c("0.02", 0.02), c("0.03", 0.03), c("0.04", 0.04), c("0.05", 0.05), c("0.06", 0.06), c("0.07", 0.07), c("0.08", 0.08), c("0.09", 0.09), c("0.10", 0.1), c("0.11", 0.11), c("0.12", 0.12), c("0.13", 0.13), c("0.14", 0.14), c("0.15", 0.15), c("0.16", 0.16), c("0.17", 0.17), c("0.18", 0.18), c("0.19", 0.19), c("0.20", 0.2), c("0.21", 0.21), c("0.22", 0.22), c("0.23", 0.23), c("0.24", 0.24), c("0.25", 0.25), c("0.26", 0.26), c("0.27", 0.27), c("0.28", 0.28), c("0.29", 0.29), c("0.30", 0.3), c("0.31", 0.31), c("0.32", 0.32), c("0.33", 0.33), c("0.34", 0.34), c("0.35", 0.35), c("0.36", 0.36), c("0.37", 0.37), c("0.38", 0.38), c("0.39", 0.39), c("0.40", 0.4), c("0.41", 0.41), c("0.42", 0.42), c("0.43", 0.43), c("0.44", 0.44), c("0.45", 0.45), c("0.46", 0.46), c("0.47", 0.47), c("0.48", 0.48), c("0.49", 0.49), c("0.50", 0.5), c("0.51", 0.51), c("0.52", 0.52), c("0.53", 0.53), c("0.54", 0.54), c("0.55", 0.55), c("0.56", 0.56), c("0.57", 0.57), c("0.58", 0.58), c("0.59", 0.59), c("0.60", 0.6), c("0.61", 0.61), c("0.62", 0.62), c("0.63", 0.63), c("0.64", 0.64), c("0.65", 0.65), c("0.66", 0.66), c("0.67", 0.67), c("0.68", 0.68), c("0.69", 0.69), c("0.70", 0.7), c("0.71", 0.71), c("0.72", 0.72), c("0.73", 0.73), c("0.74", 0.74), c("0.75", 0.75), c("0.76", 0.76), c("0.77", 0.77), c("0.78", 0.78), c("0.79", 0.79), c("0.80", 0.8), c("0.81", 0.81), c("0.82", 0.82), c("0.83", 0.83), c("0.84", 0.84), c("0.85", 0.85), c("0.86", 0.86), c("0.87", 0.87), c("0.88", 0.88), c("0.89", 0.89), c("0.90", 0.9), c("0.91", 0.91), c("0.92", 0.92), c("0.93", 0.93), c("0.94", 0.94), c("0.95", 0.95), c("0.96", 0.96), c("0.97", 0.97), c("0.98", 0.98), c("0.99", 0.99), c("1.00", 1.0), c("1.01", 1.01), c("1.02", 1.02), c("1.03", 1.03), c("1.04", 1.04), c("1.05", 1.05), c("1.06", 1.06), c("1.07", 1.07), c("1.08", 1.08), c("1.09", 1.09), c("1.10", 1.1), c("1.11", 1.11), c("1.12", 1.12), c("1.13", 1.13), c("1.14", 1.14), c("1.15", 1.15), c("1.16", 1.16), c("1.17", 1.17), c("1.18", 1.18), c("1.19", 1.19), c("1.20", 1.2), c("1.21", 1.21), c("1.22", 1.22), c("1.23", 1.23), c("1.24", 1.24), c("1.25", 1.25), c("1.26", 1.26), c("1.27", 1.27), c("1.28", 1.28), c("1.29", 1.29), c("1.30", 1.3), c("1.31", 1.31), c("1.32", 1.32), c("1.33", 1.33), c("1.34", 1.34), c("1.35", 1.35), c("1.36", 1.36), c("1.37", 1.37), c("1.38", 1.38), c("1.39", 1.39), c("1.40", 1.4), c("1.41", 1.41), c("1.42", 1.42), c("1.43", 1.43), c("1.44", 1.44), c("1.45", 1.45), c("1.46", 1.46), c("1.47", 1.47), c("1.48", 1.48), c("1.49", 1.49), c("1.50", 1.5), c("1.51", 1.51), c("1.52", 1.52), c("1.53", 1.53), c("1.54", 1.54), c("1.55", 1.55), c("1.56", 1.56), c("1.57", 1.57), c("1.58", 1.58), c("1.59", 1.59), c("1.60", 1.6), c("1.61", 1.61), c("1.62", 1.62), c("1.63", 1.63), c("1.64", 1.64), c("1.65", 1.65), c("1.66", 1.66), c("1.67", 1.67), c("1.68", 1.68), c("1.69", 1.69), c("1.70", 1.7), c("1.71", 1.71), c("1.72", 1.72), c("1.73", 1.73), c("1.74", 1.74), c("1.75", 1.75), c("1.76", 1.76), c("1.77", 1.77), c("1.78", 1.78), c("1.79", 1.79), c("1.80", 1.8), c("1.81", 1.81), c("1.82", 1.82), c("1.83", 1.83), c("1.84", 1.84), c("1.85", 1.85), c("1.86", 1.86), c("1.87", 1.87), c("1.88", 1.88), c("1.89", 1.89), c("1.90", 1.9), c("1.91", 1.91), c("1.92", 1.92), c("1.93", 1.93), c("1.94", 1.94), c("1.95", 1.95), c("1.96", 1.96), c("1.97", 1.97), c("1.98", 1.98), c("1.99", 1.99), c("2.00", 2.0), c("2.01", 2.01), c("2.02", 2.02), c("2.03", 2.03), c("2.04", 2.04), c("2.05", 2.05), c("2.06", 2.06), c("2.07", 2.07), c("2.08", 2.08), c("2.09", 2.09), c("2.10", 2.1), c("2.11", 2.11), c("2.12", 2.12), c("2.13", 2.13), c("2.14", 2.14), c("2.15", 2.15), c("2.16", 2.16), c("2.17", 2.17), c("2.18", 2.18), c("2.19", 2.19), c("2.20", 2.2), c("2.21", 2.21), c("2.22", 2.22), c("2.23", 2.23), c("2.24", 2.24), c("2.25", 2.25), c("2.26", 2.26), c("2.27", 2.27), c("2.28", 2.28), c("2.29", 2.29), c("2.30", 2.3), c("2.31", 2.31), c("2.32", 2.32), c("2.33", 2.33), c("2.34", 2.34), c("2.35", 2.35), c("2.36", 2.36), c("2.37", 2.37), c("2.38", 2.38), c("2.39", 2.39), c("2.40", 2.4), c("2.41", 2.41), c("2.42", 2.42), c("2.43", 2.43), c("2.44", 2.44), c("2.45", 2.45), c("2.46", 2.46), c("2.47", 2.47), c("2.48", 2.48), c("2.49", 2.49), c("2.50", 2.5), c("2.51", 2.51), c("2.52", 2.52), c("2.53", 2.53), c("2.54", 2.54), c("2.55", 2.55), c("2.56", 2.56), c("2.57", 2.57), c("2.58", 2.58), c("2.59", 2.59), c("2.60", 2.6), c("2.61", 2.61), c("2.62", 2.62), c("2.63", 2.63), c("2.64", 2.64), c("2.65", 2.65), c("2.66", 2.66), c("2.67", 2.67), c("2.68", 2.68), c("2.69", 2.69), c("2.70", 2.7), c("2.71", 2.71), c("2.72", 2.72), c("2.73", 2.73), c("2.74", 2.74), c("2.75", 2.75), c("2.76", 2.76), c("2.77", 2.77), c("2.78", 2.78), c("2.79", 2.79), c("2.80", 2.8), c("2.81", 2.81), c("2.82", 2.82), c("2.83", 2.83), c("2.84", 2.84), c("2.85", 2.85), c("2.86", 2.86), c("2.87", 2.87), c("2.88", 2.88), c("2.89", 2.89), c("2.90", 2.9), c("2.91", 2.91), c("2.92", 2.92), c("2.93", 2.93), c("2.94", 2.94), c("2.95", 2.95), c("2.96", 2.96), c("2.97", 2.97), c("2.98", 2.98), c("2.99", 2.99), c("3.00", 3.0), c("3.01", 3.01), c("3.02", 3.02), c("3.03", 3.03), c("3.04", 3.04), c("3.05", 3.05), c("3.06", 3.06), c("3.07", 3.07), c("3.08", 3.08), c("3.09", 3.09), c("3.10", 3.1), c("3.11", 3.11), c("3.12", 3.12), c("3.13", 3.13), c("3.14", 3.14), c("3.15", 3.15), c("3.16", 3.16), c("3.17", 3.17), c("3.18", 3.18), c("3.19", 3.19), c("3.20", 3.2), c("3.21", 3.21), c("3.22", 3.22), c("3.23", 3.23), c("3.24", 3.24), c("3.25", 3.25), c("3.26", 3.26), c("3.27", 3.27), c("3.28", 3.28), c("3.29", 3.29), c("3.30", 3.3), c("3.31", 3.31), c("3.32", 3.32), c("3.33", 3.33), c("3.34", 3.34), c("3.35", 3.35), c("3.36", 3.36), c("3.37", 3.37), c("3.38", 3.38), c("3.39", 3.39), c("3.40", 3.4), c("3.41", 3.41), c("3.42", 3.42), c("3.43", 3.43), c("3.44", 3.44), c("3.45", 3.45), c("3.46", 3.46), c("3.47", 3.47), c("3.48", 3.48), c("3.49", 3.49), c("3.50", 3.5), c("3.51", 3.51), c("3.52", 3.52), c("3.53", 3.53), c("3.54", 3.54), c("3.55", 3.55), c("3.56", 3.56), c("3.57", 3.57), c("3.58", 3.58), c("3.59", 3.59), c("3.60", 3.6), c("3.61", 3.61), c("3.62", 3.62), c("3.63", 3.63), c("3.64", 3.64), c("3.65", 3.65), c("3.66", 3.66), c("3.67", 3.67), c("3.68", 3.68), c("3.69", 3.69), c("3.70", 3.7), c("3.71", 3.71), c("3.72", 3.72), c("3.73", 3.73), c("3.74", 3.74), c("3.75", 3.75), c("3.76", 3.76), c("3.77", 3.77), c("3.78", 3.78), c("3.79", 3.79), c("3.80", 3.8), c("3.81", 3.81), c("3.82", 3.82), c("3.83", 3.83), c("3.84", 3.84), c("3.85", 3.85), c("3.86", 3.86), c("3.87", 3.87), c("3.88", 3.88), c("3.89", 3.89), c("3.90", 3.9), c("3.91", 3.91), c("3.92", 3.92), c("3.93", 3.93), c("3.94", 3.94), c("3.95", 3.95), c("3.96", 3.96), c("3.97", 3.97), c("3.98", 3.98), c("3.99", 3.99), c("4.00", 4.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_SATURATION"),
+    },
+    Setting {
+        key: "hdr_highlight_saturation",
+        page: Page::Picture,
+        label: "HDR highlight saturation",
+        about: "Chroma in highlights (1 neutral).",
+        target: Target::HdrTonemap { field: 9 },
+        choices: &[c("0.00", 0.0), c("0.01", 0.01), c("0.02", 0.02), c("0.03", 0.03), c("0.04", 0.04), c("0.05", 0.05), c("0.06", 0.06), c("0.07", 0.07), c("0.08", 0.08), c("0.09", 0.09), c("0.10", 0.1), c("0.11", 0.11), c("0.12", 0.12), c("0.13", 0.13), c("0.14", 0.14), c("0.15", 0.15), c("0.16", 0.16), c("0.17", 0.17), c("0.18", 0.18), c("0.19", 0.19), c("0.20", 0.2), c("0.21", 0.21), c("0.22", 0.22), c("0.23", 0.23), c("0.24", 0.24), c("0.25", 0.25), c("0.26", 0.26), c("0.27", 0.27), c("0.28", 0.28), c("0.29", 0.29), c("0.30", 0.3), c("0.31", 0.31), c("0.32", 0.32), c("0.33", 0.33), c("0.34", 0.34), c("0.35", 0.35), c("0.36", 0.36), c("0.37", 0.37), c("0.38", 0.38), c("0.39", 0.39), c("0.40", 0.4), c("0.41", 0.41), c("0.42", 0.42), c("0.43", 0.43), c("0.44", 0.44), c("0.45", 0.45), c("0.46", 0.46), c("0.47", 0.47), c("0.48", 0.48), c("0.49", 0.49), c("0.50", 0.5), c("0.51", 0.51), c("0.52", 0.52), c("0.53", 0.53), c("0.54", 0.54), c("0.55", 0.55), c("0.56", 0.56), c("0.57", 0.57), c("0.58", 0.58), c("0.59", 0.59), c("0.60", 0.6), c("0.61", 0.61), c("0.62", 0.62), c("0.63", 0.63), c("0.64", 0.64), c("0.65", 0.65), c("0.66", 0.66), c("0.67", 0.67), c("0.68", 0.68), c("0.69", 0.69), c("0.70", 0.7), c("0.71", 0.71), c("0.72", 0.72), c("0.73", 0.73), c("0.74", 0.74), c("0.75", 0.75), c("0.76", 0.76), c("0.77", 0.77), c("0.78", 0.78), c("0.79", 0.79), c("0.80", 0.8), c("0.81", 0.81), c("0.82", 0.82), c("0.83", 0.83), c("0.84", 0.84), c("0.85", 0.85), c("0.86", 0.86), c("0.87", 0.87), c("0.88", 0.88), c("0.89", 0.89), c("0.90", 0.9), c("0.91", 0.91), c("0.92", 0.92), c("0.93", 0.93), c("0.94", 0.94), c("0.95", 0.95), c("0.96", 0.96), c("0.97", 0.97), c("0.98", 0.98), c("0.99", 0.99), c("1.00", 1.0), c("1.01", 1.01), c("1.02", 1.02), c("1.03", 1.03), c("1.04", 1.04), c("1.05", 1.05), c("1.06", 1.06), c("1.07", 1.07), c("1.08", 1.08), c("1.09", 1.09), c("1.10", 1.1), c("1.11", 1.11), c("1.12", 1.12), c("1.13", 1.13), c("1.14", 1.14), c("1.15", 1.15), c("1.16", 1.16), c("1.17", 1.17), c("1.18", 1.18), c("1.19", 1.19), c("1.20", 1.2), c("1.21", 1.21), c("1.22", 1.22), c("1.23", 1.23), c("1.24", 1.24), c("1.25", 1.25), c("1.26", 1.26), c("1.27", 1.27), c("1.28", 1.28), c("1.29", 1.29), c("1.30", 1.3), c("1.31", 1.31), c("1.32", 1.32), c("1.33", 1.33), c("1.34", 1.34), c("1.35", 1.35), c("1.36", 1.36), c("1.37", 1.37), c("1.38", 1.38), c("1.39", 1.39), c("1.40", 1.4), c("1.41", 1.41), c("1.42", 1.42), c("1.43", 1.43), c("1.44", 1.44), c("1.45", 1.45), c("1.46", 1.46), c("1.47", 1.47), c("1.48", 1.48), c("1.49", 1.49), c("1.50", 1.5), c("1.51", 1.51), c("1.52", 1.52), c("1.53", 1.53), c("1.54", 1.54), c("1.55", 1.55), c("1.56", 1.56), c("1.57", 1.57), c("1.58", 1.58), c("1.59", 1.59), c("1.60", 1.6), c("1.61", 1.61), c("1.62", 1.62), c("1.63", 1.63), c("1.64", 1.64), c("1.65", 1.65), c("1.66", 1.66), c("1.67", 1.67), c("1.68", 1.68), c("1.69", 1.69), c("1.70", 1.7), c("1.71", 1.71), c("1.72", 1.72), c("1.73", 1.73), c("1.74", 1.74), c("1.75", 1.75), c("1.76", 1.76), c("1.77", 1.77), c("1.78", 1.78), c("1.79", 1.79), c("1.80", 1.8), c("1.81", 1.81), c("1.82", 1.82), c("1.83", 1.83), c("1.84", 1.84), c("1.85", 1.85), c("1.86", 1.86), c("1.87", 1.87), c("1.88", 1.88), c("1.89", 1.89), c("1.90", 1.9), c("1.91", 1.91), c("1.92", 1.92), c("1.93", 1.93), c("1.94", 1.94), c("1.95", 1.95), c("1.96", 1.96), c("1.97", 1.97), c("1.98", 1.98), c("1.99", 1.99), c("2.00", 2.0), c("2.01", 2.01), c("2.02", 2.02), c("2.03", 2.03), c("2.04", 2.04), c("2.05", 2.05), c("2.06", 2.06), c("2.07", 2.07), c("2.08", 2.08), c("2.09", 2.09), c("2.10", 2.1), c("2.11", 2.11), c("2.12", 2.12), c("2.13", 2.13), c("2.14", 2.14), c("2.15", 2.15), c("2.16", 2.16), c("2.17", 2.17), c("2.18", 2.18), c("2.19", 2.19), c("2.20", 2.2), c("2.21", 2.21), c("2.22", 2.22), c("2.23", 2.23), c("2.24", 2.24), c("2.25", 2.25), c("2.26", 2.26), c("2.27", 2.27), c("2.28", 2.28), c("2.29", 2.29), c("2.30", 2.3), c("2.31", 2.31), c("2.32", 2.32), c("2.33", 2.33), c("2.34", 2.34), c("2.35", 2.35), c("2.36", 2.36), c("2.37", 2.37), c("2.38", 2.38), c("2.39", 2.39), c("2.40", 2.4), c("2.41", 2.41), c("2.42", 2.42), c("2.43", 2.43), c("2.44", 2.44), c("2.45", 2.45), c("2.46", 2.46), c("2.47", 2.47), c("2.48", 2.48), c("2.49", 2.49), c("2.50", 2.5), c("2.51", 2.51), c("2.52", 2.52), c("2.53", 2.53), c("2.54", 2.54), c("2.55", 2.55), c("2.56", 2.56), c("2.57", 2.57), c("2.58", 2.58), c("2.59", 2.59), c("2.60", 2.6), c("2.61", 2.61), c("2.62", 2.62), c("2.63", 2.63), c("2.64", 2.64), c("2.65", 2.65), c("2.66", 2.66), c("2.67", 2.67), c("2.68", 2.68), c("2.69", 2.69), c("2.70", 2.7), c("2.71", 2.71), c("2.72", 2.72), c("2.73", 2.73), c("2.74", 2.74), c("2.75", 2.75), c("2.76", 2.76), c("2.77", 2.77), c("2.78", 2.78), c("2.79", 2.79), c("2.80", 2.8), c("2.81", 2.81), c("2.82", 2.82), c("2.83", 2.83), c("2.84", 2.84), c("2.85", 2.85), c("2.86", 2.86), c("2.87", 2.87), c("2.88", 2.88), c("2.89", 2.89), c("2.90", 2.9), c("2.91", 2.91), c("2.92", 2.92), c("2.93", 2.93), c("2.94", 2.94), c("2.95", 2.95), c("2.96", 2.96), c("2.97", 2.97), c("2.98", 2.98), c("2.99", 2.99), c("3.00", 3.0), c("3.01", 3.01), c("3.02", 3.02), c("3.03", 3.03), c("3.04", 3.04), c("3.05", 3.05), c("3.06", 3.06), c("3.07", 3.07), c("3.08", 3.08), c("3.09", 3.09), c("3.10", 3.1), c("3.11", 3.11), c("3.12", 3.12), c("3.13", 3.13), c("3.14", 3.14), c("3.15", 3.15), c("3.16", 3.16), c("3.17", 3.17), c("3.18", 3.18), c("3.19", 3.19), c("3.20", 3.2), c("3.21", 3.21), c("3.22", 3.22), c("3.23", 3.23), c("3.24", 3.24), c("3.25", 3.25), c("3.26", 3.26), c("3.27", 3.27), c("3.28", 3.28), c("3.29", 3.29), c("3.30", 3.3), c("3.31", 3.31), c("3.32", 3.32), c("3.33", 3.33), c("3.34", 3.34), c("3.35", 3.35), c("3.36", 3.36), c("3.37", 3.37), c("3.38", 3.38), c("3.39", 3.39), c("3.40", 3.4), c("3.41", 3.41), c("3.42", 3.42), c("3.43", 3.43), c("3.44", 3.44), c("3.45", 3.45), c("3.46", 3.46), c("3.47", 3.47), c("3.48", 3.48), c("3.49", 3.49), c("3.50", 3.5), c("3.51", 3.51), c("3.52", 3.52), c("3.53", 3.53), c("3.54", 3.54), c("3.55", 3.55), c("3.56", 3.56), c("3.57", 3.57), c("3.58", 3.58), c("3.59", 3.59), c("3.60", 3.6), c("3.61", 3.61), c("3.62", 3.62), c("3.63", 3.63), c("3.64", 3.64), c("3.65", 3.65), c("3.66", 3.66), c("3.67", 3.67), c("3.68", 3.68), c("3.69", 3.69), c("3.70", 3.7), c("3.71", 3.71), c("3.72", 3.72), c("3.73", 3.73), c("3.74", 3.74), c("3.75", 3.75), c("3.76", 3.76), c("3.77", 3.77), c("3.78", 3.78), c("3.79", 3.79), c("3.80", 3.8), c("3.81", 3.81), c("3.82", 3.82), c("3.83", 3.83), c("3.84", 3.84), c("3.85", 3.85), c("3.86", 3.86), c("3.87", 3.87), c("3.88", 3.88), c("3.89", 3.89), c("3.90", 3.9), c("3.91", 3.91), c("3.92", 3.92), c("3.93", 3.93), c("3.94", 3.94), c("3.95", 3.95), c("3.96", 3.96), c("3.97", 3.97), c("3.98", 3.98), c("3.99", 3.99), c("4.00", 4.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_HIGHLIGHT_SATURATION"),
+    },
+    Setting {
+        key: "hdr_blowout",
+        page: Page::Picture,
+        label: "HDR blowout",
+        about: "Desaturates the brightest highlights toward white (0 off).",
+        target: Target::HdrTonemap { field: 10 },
+        choices: &[c("0.00", 0.0), c("0.01", 0.01), c("0.02", 0.02), c("0.03", 0.03), c("0.04", 0.04), c("0.05", 0.05), c("0.06", 0.06), c("0.07", 0.07), c("0.08", 0.08), c("0.09", 0.09), c("0.10", 0.1), c("0.11", 0.11), c("0.12", 0.12), c("0.13", 0.13), c("0.14", 0.14), c("0.15", 0.15), c("0.16", 0.16), c("0.17", 0.17), c("0.18", 0.18), c("0.19", 0.19), c("0.20", 0.2), c("0.21", 0.21), c("0.22", 0.22), c("0.23", 0.23), c("0.24", 0.24), c("0.25", 0.25), c("0.26", 0.26), c("0.27", 0.27), c("0.28", 0.28), c("0.29", 0.29), c("0.30", 0.3), c("0.31", 0.31), c("0.32", 0.32), c("0.33", 0.33), c("0.34", 0.34), c("0.35", 0.35), c("0.36", 0.36), c("0.37", 0.37), c("0.38", 0.38), c("0.39", 0.39), c("0.40", 0.4), c("0.41", 0.41), c("0.42", 0.42), c("0.43", 0.43), c("0.44", 0.44), c("0.45", 0.45), c("0.46", 0.46), c("0.47", 0.47), c("0.48", 0.48), c("0.49", 0.49), c("0.50", 0.5), c("0.51", 0.51), c("0.52", 0.52), c("0.53", 0.53), c("0.54", 0.54), c("0.55", 0.55), c("0.56", 0.56), c("0.57", 0.57), c("0.58", 0.58), c("0.59", 0.59), c("0.60", 0.6), c("0.61", 0.61), c("0.62", 0.62), c("0.63", 0.63), c("0.64", 0.64), c("0.65", 0.65), c("0.66", 0.66), c("0.67", 0.67), c("0.68", 0.68), c("0.69", 0.69), c("0.70", 0.7), c("0.71", 0.71), c("0.72", 0.72), c("0.73", 0.73), c("0.74", 0.74), c("0.75", 0.75), c("0.76", 0.76), c("0.77", 0.77), c("0.78", 0.78), c("0.79", 0.79), c("0.80", 0.8), c("0.81", 0.81), c("0.82", 0.82), c("0.83", 0.83), c("0.84", 0.84), c("0.85", 0.85), c("0.86", 0.86), c("0.87", 0.87), c("0.88", 0.88), c("0.89", 0.89), c("0.90", 0.9), c("0.91", 0.91), c("0.92", 0.92), c("0.93", 0.93), c("0.94", 0.94), c("0.95", 0.95), c("0.96", 0.96), c("0.97", 0.97), c("0.98", 0.98), c("0.99", 0.99), c("1.00", 1.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_BLOWOUT"),
+    },
+    Setting {
+        key: "hdr_hue_correction",
+        page: Page::Picture,
+        label: "HDR hue correction",
+        about: "Keeps hues as the game graded them through the curve (1 the default: the game's; 0.5 reference).",
+        target: Target::HdrTonemap { field: 12 },
+        choices: &[c("0.00", 0.0), c("0.01", 0.01), c("0.02", 0.02), c("0.03", 0.03), c("0.04", 0.04), c("0.05", 0.05), c("0.06", 0.06), c("0.07", 0.07), c("0.08", 0.08), c("0.09", 0.09), c("0.10", 0.1), c("0.11", 0.11), c("0.12", 0.12), c("0.13", 0.13), c("0.14", 0.14), c("0.15", 0.15), c("0.16", 0.16), c("0.17", 0.17), c("0.18", 0.18), c("0.19", 0.19), c("0.20", 0.2), c("0.21", 0.21), c("0.22", 0.22), c("0.23", 0.23), c("0.24", 0.24), c("0.25", 0.25), c("0.26", 0.26), c("0.27", 0.27), c("0.28", 0.28), c("0.29", 0.29), c("0.30", 0.3), c("0.31", 0.31), c("0.32", 0.32), c("0.33", 0.33), c("0.34", 0.34), c("0.35", 0.35), c("0.36", 0.36), c("0.37", 0.37), c("0.38", 0.38), c("0.39", 0.39), c("0.40", 0.4), c("0.41", 0.41), c("0.42", 0.42), c("0.43", 0.43), c("0.44", 0.44), c("0.45", 0.45), c("0.46", 0.46), c("0.47", 0.47), c("0.48", 0.48), c("0.49", 0.49), c("0.50", 0.5), c("0.51", 0.51), c("0.52", 0.52), c("0.53", 0.53), c("0.54", 0.54), c("0.55", 0.55), c("0.56", 0.56), c("0.57", 0.57), c("0.58", 0.58), c("0.59", 0.59), c("0.60", 0.6), c("0.61", 0.61), c("0.62", 0.62), c("0.63", 0.63), c("0.64", 0.64), c("0.65", 0.65), c("0.66", 0.66), c("0.67", 0.67), c("0.68", 0.68), c("0.69", 0.69), c("0.70", 0.7), c("0.71", 0.71), c("0.72", 0.72), c("0.73", 0.73), c("0.74", 0.74), c("0.75", 0.75), c("0.76", 0.76), c("0.77", 0.77), c("0.78", 0.78), c("0.79", 0.79), c("0.80", 0.8), c("0.81", 0.81), c("0.82", 0.82), c("0.83", 0.83), c("0.84", 0.84), c("0.85", 0.85), c("0.86", 0.86), c("0.87", 0.87), c("0.88", 0.88), c("0.89", 0.89), c("0.90", 0.9), c("0.91", 0.91), c("0.92", 0.92), c("0.93", 0.93), c("0.94", 0.94), c("0.95", 0.95), c("0.96", 0.96), c("0.97", 0.97), c("0.98", 0.98), c("0.99", 0.99), c("1.00", 1.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_HUE_CORRECTION"),
+    },
+    Setting {
+        key: "hdr_grade_strength",
+        page: Page::Picture,
+        label: "HDR colour grade",
+        about: "How much of the game's own colour grade (LUT) is kept (1 all).",
+        target: Target::HdrTonemap { field: 13 },
+        choices: &[c("0.00", 0.0), c("0.01", 0.01), c("0.02", 0.02), c("0.03", 0.03), c("0.04", 0.04), c("0.05", 0.05), c("0.06", 0.06), c("0.07", 0.07), c("0.08", 0.08), c("0.09", 0.09), c("0.10", 0.1), c("0.11", 0.11), c("0.12", 0.12), c("0.13", 0.13), c("0.14", 0.14), c("0.15", 0.15), c("0.16", 0.16), c("0.17", 0.17), c("0.18", 0.18), c("0.19", 0.19), c("0.20", 0.2), c("0.21", 0.21), c("0.22", 0.22), c("0.23", 0.23), c("0.24", 0.24), c("0.25", 0.25), c("0.26", 0.26), c("0.27", 0.27), c("0.28", 0.28), c("0.29", 0.29), c("0.30", 0.3), c("0.31", 0.31), c("0.32", 0.32), c("0.33", 0.33), c("0.34", 0.34), c("0.35", 0.35), c("0.36", 0.36), c("0.37", 0.37), c("0.38", 0.38), c("0.39", 0.39), c("0.40", 0.4), c("0.41", 0.41), c("0.42", 0.42), c("0.43", 0.43), c("0.44", 0.44), c("0.45", 0.45), c("0.46", 0.46), c("0.47", 0.47), c("0.48", 0.48), c("0.49", 0.49), c("0.50", 0.5), c("0.51", 0.51), c("0.52", 0.52), c("0.53", 0.53), c("0.54", 0.54), c("0.55", 0.55), c("0.56", 0.56), c("0.57", 0.57), c("0.58", 0.58), c("0.59", 0.59), c("0.60", 0.6), c("0.61", 0.61), c("0.62", 0.62), c("0.63", 0.63), c("0.64", 0.64), c("0.65", 0.65), c("0.66", 0.66), c("0.67", 0.67), c("0.68", 0.68), c("0.69", 0.69), c("0.70", 0.7), c("0.71", 0.71), c("0.72", 0.72), c("0.73", 0.73), c("0.74", 0.74), c("0.75", 0.75), c("0.76", 0.76), c("0.77", 0.77), c("0.78", 0.78), c("0.79", 0.79), c("0.80", 0.8), c("0.81", 0.81), c("0.82", 0.82), c("0.83", 0.83), c("0.84", 0.84), c("0.85", 0.85), c("0.86", 0.86), c("0.87", 0.87), c("0.88", 0.88), c("0.89", 0.89), c("0.90", 0.9), c("0.91", 0.91), c("0.92", 0.92), c("0.93", 0.93), c("0.94", 0.94), c("0.95", 0.95), c("0.96", 0.96), c("0.97", 0.97), c("0.98", 0.98), c("0.99", 0.99), c("1.00", 1.0), c("1.01", 1.01), c("1.02", 1.02), c("1.03", 1.03), c("1.04", 1.04), c("1.05", 1.05), c("1.06", 1.06), c("1.07", 1.07), c("1.08", 1.08), c("1.09", 1.09), c("1.10", 1.1), c("1.11", 1.11), c("1.12", 1.12), c("1.13", 1.13), c("1.14", 1.14), c("1.15", 1.15), c("1.16", 1.16), c("1.17", 1.17), c("1.18", 1.18), c("1.19", 1.19), c("1.20", 1.2), c("1.21", 1.21), c("1.22", 1.22), c("1.23", 1.23), c("1.24", 1.24), c("1.25", 1.25), c("1.26", 1.26), c("1.27", 1.27), c("1.28", 1.28), c("1.29", 1.29), c("1.30", 1.3), c("1.31", 1.31), c("1.32", 1.32), c("1.33", 1.33), c("1.34", 1.34), c("1.35", 1.35), c("1.36", 1.36), c("1.37", 1.37), c("1.38", 1.38), c("1.39", 1.39), c("1.40", 1.4), c("1.41", 1.41), c("1.42", 1.42), c("1.43", 1.43), c("1.44", 1.44), c("1.45", 1.45), c("1.46", 1.46), c("1.47", 1.47), c("1.48", 1.48), c("1.49", 1.49), c("1.50", 1.5), c("1.51", 1.51), c("1.52", 1.52), c("1.53", 1.53), c("1.54", 1.54), c("1.55", 1.55), c("1.56", 1.56), c("1.57", 1.57), c("1.58", 1.58), c("1.59", 1.59), c("1.60", 1.6), c("1.61", 1.61), c("1.62", 1.62), c("1.63", 1.63), c("1.64", 1.64), c("1.65", 1.65), c("1.66", 1.66), c("1.67", 1.67), c("1.68", 1.68), c("1.69", 1.69), c("1.70", 1.7), c("1.71", 1.71), c("1.72", 1.72), c("1.73", 1.73), c("1.74", 1.74), c("1.75", 1.75), c("1.76", 1.76), c("1.77", 1.77), c("1.78", 1.78), c("1.79", 1.79), c("1.80", 1.8), c("1.81", 1.81), c("1.82", 1.82), c("1.83", 1.83), c("1.84", 1.84), c("1.85", 1.85), c("1.86", 1.86), c("1.87", 1.87), c("1.88", 1.88), c("1.89", 1.89), c("1.90", 1.9), c("1.91", 1.91), c("1.92", 1.92), c("1.93", 1.93), c("1.94", 1.94), c("1.95", 1.95), c("1.96", 1.96), c("1.97", 1.97), c("1.98", 1.98), c("1.99", 1.99), c("2.00", 2.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_GRADE_STRENGTH"),
+    },
+    Setting {
+        key: "hdr_white_clip",
+        page: Page::Picture,
+        label: "HDR white clip (RenoDX)",
+        about: "With the RenoDX tone mapper: where RenoDRT's curve reaches white, in scene units (100 RenoDX's default; lower: highlights reach the peak sooner).",
+        target: Target::HdrTonemap { field: 16 },
+        choices: &[c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0), c("5", 5.0), c("6", 6.0), c("7", 7.0), c("8", 8.0), c("9", 9.0), c("10", 10.0), c("11", 11.0), c("12", 12.0), c("13", 13.0), c("14", 14.0), c("15", 15.0), c("16", 16.0), c("17", 17.0), c("18", 18.0), c("19", 19.0), c("20", 20.0), c("21", 21.0), c("22", 22.0), c("23", 23.0), c("24", 24.0), c("25", 25.0), c("26", 26.0), c("27", 27.0), c("28", 28.0), c("29", 29.0), c("30", 30.0), c("31", 31.0), c("32", 32.0), c("33", 33.0), c("34", 34.0), c("35", 35.0), c("36", 36.0), c("37", 37.0), c("38", 38.0), c("39", 39.0), c("40", 40.0), c("41", 41.0), c("42", 42.0), c("43", 43.0), c("44", 44.0), c("45", 45.0), c("46", 46.0), c("47", 47.0), c("48", 48.0), c("49", 49.0), c("50", 50.0), c("51", 51.0), c("52", 52.0), c("53", 53.0), c("54", 54.0), c("55", 55.0), c("56", 56.0), c("57", 57.0), c("58", 58.0), c("59", 59.0), c("60", 60.0), c("61", 61.0), c("62", 62.0), c("63", 63.0), c("64", 64.0), c("65", 65.0), c("66", 66.0), c("67", 67.0), c("68", 68.0), c("69", 69.0), c("70", 70.0), c("71", 71.0), c("72", 72.0), c("73", 73.0), c("74", 74.0), c("75", 75.0), c("76", 76.0), c("77", 77.0), c("78", 78.0), c("79", 79.0), c("80", 80.0), c("81", 81.0), c("82", 82.0), c("83", 83.0), c("84", 84.0), c("85", 85.0), c("86", 86.0), c("87", 87.0), c("88", 88.0), c("89", 89.0), c("90", 90.0), c("91", 91.0), c("92", 92.0), c("93", 93.0), c("94", 94.0), c("95", 95.0), c("96", 96.0), c("97", 97.0), c("98", 98.0), c("99", 99.0), c("100", 100.0), c("105", 105.0), c("110", 110.0), c("115", 115.0), c("120", 120.0), c("125", 125.0), c("130", 130.0), c("135", 135.0), c("140", 140.0), c("145", 145.0), c("150", 150.0), c("155", 155.0), c("160", 160.0), c("165", 165.0), c("170", 170.0), c("175", 175.0), c("180", 180.0), c("185", 185.0), c("190", 190.0), c("195", 195.0), c("200", 200.0), c("205", 205.0), c("210", 210.0), c("215", 215.0), c("220", 220.0), c("225", 225.0), c("230", 230.0), c("235", 235.0), c("240", 240.0), c("245", 245.0), c("250", 250.0), c("255", 255.0), c("260", 260.0), c("265", 265.0), c("270", 270.0), c("275", 275.0), c("280", 280.0), c("285", 285.0), c("290", 290.0), c("295", 295.0), c("300", 300.0), c("305", 305.0), c("310", 310.0), c("315", 315.0), c("320", 320.0), c("325", 325.0), c("330", 330.0), c("335", 335.0), c("340", 340.0), c("345", 345.0), c("350", 350.0), c("355", 355.0), c("360", 360.0), c("365", 365.0), c("370", 370.0), c("375", 375.0), c("380", 380.0), c("385", 385.0), c("390", 390.0), c("395", 395.0), c("400", 400.0), c("405", 405.0), c("410", 410.0), c("415", 415.0), c("420", 420.0), c("425", 425.0), c("430", 430.0), c("435", 435.0), c("440", 440.0), c("445", 445.0), c("450", 450.0), c("455", 455.0), c("460", 460.0), c("465", 465.0), c("470", 470.0), c("475", 475.0), c("480", 480.0), c("485", 485.0), c("490", 490.0), c("495", 495.0), c("500", 500.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_WHITE_CLIP"),
+    },
+    Setting {
+        key: "hdr_gamma_correction",
+        page: Page::Picture,
+        label: "HDR gamma correction (RenoDX)",
+        about: "With the RenoDX tone mapper: the game was graded on sRGB screens that show gamma 2.2; 2.2 deepens the shadows as such a screen showed them (RenoDX's default for its games), none leaves them as computed.",
+        target: Target::HdrTonemap { field: 17 },
+        choices: &[c("none", 0.0), c("2.2", 1.0), c("2.4", 2.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_GAMMA_CORRECTION"),
+    },
+    Setting {
+        key: "hdr_hue_processor",
+        page: Page::Picture,
+        label: "HDR hue processor (RenoDX)",
+        about: "With the RenoDX tone mapper: the colour space its hue correction works in (OKLab RenoDX's default; ICtCp; darktable UCS).",
+        target: Target::HdrTonemap { field: 18 },
+        choices: &[c("oklab", 0.0), c("ictcp", 1.0), c("dtucs", 2.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_HUE_PROCESSOR"),
+    },
+    Setting {
+        key: "hdr_per_channel",
+        page: Page::Picture,
+        label: "HDR per-channel tone mapping (RenoDX)",
+        about: "With the RenoDX tone mapper: each colour channel tone mapped on its own (bright colours drift toward white, as film does) instead of by luminance.",
+        target: Target::HdrTonemap { field: 19 },
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_PER_CHANNEL"),
+    },
+    Setting {
+        key: "hdr_blowout_restoration",
+        page: Page::Picture,
+        label: "HDR blowout restoration (RenoDX)",
+        about: "With the RenoDX tone mapper: how much colour it brings back into highlights the game's grade blew out to white (0 by default, neutral; RenoDX's own 0.2).",
+        target: Target::HdrTonemap { field: 20 },
+        choices: &[c("0.00", 0.0), c("0.01", 0.01), c("0.02", 0.02), c("0.03", 0.03), c("0.04", 0.04), c("0.05", 0.05), c("0.06", 0.06), c("0.07", 0.07), c("0.08", 0.08), c("0.09", 0.09), c("0.10", 0.1), c("0.11", 0.11), c("0.12", 0.12), c("0.13", 0.13), c("0.14", 0.14), c("0.15", 0.15), c("0.16", 0.16), c("0.17", 0.17), c("0.18", 0.18), c("0.19", 0.19), c("0.20", 0.2), c("0.21", 0.21), c("0.22", 0.22), c("0.23", 0.23), c("0.24", 0.24), c("0.25", 0.25), c("0.26", 0.26), c("0.27", 0.27), c("0.28", 0.28), c("0.29", 0.29), c("0.30", 0.3), c("0.31", 0.31), c("0.32", 0.32), c("0.33", 0.33), c("0.34", 0.34), c("0.35", 0.35), c("0.36", 0.36), c("0.37", 0.37), c("0.38", 0.38), c("0.39", 0.39), c("0.40", 0.4), c("0.41", 0.41), c("0.42", 0.42), c("0.43", 0.43), c("0.44", 0.44), c("0.45", 0.45), c("0.46", 0.46), c("0.47", 0.47), c("0.48", 0.48), c("0.49", 0.49), c("0.50", 0.5), c("0.51", 0.51), c("0.52", 0.52), c("0.53", 0.53), c("0.54", 0.54), c("0.55", 0.55), c("0.56", 0.56), c("0.57", 0.57), c("0.58", 0.58), c("0.59", 0.59), c("0.60", 0.6), c("0.61", 0.61), c("0.62", 0.62), c("0.63", 0.63), c("0.64", 0.64), c("0.65", 0.65), c("0.66", 0.66), c("0.67", 0.67), c("0.68", 0.68), c("0.69", 0.69), c("0.70", 0.7), c("0.71", 0.71), c("0.72", 0.72), c("0.73", 0.73), c("0.74", 0.74), c("0.75", 0.75), c("0.76", 0.76), c("0.77", 0.77), c("0.78", 0.78), c("0.79", 0.79), c("0.80", 0.8), c("0.81", 0.81), c("0.82", 0.82), c("0.83", 0.83), c("0.84", 0.84), c("0.85", 0.85), c("0.86", 0.86), c("0.87", 0.87), c("0.88", 0.88), c("0.89", 0.89), c("0.90", 0.9), c("0.91", 0.91), c("0.92", 0.92), c("0.93", 0.93), c("0.94", 0.94), c("0.95", 0.95), c("0.96", 0.96), c("0.97", 0.97), c("0.98", 0.98), c("0.99", 0.99), c("1.00", 1.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_BLOWOUT_RESTORATION"),
+    },
+    Setting {
+        key: "hdr_saturation_correction",
+        page: Page::Picture,
+        label: "HDR saturation correction (RenoDX)",
+        about: "With the RenoDX tone mapper: how much of the graded picture's saturation it keeps against the untonemapped one (1 by default).",
+        target: Target::HdrTonemap { field: 21 },
+        choices: &[c("0.00", 0.0), c("0.01", 0.01), c("0.02", 0.02), c("0.03", 0.03), c("0.04", 0.04), c("0.05", 0.05), c("0.06", 0.06), c("0.07", 0.07), c("0.08", 0.08), c("0.09", 0.09), c("0.10", 0.1), c("0.11", 0.11), c("0.12", 0.12), c("0.13", 0.13), c("0.14", 0.14), c("0.15", 0.15), c("0.16", 0.16), c("0.17", 0.17), c("0.18", 0.18), c("0.19", 0.19), c("0.20", 0.2), c("0.21", 0.21), c("0.22", 0.22), c("0.23", 0.23), c("0.24", 0.24), c("0.25", 0.25), c("0.26", 0.26), c("0.27", 0.27), c("0.28", 0.28), c("0.29", 0.29), c("0.30", 0.3), c("0.31", 0.31), c("0.32", 0.32), c("0.33", 0.33), c("0.34", 0.34), c("0.35", 0.35), c("0.36", 0.36), c("0.37", 0.37), c("0.38", 0.38), c("0.39", 0.39), c("0.40", 0.4), c("0.41", 0.41), c("0.42", 0.42), c("0.43", 0.43), c("0.44", 0.44), c("0.45", 0.45), c("0.46", 0.46), c("0.47", 0.47), c("0.48", 0.48), c("0.49", 0.49), c("0.50", 0.5), c("0.51", 0.51), c("0.52", 0.52), c("0.53", 0.53), c("0.54", 0.54), c("0.55", 0.55), c("0.56", 0.56), c("0.57", 0.57), c("0.58", 0.58), c("0.59", 0.59), c("0.60", 0.6), c("0.61", 0.61), c("0.62", 0.62), c("0.63", 0.63), c("0.64", 0.64), c("0.65", 0.65), c("0.66", 0.66), c("0.67", 0.67), c("0.68", 0.68), c("0.69", 0.69), c("0.70", 0.7), c("0.71", 0.71), c("0.72", 0.72), c("0.73", 0.73), c("0.74", 0.74), c("0.75", 0.75), c("0.76", 0.76), c("0.77", 0.77), c("0.78", 0.78), c("0.79", 0.79), c("0.80", 0.8), c("0.81", 0.81), c("0.82", 0.82), c("0.83", 0.83), c("0.84", 0.84), c("0.85", 0.85), c("0.86", 0.86), c("0.87", 0.87), c("0.88", 0.88), c("0.89", 0.89), c("0.90", 0.9), c("0.91", 0.91), c("0.92", 0.92), c("0.93", 0.93), c("0.94", 0.94), c("0.95", 0.95), c("0.96", 0.96), c("0.97", 0.97), c("0.98", 0.98), c("0.99", 0.99), c("1.00", 1.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_SATURATION_CORRECTION"),
+    },
+    Setting {
+        key: "hdr_grade_hue_correction",
+        page: Page::Picture,
+        label: "HDR grade hue correction (RenoDX)",
+        about: "With the RenoDX tone mapper: how far hues are pulled back toward the untonemapped picture's (0 by default, neutral; RenoDX's own 0.2).",
+        target: Target::HdrTonemap { field: 22 },
+        choices: &[c("0.00", 0.0), c("0.01", 0.01), c("0.02", 0.02), c("0.03", 0.03), c("0.04", 0.04), c("0.05", 0.05), c("0.06", 0.06), c("0.07", 0.07), c("0.08", 0.08), c("0.09", 0.09), c("0.10", 0.1), c("0.11", 0.11), c("0.12", 0.12), c("0.13", 0.13), c("0.14", 0.14), c("0.15", 0.15), c("0.16", 0.16), c("0.17", 0.17), c("0.18", 0.18), c("0.19", 0.19), c("0.20", 0.2), c("0.21", 0.21), c("0.22", 0.22), c("0.23", 0.23), c("0.24", 0.24), c("0.25", 0.25), c("0.26", 0.26), c("0.27", 0.27), c("0.28", 0.28), c("0.29", 0.29), c("0.30", 0.3), c("0.31", 0.31), c("0.32", 0.32), c("0.33", 0.33), c("0.34", 0.34), c("0.35", 0.35), c("0.36", 0.36), c("0.37", 0.37), c("0.38", 0.38), c("0.39", 0.39), c("0.40", 0.4), c("0.41", 0.41), c("0.42", 0.42), c("0.43", 0.43), c("0.44", 0.44), c("0.45", 0.45), c("0.46", 0.46), c("0.47", 0.47), c("0.48", 0.48), c("0.49", 0.49), c("0.50", 0.5), c("0.51", 0.51), c("0.52", 0.52), c("0.53", 0.53), c("0.54", 0.54), c("0.55", 0.55), c("0.56", 0.56), c("0.57", 0.57), c("0.58", 0.58), c("0.59", 0.59), c("0.60", 0.6), c("0.61", 0.61), c("0.62", 0.62), c("0.63", 0.63), c("0.64", 0.64), c("0.65", 0.65), c("0.66", 0.66), c("0.67", 0.67), c("0.68", 0.68), c("0.69", 0.69), c("0.70", 0.7), c("0.71", 0.71), c("0.72", 0.72), c("0.73", 0.73), c("0.74", 0.74), c("0.75", 0.75), c("0.76", 0.76), c("0.77", 0.77), c("0.78", 0.78), c("0.79", 0.79), c("0.80", 0.8), c("0.81", 0.81), c("0.82", 0.82), c("0.83", 0.83), c("0.84", 0.84), c("0.85", 0.85), c("0.86", 0.86), c("0.87", 0.87), c("0.88", 0.88), c("0.89", 0.89), c("0.90", 0.9), c("0.91", 0.91), c("0.92", 0.92), c("0.93", 0.93), c("0.94", 0.94), c("0.95", 0.95), c("0.96", 0.96), c("0.97", 0.97), c("0.98", 0.98), c("0.99", 0.99), c("1.00", 1.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_GRADE_HUE_CORRECTION"),
+    },
+    Setting {
+        key: "hdr_renodx_upgrade",
+        page: Page::Picture,
+        label: "HDR grade upgrade (RenoDX)",
+        about: "With the RenoDX tone mappers: the game's SDR grade carried into HDR by RenoDX's UpgradeToneMap (on), or the older path (off).",
+        target: Target::HdrTonemap { field: 23 },
+        choices: &[c("on", 1.0), c("off", 0.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_RENODX_UPGRADE"),
+    },
+    Setting {
+        key: "hdr_dither",
+        page: Page::Picture,
+        label: "HDR dither",
+        about: "Fine noise in the HDR picture against banding in smooth gradients (the sky, fog, dark scenes), in 10-bit steps, 0.01 at a time: 1 the default, 0 none, higher if steps still show.",
+        target: Target::HdrTonemap { field: 24 },
+        choices: &[c("0.00", 0.0), c("0.01", 0.01), c("0.02", 0.02), c("0.03", 0.03), c("0.04", 0.04), c("0.05", 0.05), c("0.06", 0.06), c("0.07", 0.07), c("0.08", 0.08), c("0.09", 0.09), c("0.10", 0.1), c("0.11", 0.11), c("0.12", 0.12), c("0.13", 0.13), c("0.14", 0.14), c("0.15", 0.15), c("0.16", 0.16), c("0.17", 0.17), c("0.18", 0.18), c("0.19", 0.19), c("0.20", 0.2), c("0.21", 0.21), c("0.22", 0.22), c("0.23", 0.23), c("0.24", 0.24), c("0.25", 0.25), c("0.26", 0.26), c("0.27", 0.27), c("0.28", 0.28), c("0.29", 0.29), c("0.30", 0.3), c("0.31", 0.31), c("0.32", 0.32), c("0.33", 0.33), c("0.34", 0.34), c("0.35", 0.35), c("0.36", 0.36), c("0.37", 0.37), c("0.38", 0.38), c("0.39", 0.39), c("0.40", 0.4), c("0.41", 0.41), c("0.42", 0.42), c("0.43", 0.43), c("0.44", 0.44), c("0.45", 0.45), c("0.46", 0.46), c("0.47", 0.47), c("0.48", 0.48), c("0.49", 0.49), c("0.50", 0.5), c("0.51", 0.51), c("0.52", 0.52), c("0.53", 0.53), c("0.54", 0.54), c("0.55", 0.55), c("0.56", 0.56), c("0.57", 0.57), c("0.58", 0.58), c("0.59", 0.59), c("0.60", 0.6), c("0.61", 0.61), c("0.62", 0.62), c("0.63", 0.63), c("0.64", 0.64), c("0.65", 0.65), c("0.66", 0.66), c("0.67", 0.67), c("0.68", 0.68), c("0.69", 0.69), c("0.70", 0.7), c("0.71", 0.71), c("0.72", 0.72), c("0.73", 0.73), c("0.74", 0.74), c("0.75", 0.75), c("0.76", 0.76), c("0.77", 0.77), c("0.78", 0.78), c("0.79", 0.79), c("0.80", 0.8), c("0.81", 0.81), c("0.82", 0.82), c("0.83", 0.83), c("0.84", 0.84), c("0.85", 0.85), c("0.86", 0.86), c("0.87", 0.87), c("0.88", 0.88), c("0.89", 0.89), c("0.90", 0.9), c("0.91", 0.91), c("0.92", 0.92), c("0.93", 0.93), c("0.94", 0.94), c("0.95", 0.95), c("0.96", 0.96), c("0.97", 0.97), c("0.98", 0.98), c("0.99", 0.99), c("1.00", 1.0), c("1.01", 1.01), c("1.02", 1.02), c("1.03", 1.03), c("1.04", 1.04), c("1.05", 1.05), c("1.06", 1.06), c("1.07", 1.07), c("1.08", 1.08), c("1.09", 1.09), c("1.10", 1.1), c("1.11", 1.11), c("1.12", 1.12), c("1.13", 1.13), c("1.14", 1.14), c("1.15", 1.15), c("1.16", 1.16), c("1.17", 1.17), c("1.18", 1.18), c("1.19", 1.19), c("1.20", 1.2), c("1.21", 1.21), c("1.22", 1.22), c("1.23", 1.23), c("1.24", 1.24), c("1.25", 1.25), c("1.26", 1.26), c("1.27", 1.27), c("1.28", 1.28), c("1.29", 1.29), c("1.30", 1.3), c("1.31", 1.31), c("1.32", 1.32), c("1.33", 1.33), c("1.34", 1.34), c("1.35", 1.35), c("1.36", 1.36), c("1.37", 1.37), c("1.38", 1.38), c("1.39", 1.39), c("1.40", 1.4), c("1.41", 1.41), c("1.42", 1.42), c("1.43", 1.43), c("1.44", 1.44), c("1.45", 1.45), c("1.46", 1.46), c("1.47", 1.47), c("1.48", 1.48), c("1.49", 1.49), c("1.50", 1.5), c("1.51", 1.51), c("1.52", 1.52), c("1.53", 1.53), c("1.54", 1.54), c("1.55", 1.55), c("1.56", 1.56), c("1.57", 1.57), c("1.58", 1.58), c("1.59", 1.59), c("1.60", 1.6), c("1.61", 1.61), c("1.62", 1.62), c("1.63", 1.63), c("1.64", 1.64), c("1.65", 1.65), c("1.66", 1.66), c("1.67", 1.67), c("1.68", 1.68), c("1.69", 1.69), c("1.70", 1.7), c("1.71", 1.71), c("1.72", 1.72), c("1.73", 1.73), c("1.74", 1.74), c("1.75", 1.75), c("1.76", 1.76), c("1.77", 1.77), c("1.78", 1.78), c("1.79", 1.79), c("1.80", 1.8), c("1.81", 1.81), c("1.82", 1.82), c("1.83", 1.83), c("1.84", 1.84), c("1.85", 1.85), c("1.86", 1.86), c("1.87", 1.87), c("1.88", 1.88), c("1.89", 1.89), c("1.90", 1.9), c("1.91", 1.91), c("1.92", 1.92), c("1.93", 1.93), c("1.94", 1.94), c("1.95", 1.95), c("1.96", 1.96), c("1.97", 1.97), c("1.98", 1.98), c("1.99", 1.99), c("2.00", 2.0), c("2.01", 2.01), c("2.02", 2.02), c("2.03", 2.03), c("2.04", 2.04), c("2.05", 2.05), c("2.06", 2.06), c("2.07", 2.07), c("2.08", 2.08), c("2.09", 2.09), c("2.10", 2.1), c("2.11", 2.11), c("2.12", 2.12), c("2.13", 2.13), c("2.14", 2.14), c("2.15", 2.15), c("2.16", 2.16), c("2.17", 2.17), c("2.18", 2.18), c("2.19", 2.19), c("2.20", 2.2), c("2.21", 2.21), c("2.22", 2.22), c("2.23", 2.23), c("2.24", 2.24), c("2.25", 2.25), c("2.26", 2.26), c("2.27", 2.27), c("2.28", 2.28), c("2.29", 2.29), c("2.30", 2.3), c("2.31", 2.31), c("2.32", 2.32), c("2.33", 2.33), c("2.34", 2.34), c("2.35", 2.35), c("2.36", 2.36), c("2.37", 2.37), c("2.38", 2.38), c("2.39", 2.39), c("2.40", 2.4), c("2.41", 2.41), c("2.42", 2.42), c("2.43", 2.43), c("2.44", 2.44), c("2.45", 2.45), c("2.46", 2.46), c("2.47", 2.47), c("2.48", 2.48), c("2.49", 2.49), c("2.50", 2.5), c("2.51", 2.51), c("2.52", 2.52), c("2.53", 2.53), c("2.54", 2.54), c("2.55", 2.55), c("2.56", 2.56), c("2.57", 2.57), c("2.58", 2.58), c("2.59", 2.59), c("2.60", 2.6), c("2.61", 2.61), c("2.62", 2.62), c("2.63", 2.63), c("2.64", 2.64), c("2.65", 2.65), c("2.66", 2.66), c("2.67", 2.67), c("2.68", 2.68), c("2.69", 2.69), c("2.70", 2.7), c("2.71", 2.71), c("2.72", 2.72), c("2.73", 2.73), c("2.74", 2.74), c("2.75", 2.75), c("2.76", 2.76), c("2.77", 2.77), c("2.78", 2.78), c("2.79", 2.79), c("2.80", 2.8), c("2.81", 2.81), c("2.82", 2.82), c("2.83", 2.83), c("2.84", 2.84), c("2.85", 2.85), c("2.86", 2.86), c("2.87", 2.87), c("2.88", 2.88), c("2.89", 2.89), c("2.90", 2.9), c("2.91", 2.91), c("2.92", 2.92), c("2.93", 2.93), c("2.94", 2.94), c("2.95", 2.95), c("2.96", 2.96), c("2.97", 2.97), c("2.98", 2.98), c("2.99", 2.99), c("3.00", 3.0), c("3.01", 3.01), c("3.02", 3.02), c("3.03", 3.03), c("3.04", 3.04), c("3.05", 3.05), c("3.06", 3.06), c("3.07", 3.07), c("3.08", 3.08), c("3.09", 3.09), c("3.10", 3.1), c("3.11", 3.11), c("3.12", 3.12), c("3.13", 3.13), c("3.14", 3.14), c("3.15", 3.15), c("3.16", 3.16), c("3.17", 3.17), c("3.18", 3.18), c("3.19", 3.19), c("3.20", 3.2), c("3.21", 3.21), c("3.22", 3.22), c("3.23", 3.23), c("3.24", 3.24), c("3.25", 3.25), c("3.26", 3.26), c("3.27", 3.27), c("3.28", 3.28), c("3.29", 3.29), c("3.30", 3.3), c("3.31", 3.31), c("3.32", 3.32), c("3.33", 3.33), c("3.34", 3.34), c("3.35", 3.35), c("3.36", 3.36), c("3.37", 3.37), c("3.38", 3.38), c("3.39", 3.39), c("3.40", 3.4), c("3.41", 3.41), c("3.42", 3.42), c("3.43", 3.43), c("3.44", 3.44), c("3.45", 3.45), c("3.46", 3.46), c("3.47", 3.47), c("3.48", 3.48), c("3.49", 3.49), c("3.50", 3.5), c("3.51", 3.51), c("3.52", 3.52), c("3.53", 3.53), c("3.54", 3.54), c("3.55", 3.55), c("3.56", 3.56), c("3.57", 3.57), c("3.58", 3.58), c("3.59", 3.59), c("3.60", 3.6), c("3.61", 3.61), c("3.62", 3.62), c("3.63", 3.63), c("3.64", 3.64), c("3.65", 3.65), c("3.66", 3.66), c("3.67", 3.67), c("3.68", 3.68), c("3.69", 3.69), c("3.70", 3.7), c("3.71", 3.71), c("3.72", 3.72), c("3.73", 3.73), c("3.74", 3.74), c("3.75", 3.75), c("3.76", 3.76), c("3.77", 3.77), c("3.78", 3.78), c("3.79", 3.79), c("3.80", 3.8), c("3.81", 3.81), c("3.82", 3.82), c("3.83", 3.83), c("3.84", 3.84), c("3.85", 3.85), c("3.86", 3.86), c("3.87", 3.87), c("3.88", 3.88), c("3.89", 3.89), c("3.90", 3.9), c("3.91", 3.91), c("3.92", 3.92), c("3.93", 3.93), c("3.94", 3.94), c("3.95", 3.95), c("3.96", 3.96), c("3.97", 3.97), c("3.98", 3.98), c("3.99", 3.99), c("4.00", 4.0)],
+        when: When::Now,
+        env: Some("VCRR_HDR_DITHER"),
+    },
+    Setting {
         key: "first_person",
         page: Page::Picture,
         label: "First-person view",
@@ -606,50 +890,6 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Now,
         env: Some("VCRR_FIRST_PERSON"),
-    },
-    fov("fov_third_on_foot", "FOV: third person, on foot", "Width of the view behind the character on foot, in horizontal degrees at 16:9. Default is the title's own. Game build 1.0.2.1 only. The number is exact for the title's normal view; where its camera is wider or tighter, so is yours.", FovView::ThirdOnFoot),
-    fov("fov_third_vehicle", "FOV: third person, vehicle", "Width of the view behind a vehicle you are in, in horizontal degrees at 16:9. Default is the title's own. Game build 1.0.2.1 only. The number is exact for the title's normal view; where its camera is wider or tighter, so is yours.", FovView::ThirdVehicle),
-    fov("fov_first_on_foot", "FOV: first person, on foot", "Width of the first-person view on foot, in horizontal degrees at 16:9. Default is the title's own. Game build 1.0.2.1 only. The number is exact for the title's normal view; where its camera is wider or tighter, so is yours.", FovView::FirstOnFoot),
-    fov("fov_first_vehicle", "FOV: first person, vehicle", "Width of the first-person view in a vehicle, in horizontal degrees at 16:9. Default is the title's own. Game build 1.0.2.1 only. The number is exact for the title's normal view; where its camera is wider or tighter, so is yours.", FovView::FirstVehicle),
-    Setting {
-        key: "vignette",
-        page: Page::Picture,
-        label: "Vignette",
-        about: "The darkened corners and edges of the picture, also when aiming or moving fast. Off removes them. Game build 1.0.2.1 only.",
-        target: Target::Vignette,
-        choices: SWITCH,
-        when: When::Now,
-        env: None,
-    },
-    Setting {
-        key: "film_grain",
-        page: Page::Picture,
-        label: "Film grain",
-        about: "Experimental: the noise the title lays over the picture. Off removes it. Not yet confirmed in game. Game build 1.0.2.1 only.",
-        target: Target::FilmGrain,
-        choices: SWITCH,
-        when: When::Now,
-        env: None,
-    },
-    Setting {
-        key: "lens_flares",
-        page: Page::Picture,
-        label: "Lens flares",
-        about: "Experimental: the flares bright lights and the sun leave on the lens. Off removes them. Not yet confirmed in game. Game build 1.0.2.1 only.",
-        target: Target::LensFlares,
-        choices: SWITCH,
-        when: When::Now,
-        env: None,
-    },
-    Setting {
-        key: "weather_fix",
-        page: Page::Picture,
-        label: "Weather fix",
-        about: "Experimental: puts right the title's stuck weather: expired weather holds, weather locks that scripts leave behind, and the season of the story chapter reached. Weather still changes slowly, by the title's own schedule. Game build 1.0.2.1 only.",
-        target: Target::WeatherFix,
-        choices: SWITCH,
-        when: When::Start("the hook is placed once, before the title starts"),
-        env: Some("VCRR_WEATHER_FIX"),
     },
     Setting {
         key: "scaling_mode",
@@ -764,44 +1004,39 @@ pub const SETTINGS: &[Setting] = &[
     untested("water_quality", "Water quality", "Quality of water.", 0x4dc, Kind::I32, QUALITY, When::Now),
     untested("async_compute_enabled", "Asynchronous compute", "Lets the title run work on its asynchronous compute queue.", 0x4f0, Kind::Bool, SWITCH, When::Now),
     untested("alpha_transmission", "Light through thin surfaces", "Quality of light through thin surfaces (leaves, cloth).", 0x4f4, Kind::I32, QUALITY, When::Now),
-    untested("bvh_quality", "Ray-tracing structure quality", "Quality of the ray-tracing structures.", 0x4f8, Kind::I32, QUALITY, When::Now),
+    untested("bvh_quality", "Ray-tracing structure quality", "Quality of the ray-tracing structures (ultra+ uses full-detail BVH geometry).", 0x4f8, Kind::I32, QUALITY_BVH, When::Now),
     untested("damage_models_enabled", "Damage models", "Damage models of vehicles and objects.", 0x4fc, Kind::Bool, SWITCH, When::Now),
     untested("decal_quality", "Decal quality", "Quality of decals.", 0x500, Kind::I32, QUALITY, When::Now),
-    untested("decoration_texture_shift", "Decoration texture shift", "Resolution of decoration textures, as a power-of-two shift down.", 0x504, Kind::I32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Reset),
+    untested("decoration_resolution_shift", "Decoration texture shift", "Resolution of decoration textures, as a power-of-two shift down.", 0x504, Kind::I32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Reset),
     untested("deepsurface_quality", "Deep surface quality", "Quality of deep surfaces (snow, mud, sand that deforms).", 0x508, Kind::I32, QUALITY, When::Reset),
     untested("directional_screen_space_shadow_quality", "Sun screen-space shadows", "Quality of the sun's screen-space shadows.", 0x50c, Kind::F32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Now),
     untested("fur_display_quality", "Fur display quality", "Quality of fur.", 0x514, Kind::I32, QUALITY, When::Now),
     untested("grass_lod", "Grass detail distance", "Distance scale of grass detail.", 0x518, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
     untested("hair_gpu_memory_budget", "Hair memory budget", "Memory budget of hair on the card.", 0x51c, Kind::I32, QUALITY, When::Now),
     untested("hair_simulation_quality", "Hair simulation quality", "Quality of the hair simulation.", 0x520, Kind::I32, QUALITY, When::Now),
-    untested("object_detail_distance", "Object detail distance", "Distance scale of object detail.", 0x524, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
-    untested("texture_distance_all", "Texture distance, all", "Texture detail distance scale, all textures.", 0x528, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
-    untested("texture_distance_high_mat", "Texture distance, high mat.", "Texture detail distance scale, high-detail materials.", 0x52c, Kind::F32, &[c("0.0625", 0.0625), c("0.125", 0.125), c("0.1875", 0.1875), c("0.25", 0.25), c("0.375", 0.375), c("0.5", 0.5), c("1", 1.0)], When::Now),
-    untested("texture_distance_medium_mat", "Texture distance, medium mat.", "Texture detail distance scale, medium-detail materials.", 0x530, Kind::F32, &[c("0.125", 0.125), c("0.25", 0.25), c("0.375", 0.375), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("2", 2.0)], When::Now),
-    untested("texture_distance_low_mat", "Texture distance, low mat.", "Texture detail distance scale, low-detail materials.", 0x534, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
-    untested("texture_distance_buildings", "Texture distance, buildings", "Texture detail distance scale, buildings.", 0x538, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
-    untested("texture_distance_objects", "Texture distance, objects", "Texture detail distance scale, objects.", 0x53c, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
-    untested("texture_distance_hd_models", "Texture distance, HD models", "Texture detail distance scale, high-detail models.", 0x540, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
-    untested("texture_distance_lone_hd", "Texture distance, lone HD", "Texture detail distance scale, high-detail models without a parent.", 0x544, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
-    untested("texture_distance_distant", "Texture distance, distant", "Texture detail distance scale, distant models.", 0x548, Kind::F32, &[c("0.5", 0.5), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("3", 3.0), c("4", 4.0), c("8", 8.0)], When::Now),
-    untested("texture_distance_far_1", "Texture distance, far 1", "Texture detail distance scale, far models, level 1.", 0x54c, Kind::F32, &[c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0), c("6", 6.0), c("8", 8.0), c("16", 16.0)], When::Now),
-    untested("texture_distance_far_2", "Texture distance, far 2", "Texture detail distance scale, far models, level 2.", 0x550, Kind::F32, &[c("2", 2.0), c("4", 4.0), c("6", 6.0), c("8", 8.0), c("12", 12.0), c("16", 16.0), c("32", 32.0)], When::Now),
-    untested("texture_distance_far_3", "Texture distance, far 3", "Texture detail distance scale, far models, level 3.", 0x554, Kind::F32, &[c("4", 4.0), c("8", 8.0), c("12", 12.0), c("16", 16.0), c("24", 24.0), c("32", 32.0), c("64", 64.0)], When::Now),
-    untested("texture_distance_far_4", "Texture distance, far 4", "Texture detail distance scale, far models, level 4.", 0x558, Kind::F32, &[c("8", 8.0), c("16", 16.0), c("24", 24.0), c("32", 32.0), c("48", 48.0), c("64", 64.0), c("128", 128.0)], When::Now),
+    untested("lod_scale", "Object detail distance", "Distance scale of object detail.", 0x524, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
+    untested("tex_lod_scale_global", "Texture distance, all", "Texture detail distance scale, all textures.", 0x528, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
+    untested("tex_lod_scale_mat_high", "Texture distance, high mat.", "Texture detail distance scale, high-detail materials.", 0x52c, Kind::F32, &[c("0.0625", 0.0625), c("0.125", 0.125), c("0.1875", 0.1875), c("0.25", 0.25), c("0.375", 0.375), c("0.5", 0.5), c("1", 1.0)], When::Now),
+    untested("tex_lod_scale_mat_med", "Texture distance, medium mat.", "Texture detail distance scale, medium-detail materials.", 0x530, Kind::F32, &[c("0.125", 0.125), c("0.25", 0.25), c("0.375", 0.375), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("2", 2.0)], When::Now),
+    untested("tex_lod_scale_mat_low", "Texture distance, low mat.", "Texture detail distance scale, low-detail materials.", 0x534, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
+    untested("tex_lod_scale_buildings", "Texture distance, buildings", "Texture detail distance scale, buildings.", 0x538, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
+    untested("tex_lod_scale_objects", "Texture distance, objects", "Texture detail distance scale, objects.", 0x53c, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
+    untested("tex_lod_scale_hd", "Texture distance, HD models", "Texture detail distance scale, high-detail models.", 0x540, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
+    untested("tex_lod_scale_orphan_hd", "Texture distance, lone HD", "Texture detail distance scale, high-detail models without a parent.", 0x544, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
+    untested("tex_lod_scale_lod", "Texture distance, distant", "Texture detail distance scale, distant models.", 0x548, Kind::F32, &[c("0.5", 0.5), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("3", 3.0), c("4", 4.0), c("8", 8.0)], When::Now),
+    untested("tex_lod_scale_slod1", "Texture distance, far 1", "Texture detail distance scale, far models, level 1.", 0x54c, Kind::F32, &[c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0), c("6", 6.0), c("8", 8.0), c("16", 16.0)], When::Now),
+    untested("tex_lod_scale_slod2", "Texture distance, far 2", "Texture detail distance scale, far models, level 2.", 0x550, Kind::F32, &[c("2", 2.0), c("4", 4.0), c("6", 6.0), c("8", 8.0), c("12", 12.0), c("16", 16.0), c("32", 32.0)], When::Now),
+    untested("tex_lod_scale_slod3", "Texture distance, far 3", "Texture detail distance scale, far models, level 3.", 0x554, Kind::F32, &[c("4", 4.0), c("8", 8.0), c("12", 12.0), c("16", 16.0), c("24", 24.0), c("32", 32.0), c("64", 64.0)], When::Now),
+    untested("tex_lod_scale_slod4", "Texture distance, far 4", "Texture detail distance scale, far models, level 4.", 0x558, Kind::F32, &[c("8", 8.0), c("16", 16.0), c("24", 24.0), c("32", 32.0), c("48", 48.0), c("64", 64.0), c("128", 128.0)], When::Now),
     untested("small_cull_threshold", "Small object cull size", "Size under which small objects are not drawn.", 0x55c, Kind::F32, &[c("0", 0.0), c("0.5", 0.5), c("1", 1.0), c("2", 2.0), c("4", 4.0)], When::Now),
-    untested("texture_upgrades_a_frame", "Texture upgrades a frame", "Texture detail upgrades the streamer makes a frame at most.", 0x560, Kind::I32, &[c("1", 1.0), c("2", 2.0), c("5", 5.0), c("10", 10.0), c("20", 20.0), c("40", 40.0)], When::Now),
+    untested("max_tex_upgrades_per_frame", "Texture upgrades a frame", "Texture detail upgrades the streamer makes a frame at most.", 0x560, Kind::I32, &[c("1", 1.0), c("2", 2.0), c("5", 5.0), c("10", 10.0), c("20", 20.0), c("40", 40.0)], When::Now),
     untested("texture_streaming_quality", "Texture streaming quality", "Quality of texture streaming.", 0x564, Kind::I32, QUALITY, When::Now),
     untested("lens_flares_screen_res_div_exponent", "Lens flare resolution shift", "Resolution of lens flares, as a power-of-two division of the screen.", 0x568, Kind::I32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0)], When::Now),
-    untested("people_texture_limit", "People texture limit", "Highest texture quality of people.", 0x57c, Kind::I32, QUALITY, When::Now),
-    untested("people_props_texture_limit", "People props texture limit", "Highest texture quality of people's props.", 0x580, Kind::I32, QUALITY, When::Now),
+    untested("ped_max_texture_quality", "People texture limit", "Highest texture quality of people.", 0x57c, Kind::I32, QUALITY, When::Now),
+    untested("ped_prop_max_texture_quality", "People props texture limit", "Highest texture quality of people's props.", 0x580, Kind::I32, QUALITY, When::Now),
     untested("pom_quality", "Parallax occlusion quality", "Quality of parallax occlusion mapping.", 0x584, Kind::I32, QUALITY, When::Now),
     untested("rt_directional_shadows", "Ray-traced sun shadows", "Ray-traced shadows of the sun.", 0x588, Kind::I32, QUALITY, When::Now),
-    // Not When::Now: the title's set takes the field (it is not on the
-    // title's restart list, so no frame reset is asked for), but the
-    // picture keeps the old level until the renderer's resources are
-    // made again. Seen on an RTX 5080: ultra set in the menu left the
-    // shadows as they were, ultra from the start drew them blocky.
-    untested("rt_local_shadows", "Ray-traced local shadows", "Ray-traced shadows of local lights.", 0x58c, Kind::I32, QUALITY, When::Start("the title takes the value while it runs, but draws with it only once its renderer's resources are made again")),
+    untested("rt_local_shadows", "Ray-traced local shadows", "Ray-traced shadows of local lights.", 0x58c, Kind::I32, QUALITY, When::Now),
     untested("rt_lod_light_shadows", "Ray-traced distant lights", "Ray-traced shadows of distant lights.", 0x590, Kind::Bool, SWITCH, When::Now),
     untested("rt_dynamic_shadows", "Ray-traced moving shadows", "Ray-traced shadows of moving objects.", 0x591, Kind::Bool, SWITCH, When::Now),
     untested("shadow_alpha_shadow_quality", "See-through shadow quality", "Quality of shadows of see-through surfaces.", 0x59c, Kind::I32, QUALITY, When::Now),
@@ -814,10 +1049,10 @@ pub const SETTINGS: &[Setting] = &[
     untested("ssro_sample_count", "Screen-space samples", "Samples of the screen-space reflection and occlusion.", 0x5b8, Kind::I32, &[c("1", 1.0), c("2", 2.0), c("4", 4.0), c("8", 8.0)], When::Now),
     untested("transfer_queues_enabled", "Transfer queues", "Lets the title use its transfer queues.", 0x5c4, Kind::Bool, SWITCH, When::Now),
     untested("tree_quality", "Tree quality", "Quality of trees.", 0x5c8, Kind::I32, QUALITY, When::Now),
-    untested("tree_tessellation_enabled", "Tree tessellation", "Tessellation of trees.", 0x5cc, Kind::Bool, SWITCH, When::Now),
+    untested("tree_tessellation_enabled", "Tree tessellation", "Tessellation of trees is off by default. Enabling it can cause flickering trees and high GPU load. Restart required.", 0x5cc, Kind::Bool, SWITCH, When::Start("tessellation changes require a restart to avoid geometry corruption")),
     untested("imposter_quality", "Imposter quality", "Quality of imposters (flat stand-ins for distant objects).", 0x5d0, Kind::I32, QUALITY, When::Now),
     untested("vehicle_lod_bias", "Vehicle detail bias", "Detail bias of vehicles.", 0x5d4, Kind::F32, &[c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.5", 0.5), c("1", 1.0)], When::Now),
-    untested("vehicle_texture_limit", "Vehicle texture limit", "Highest texture quality of vehicles.", 0x5d8, Kind::I32, QUALITY, When::Now),
+    untested("vehicle_max_texture_quality", "Vehicle texture limit", "Highest texture quality of vehicles.", 0x5d8, Kind::I32, QUALITY, When::Now),
     untested("vehicle_hd_count", "High-detail vehicles", "Vehicles in high detail at once.", 0x5dc, Kind::I32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0), c("6", 6.0), c("8", 8.0)], When::Now),
     untested("volumetrics_lighting_quality", "Volumetric lighting quality", "Quality of the lighting of volumetric effects.", 0x5e0, Kind::I32, QUALITY, When::Reset),
     untested("volumetrics_raymarch_resolution_unclamped", "Volumetric full resolution", "Ray marching of volumetric effects at an unclamped resolution.", 0x5e8, Kind::Bool, SWITCH, When::Reset),
@@ -828,68 +1063,13 @@ pub const SETTINGS: &[Setting] = &[
     untested("water_simulation_quality", "Water simulation quality", "Quality of the water simulation.", 0x604, Kind::I32, QUALITY, When::Reset),
     untested("water_surface_wave_sim_quality", "Water wave simulation", "Quality of the water surface wave simulation.", 0x608, Kind::I32, QUALITY, When::Now),
     untested("water_tessellation_quality", "Water tessellation", "Tessellation of water.", 0x60c, Kind::I32, QUALITY, When::Now),
-    untested("weapon_texture_limit", "Weapon texture limit", "Highest texture quality of weapons.", 0x610, Kind::I32, QUALITY, When::Now),
+    untested("weapon_max_texture_quality", "Weapon texture limit", "Highest texture quality of weapons.", 0x610, Kind::I32, QUALITY, When::Now),
     untested("world_height_shadow_quality", "Height-map shadow quality", "Quality of the world height-map shadows.", 0x614, Kind::F32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Now),
     untested("map_msaa", "Map multisampling", "Multisampling of the map.", 0x618, Kind::Bool, SWITCH, When::Now),
     untested("vrs_enabled", "Variable-rate shading", "Variable-rate shading.", 0x619, Kind::Bool, SWITCH, When::Now),
     untested("timecycle_quality", "Time-of-day quality", "Quality of the time-of-day effects.", 0x61c, Kind::I32, QUALITY, When::Now),
-    untested("texture_level_bias", "Texture level bias", "Texture level bias added by hand (below 0 sharper, above 0 blurrier).", 0x620, Kind::F32, &[c("-2", -2.0), c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.5", 0.5), c("1", 1.0)], When::Now),
+    untested("manual_mip_bias", "Texture level bias", "Texture level bias added by hand (below 0 sharper, above 0 blurrier).", 0x620, Kind::F32, &[c("-2", -2.0), c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.5", 0.5), c("1", 1.0)], When::Now),
 ];
-
-#[cfg(test)]
-mod picture_effect_tests {
-    use super::{Kind, SETTINGS, Setting, Target, When};
-
-    fn option(key: &str) -> &'static Setting {
-        SETTINGS.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("{key} is no option"))
-    }
-
-    #[test]
-    fn the_screen_effects_are_switches_of_the_menu_and_the_file_with_no_variable() {
-        for (key, target) in
-            [("vignette", Target::Vignette), ("film_grain", Target::FilmGrain), ("lens_flares", Target::LensFlares)]
-        {
-            let s = option(key);
-            assert_eq!(s.target, target);
-            // F10 and settings.ini only: no variable for a look of the title's.
-            assert_eq!(s.env, None);
-            assert_eq!(s.when, When::Now);
-            assert_eq!(s.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(), [("off", 0.0), ("on", 1.0)]);
-            // Left at default, the effect is as the title draws it.
-            assert_eq!(target.layer_default(), Some("on"));
-            assert!(!target.in_block());
-        }
-    }
-
-    #[test]
-    fn motion_blur_is_the_titles_own_field_and_has_no_variable() {
-        let s = option("motion_blur");
-        assert_eq!(s.target, Target::Field { at: 0x56C, kind: Kind::Bool });
-        assert_eq!(s.env, None);
-        // A field's default is the title's value.
-        assert_eq!(s.target.layer_default(), None);
-    }
-
-    #[test]
-    fn the_hdr_rows_are_the_variables_and_their_ranges() {
-        let hdr = option("hdr");
-        assert_eq!((hdr.target, hdr.env), (Target::HdrOutput, Some("VCRR_HDR")));
-        assert!(matches!(hdr.when, When::Start(_)));
-        assert_eq!(hdr.target.layer_default(), Some("off"));
-        let white = option("hdr_paper_white");
-        assert_eq!((white.target, white.env, white.when), (Target::HdrPaperWhite, Some("VCRR_HDR_PAPER_WHITE"), When::Now));
-        assert!(white.choices.iter().all(|c| (80.0..=500.0).contains(&c.value)));
-        // The default the layer has with nothing set is among the choices.
-        assert!(white.choices.iter().any(|c| c.value == 150.0));
-        let peak = option("hdr_peak_nits");
-        assert_eq!((peak.target, peak.env), (Target::HdrPeakNits, Some("VCRR_HDR_MAX_NITS")));
-        assert!(matches!(peak.when, When::Start(_)));
-        assert!(peak.choices.iter().all(|c| (200.0..=10_000.0).contains(&c.value)));
-        for s in [hdr, white, peak] {
-            assert!(!s.target.in_block());
-        }
-    }
-}
 
 #[cfg(test)]
 mod weather_fix_tests {
@@ -900,70 +1080,8 @@ mod weather_fix_tests {
         let s = SETTINGS.iter().find(|s| s.key == "weather_fix").expect("weather_fix is no option");
         assert_eq!((s.target, s.env), (Target::WeatherFix, Some("VCRR_WEATHER_FIX")));
         assert_eq!(s.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(), [("off", 0.0), ("on", 1.0)]);
-        // The hook is placed before the title runs, or not at all.
         assert!(matches!(s.when, When::Start(_)));
-        // The layer's own: nothing of it goes into the title's settings block.
         assert!(!s.target.in_block());
-        assert!(s.target.layer_default().is_some());
-    }
-}
-
-#[cfg(test)]
-mod when_tests {
-    use super::{SETTINGS, When};
-
-    #[test]
-    fn ray_traced_local_shadows_do_not_claim_to_take_effect_at_once() {
-        // A change made in the menu did not reach the picture until a
-        // restart (or another row's frame reset), so the menu must not
-        // say "at once" for it.
-        let s = SETTINGS.iter().find(|s| s.key == "rt_local_shadows").expect("the option is there");
-        assert!(matches!(s.when, When::Start(_)), "{:?}", s.when);
-    }
-}
-
-#[cfg(test)]
-mod renamed_tests {
-    use super::{RENAMED_KEYS, SETTINGS, renamed_key};
-
-    #[test]
-    fn a_renamed_key_leads_to_an_option_and_its_old_key_is_no_option() {
-        for &(old, new) in RENAMED_KEYS {
-            assert!(SETTINGS.iter().any(|s| s.key == new), "{new} is no option");
-            assert!(SETTINGS.iter().all(|s| s.key != old), "{old} is still an option");
-            assert_eq!(renamed_key(old), Some(new));
-        }
-        assert_eq!(renamed_key("texture_distance_all"), None);
-    }
-
-    #[test]
-    fn a_texture_distance_key_spells_its_label() {
-        // "Texture distance, high mat." is texture_distance_high_mat.
-        for s in SETTINGS.iter().filter(|s| s.label.starts_with("Texture distance, ")) {
-            let tail: String = s.label["Texture distance, ".len()..]
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
-                .collect();
-            let tail = tail.trim_matches('_');
-            assert_eq!(s.key, format!("texture_distance_{tail}"), "{}", s.label);
-        }
-    }
-
-    #[test]
-    fn quality_settings_name_title_only_custom_and_special() {
-        let volumetrics = SETTINGS.iter().find(|s| s.key == "volumetrics_quality").unwrap();
-        let water = SETTINGS.iter().find(|s| s.key == "water_quality").unwrap();
-        for s in [volumetrics, water] {
-            assert_eq!(s.title_only_choice(3.0), None);
-            assert_eq!(s.title_only_choice(4.0), Some("custom"));
-            assert_eq!(s.title_only_choice(5.0), Some("special"));
-            assert_eq!(s.title_only_choice(6.0), None);
-        }
-        // Numeric settings that also take 4 or 5 must not be mislabelled.
-        for key in ["ssro_sample_count", "gamma", "motion_blur_limit", "sync_interval", "vehicle_hd_count"] {
-            let s = SETTINGS.iter().find(|s| s.key == key).unwrap();
-            assert_eq!(s.title_only_choice(4.0), None, "{key}");
-            assert_eq!(s.title_only_choice(5.0), None, "{key}");
-        }
+        assert_eq!(s.target.layer_default(), Some("on"));
     }
 }

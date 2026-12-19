@@ -74,6 +74,43 @@ fn scratch_folders_made_at_once_on_many_threads_are_all_different() {
     }
 }
 
+#[test]
+fn idle_hydration_only_calls_the_driver_for_a_valid_in_budget_disk_blob() {
+    for (use_packfile, loose) in [(false, true), (true, true), (true, false)] {
+        let scratch = Scratch::new();
+        let store = Store::new_with_packfile(&scratch.0, Scope::NativeWindows(Some(A)), use_packfile);
+        let dir = store.entries.as_ref().unwrap();
+        let load = |limit: &mut usize, idle: fn() -> bool, accept| {
+            cached_only(limit, idle, || {
+                pipeline_in(Some(&store), PSO, "graphics", |payload| {
+                    assert_eq!(payload, Some(BLOB_A));
+                    if accept { Ok(()) } else { Err(E_INVALIDARG.into()) }
+                }, |_| panic!("idle work must not compile a blob"))
+            })
+        };
+        let mut limit = BLOB_A.len() * 2;
+        assert_eq!(load(&mut limit, || true, true).unwrap_err().code(), E_ABORT);
+        if let Some(pack) = &store.pack
+            && !loose
+        {
+            assert!(keep(&store, PSO, BLOB_A, false));
+            pack.flush_blocking();
+        } else {
+            write_indexed(dir, None, PSO, BLOB_A, false);
+        }
+        let mut too_small = BLOB_A.len() - 1;
+        assert_eq!(load(&mut too_small, || true, true).unwrap_err().code(), E_ABORT);
+        assert_eq!(too_small, BLOB_A.len() - 1);
+        assert_eq!(load(&mut limit, || false, true).unwrap_err().code(), E_ABORT);
+        assert_eq!(limit, BLOB_A.len() * 2);
+        assert_eq!(load(&mut limit, || true, false).unwrap_err().code(), E_ABORT);
+        assert_eq!(limit, BLOB_A.len());
+        assert!(load(&mut limit, || true, true).is_ok());
+        assert_eq!(limit, 0);
+        assert_eq!(load(&mut limit, || true, true).unwrap_err().code(), E_ABORT);
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Call<T> {
     Accepted(T),
@@ -86,7 +123,7 @@ struct Driver(RefCell<Vec<Call<Vec<u8>>>>);
 
 impl Driver {
     fn request(&self, store: &Store, own: &[u8], warmup: bool) -> bool {
-        let (result, skipped) = unless_on_disk(warmup, || {
+        let (result, warmed) = unless_on_disk(warmup, || {
             pipeline_in(
                 Some(store),
                 PSO,
@@ -108,6 +145,7 @@ impl Driver {
                 |pso| Ok(pso.clone()),
             )
         });
+        let skipped = warmed.passed;
         if skipped {
             assert_eq!(result.unwrap_err().code(), E_ABORT);
         } else {
@@ -130,43 +168,132 @@ impl Driver {
     }
 }
 
-/// The in-process retention cap tests give their stores: the default's,
-/// whatever `VCRR_PIPELINE_BLOBS_MEMORY_MB` says in the environment.
-const CAP: u64 = RETAINED_MB_DEFAULT << 20;
-
 fn disk(root: &Path, identity: WindowsIdentity) -> Store {
-    Store::new(root, Scope::NativeWindows(Some(identity)), CAP)
+    Store::new(root, Scope::NativeWindows(Some(identity)))
 }
 
 fn entry(store: &Store) -> PathBuf {
     path_of(store.entries.as_deref().unwrap(), PSO)
 }
 
-/// How long the writer may take to finish a store's entries before the
-/// test calls it hung. Only a guard against a hang: the writer is one
-/// thread below normal priority behind every test's entries, which a
-/// loaded runner has taken more than 5 s to reach, so no test asserts how
-/// soon an entry is written.
-const HANG_GUARD: Duration = Duration::from_secs(120);
-
-/// Waits until the writer has finished with every entry `store` gave it
-/// (it takes each off `store.pending` once written, or once its write
-/// failed), then asserts that the entry on disk is `blob`.
 fn await_persistence(store: &Store, blob: &[u8]) {
     let path = entry(store);
+    let bytes = [header(blob).as_slice(), blob].concat();
     let began = Instant::now();
-    while !store.pending.lock().unwrap().is_empty() {
+    loop {
+        if fs::read(&path).is_ok_and(|actual| actual == bytes) {
+            break;
+        }
         assert!(
-            began.elapsed() < HANG_GUARD,
-            "the writer still had {path:?} after {HANG_GUARD:?}"
+            began.elapsed() < Duration::from_secs(5),
+            "entry did not reach disk: {path:?}"
         );
         std::thread::sleep(Duration::from_millis(5));
     }
-    let bytes = [header(blob).as_slice(), blob].concat();
-    assert!(
-        fs::read(&path).is_ok_and(|actual| actual == bytes),
-        "entry did not reach disk: {path:?}"
-    );
+}
+
+fn warm_once(store: &Store, blob: &'static [u8]) -> Warmed {
+    let (made, warmed) = unless_on_disk(true, || {
+        pipeline_in(
+            Some(store),
+            PSO,
+            "graphics",
+            |_| Ok(Arc::<[u8]>::from(blob)),
+            |pso| Ok(pso.clone()),
+        )
+    });
+    assert_eq!(&*made.unwrap(), blob);
+    warmed
+}
+
+fn warm_with(
+    store: Option<&Store>,
+    cached_blob: impl FnOnce(&Arc<[u8]>) -> windows::core::Result<Arc<[u8]>>,
+) -> Warmed {
+    warm_kind(store, "graphics", cached_blob)
+}
+
+fn warm_kind(
+    store: Option<&Store>,
+    kind: &str,
+    cached_blob: impl FnOnce(&Arc<[u8]>) -> windows::core::Result<Arc<[u8]>>,
+) -> Warmed {
+    let (made, warmed) = unless_on_disk(true, || {
+        pipeline_in(store, PSO, kind, |_| Ok(Arc::<[u8]>::from(BLOB_A)), cached_blob)
+    });
+    assert_eq!(&*made.unwrap(), BLOB_A);
+    warmed
+}
+
+#[test]
+fn a_warmup_whose_blob_was_empty_failed_or_had_no_store_is_reported_unkept() {
+    let scratch = Scratch::new();
+    let store = Store::new_with_packfile(&scratch.0, Scope::NativeWindows(Some(A)), true);
+    let unkept = Warmed { passed: false, kept: 0, refused: 1 };
+
+    assert_eq!(warm_with(Some(&store), |_| Ok(Arc::from(&[][..]))), unkept);
+    assert!(!store.on_disk(PSO));
+    let failed = windows::core::Error::from(windows::Win32::Foundation::E_FAIL);
+    assert_eq!(warm_with(Some(&store), |_| Err(failed)), unkept);
+    assert!(!store.on_disk(PSO));
+    assert_eq!(warm_with(None, |pso| Ok(pso.clone())), unkept);
+
+    assert_eq!(warm_with(Some(&store), |pso| Ok(pso.clone())), Warmed { passed: false, kept: 1, refused: 0 });
+    assert!(store.on_disk(PSO));
+}
+
+#[test]
+fn a_blob_the_memory_cache_cannot_hold_is_reported_unkept() {
+    let mut store = Store::new(Path::new("unused"), Scope::NativeWindows(None));
+    store.memory_cap = BLOB_A.len() - 1;
+    assert_eq!(warm_with(Some(&store), |pso| Ok(pso.clone())), Warmed { passed: false, kept: 0, refused: 1 });
+    assert!(!store.on_disk(PSO));
+
+    store.memory_cap = BLOB_A.len();
+    assert_eq!(warm_with(Some(&store), |pso| Ok(pso.clone())), Warmed { passed: false, kept: 1, refused: 0 });
+    assert!(store.on_disk(PSO));
+}
+
+#[test]
+fn a_compute_warmup_created_from_its_stored_blob_counts_as_kept() {
+    let scratch = Scratch::new();
+    let store = Store::new_with_packfile(&scratch.0, Scope::NativeWindows(Some(A)), true);
+    let kept = Warmed { passed: false, kept: 1, refused: 0 };
+    assert_eq!(warm_kind(Some(&store), "compute", |pso| Ok(pso.clone())), kept);
+    let unused = windows::core::Error::from(windows::Win32::Foundation::E_FAIL);
+    assert_eq!(warm_kind(Some(&store), "compute", |_| Err(unused)), kept);
+}
+
+#[test]
+fn a_packfile_persists_only_while_writable_and_its_writer_has_not_failed() {
+    assert!(pack_persists(false, false));
+    assert!(!pack_persists(true, false));
+    assert!(!pack_persists(false, true));
+    assert!(!pack_persists(true, true));
+}
+
+#[test]
+fn only_a_store_that_can_write_its_packfile_persists_blobs() {
+    let scratch = Scratch::new();
+    let owner = Store::new_with_packfile(&scratch.0, Scope::NativeWindows(Some(A)), true);
+    let reader = Store::new_with_packfile(&scratch.0, Scope::NativeWindows(Some(A)), true);
+    assert!(owner.persists());
+    assert!(!reader.persists());
+    assert!(Store::new(Path::new("unused"), Scope::NativeWindows(None)).persists());
+}
+
+#[test]
+fn a_blob_the_packfile_refuses_is_reported_so_its_warmup_pipeline_is_not_released() {
+    let scratch = Scratch::new();
+    let owner = Store::new_with_packfile(&scratch.0, Scope::NativeWindows(Some(A)), true);
+    let reader = Store::new_with_packfile(&scratch.0, Scope::NativeWindows(Some(A)), true);
+    assert!(!owner.pack.as_ref().unwrap().read_only());
+    assert!(reader.pack.as_ref().unwrap().read_only());
+
+    assert_eq!(warm_once(&reader, BLOB_A), Warmed { passed: false, kept: 0, refused: 1 });
+    assert!(!reader.on_disk(PSO));
+    assert_eq!(warm_once(&owner, BLOB_A), Warmed { passed: false, kept: 1, refused: 0 });
+    assert!(owner.on_disk(PSO));
 }
 
 #[test]
@@ -260,7 +387,7 @@ fn legacy_windows_blobs_are_ignored_and_incomplete_identity_reuses_only_memory()
         write(&scratch.0.join(folder), PSO, blob, false);
     }
 
-    let memory = Store::new(&scratch.0, Scope::NativeWindows(None), CAP);
+    let memory = Store::new(&scratch.0, Scope::NativeWindows(None));
     assert!(memory.entries.is_none());
     assert!(!driver.request(&memory, BLOB_A, true));
     driver.assert_calls(&[Call::Compiled]);
@@ -269,7 +396,7 @@ fn legacy_windows_blobs_are_ignored_and_incomplete_identity_reuses_only_memory()
     driver.assert_calls(&[Call::Accepted(BLOB_A)]);
     drop(memory);
 
-    let next_process = Store::new(&scratch.0, Scope::NativeWindows(None), CAP);
+    let next_process = Store::new(&scratch.0, Scope::NativeWindows(None));
     assert!(!next_process.on_disk(PSO));
     assert_eq!(
         fs::read_dir(&scratch.0).unwrap().count(),
@@ -348,139 +475,13 @@ fn wine_preserves_existing_blob_paths_and_reads() {
     ] {
         let legacy = scratch.0.join(folder);
         write(&legacy, PSO, BLOB_A, false);
-        let store = Store::new(&scratch.0, Scope::Wine { pix, vkd3d }, CAP);
+        let store = Store::new(&scratch.0, Scope::Wine { pix, vkd3d });
         assert_eq!(store.entries.as_deref(), Some(legacy.as_path()));
         assert!(driver.request(&store, BLOB_A, true));
         driver.assert_calls(&[]);
         driver.request(&store, BLOB_A, false);
         driver.assert_calls(&[Call::Accepted(BLOB_A)]);
     }
-}
-
-fn retained_names(retained: &Retained) -> Vec<&str> {
-    retained.order.iter().map(|(name, _)| name.as_str()).collect()
-}
-
-/// The ledger matches the map: the same names, and bytes the sum of both.
-fn assert_ledger(map: &HashMap<String, Arc<[u8]>>, retained: &Retained) {
-    let mut names = retained_names(retained);
-    names.sort_unstable();
-    let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
-    keys.sort_unstable();
-    assert_eq!(names, keys);
-    let ledger: u64 = retained.order.iter().map(|(_, len)| *len as u64).sum();
-    let held: u64 = map.values().map(|blob| blob.len() as u64).sum();
-    assert_eq!(retained.bytes, ledger);
-    assert_eq!(retained.bytes, held);
-}
-
-fn blob(len: usize) -> Arc<[u8]> {
-    vec![0xAB; len].into()
-}
-
-#[test]
-fn retained_blobs_evict_oldest_first_within_the_cap() {
-    let (mut map, mut retained) = (HashMap::new(), Retained::default());
-    retain(&mut map, &mut retained, "a", blob(4), 10);
-    retain(&mut map, &mut retained, "b", blob(4), 10);
-    assert_eq!(retained_names(&retained), ["a", "b"]);
-    assert_eq!(retained.bytes, 8);
-    retain(&mut map, &mut retained, "c", blob(4), 10);
-    assert_eq!(retained_names(&retained), ["b", "c"]);
-    assert!(!map.contains_key("a"));
-    assert_ledger(&map, &retained);
-    // Exactly at the cap stays.
-    retain(&mut map, &mut retained, "d", blob(2), 10);
-    assert_eq!(retained_names(&retained), ["b", "c", "d"]);
-    assert_eq!(retained.bytes, 10);
-    // One that needs two evicted.
-    retain(&mut map, &mut retained, "e", blob(7), 10);
-    assert_eq!(retained_names(&retained), ["d", "e"]);
-    assert_eq!(retained.bytes, 9);
-    assert_ledger(&map, &retained);
-}
-
-#[test]
-fn a_retained_blob_replaced_is_counted_once_and_as_the_newest() {
-    let (mut map, mut retained) = (HashMap::new(), Retained::default());
-    retain(&mut map, &mut retained, "a", blob(4), 10);
-    retain(&mut map, &mut retained, "b", blob(4), 10);
-    let replacement = blob(3);
-    retain(&mut map, &mut retained, "a", replacement.clone(), 10);
-    assert_eq!(retained_names(&retained), ["b", "a"]);
-    assert_eq!(retained.bytes, 7);
-    assert!(Arc::ptr_eq(&map["a"], &replacement));
-    assert_ledger(&map, &retained);
-    // The oldest is now "b", not the replaced "a".
-    retain(&mut map, &mut retained, "c", blob(4), 10);
-    assert_eq!(retained_names(&retained), ["a", "c"]);
-    assert_ledger(&map, &retained);
-    // The same name again and again never drifts.
-    for len in [1, 5, 2, 6] {
-        retain(&mut map, &mut retained, "c", blob(len), 10);
-        assert_ledger(&map, &retained);
-    }
-    assert_eq!(retained_names(&retained), ["a", "c"]);
-    assert_eq!(retained.bytes, 9);
-}
-
-#[test]
-fn a_blob_over_the_cap_is_not_retained_and_drops_the_one_it_replaces() {
-    let (mut map, mut retained) = (HashMap::new(), Retained::default());
-    retain(&mut map, &mut retained, "a", blob(4), 10);
-    retain(&mut map, &mut retained, "big", blob(11), 10);
-    assert_eq!(retained_names(&retained), ["a"]);
-    assert!(!map.contains_key("big"));
-    // A refused blob's replacement too large: the refused one goes as well.
-    retain(&mut map, &mut retained, "a", blob(11), 10);
-    assert!(map.is_empty());
-    assert_eq!(retained.bytes, 0);
-    assert_ledger(&map, &retained);
-}
-
-#[test]
-fn a_cap_of_zero_retains_nothing() {
-    let (mut map, mut retained) = (HashMap::new(), Retained::default());
-    retain(&mut map, &mut retained, "a", blob(4), 0);
-    retain(&mut map, &mut retained, "empty", blob(0), 0);
-    assert!(map.is_empty());
-    assert!(retained.order.is_empty());
-    assert_eq!(retained.bytes, 0);
-}
-
-/// The cap a store is given is the one it keeps to, whatever the
-/// environment says (`retained_cap_now` is read only for the run's store):
-/// with 0, a store without a folder reuses nothing, and with room, the same
-/// store reuses its blob.
-#[test]
-fn a_process_store_keeps_to_the_cap_it_is_given() {
-    let scratch = Scratch::new();
-    let driver = Driver::default();
-    let none = Store::new(&scratch.0, Scope::NativeWindows(None), 0);
-    assert!(none.entries.is_none());
-    for _ in 0..2 {
-        assert!(!driver.request(&none, BLOB_A, true), "nothing retained to pass over for");
-        driver.assert_calls(&[Call::Compiled]);
-        assert!(!none.on_disk(PSO));
-    }
-    assert!(none.pending.lock().unwrap().is_empty());
-
-    let room = Store::new(&scratch.0, Scope::NativeWindows(None), BLOB_A.len() as u64);
-    assert!(!driver.request(&room, BLOB_A, true));
-    driver.assert_calls(&[Call::Compiled]);
-    assert!(room.on_disk(PSO));
-    assert!(driver.request(&room, BLOB_A, true), "retained: passed over");
-    assert!(!driver.request(&room, BLOB_A, false));
-    driver.assert_calls(&[Call::Accepted(BLOB_A)]);
-}
-
-#[test]
-fn retained_cap_reads_megabytes_with_a_default() {
-    assert_eq!(retained_cap(None), RETAINED_MB_DEFAULT << 20);
-    assert_eq!(retained_cap(Some("not a number")), RETAINED_MB_DEFAULT << 20);
-    assert_eq!(retained_cap(Some(" 16 ")), 16 << 20);
-    assert_eq!(retained_cap(Some("0")), 0);
-    assert_eq!(retained_cap(Some(&u64::MAX.to_string())), u64::MAX);
 }
 
 #[test]
@@ -491,20 +492,6 @@ fn pipeline_blobs_switch_turns_off_only_on_zero_or_off() {
     assert!(!blobs_switch(Some("0")));
     assert!(!blobs_switch(Some(" 0 ")));
     assert!(!blobs_switch(Some("OFF")));
-}
-
-#[test]
-fn prepare_host_skips_vkd3d_app_cache_when_blobs_are_off() {
-    assert_eq!(vkd3d_app_cache_config(true, true, false, ""), None);
-    assert_eq!(vkd3d_app_cache_config(true, true, false, "no_descriptor_heap"), None);
-    assert_eq!(vkd3d_app_cache_config(false, true, true, ""), None);
-    assert_eq!(vkd3d_app_cache_config(true, false, true, ""), None);
-    assert_eq!(vkd3d_app_cache_config(true, true, true, ""), Some(APP_CACHE.to_owned()));
-    assert_eq!(
-        vkd3d_app_cache_config(true, true, true, "no_descriptor_heap"),
-        Some(format!("no_descriptor_heap,{APP_CACHE}"))
-    );
-    assert_eq!(vkd3d_app_cache_config(true, true, true, "no_descriptor_heap,pipeline_library_app_cache"), None);
 }
 
 /// The only user of [`in_play`] among the tests, so no other test writes
@@ -532,4 +519,13 @@ fn in_play_splits_creations_from_their_blob_and_compiled() {
     driver.request(&store, BLOB_A, false);
     driver.assert_calls(&[Call::Accepted(BLOB_A)]);
     assert_eq!(in_play_counts(), (from_blob, compiled));
+}
+
+#[test]
+fn only_a_from_blob_creation_over_100_ms_is_slow() {
+    assert!(!slow_from_blob(Duration::ZERO));
+    assert!(!slow_from_blob(Duration::from_millis(5)));
+    assert!(!slow_from_blob(Duration::from_millis(100)));
+    assert!(slow_from_blob(Duration::from_micros(100_001)));
+    assert!(slow_from_blob(Duration::from_millis(1756)));
 }

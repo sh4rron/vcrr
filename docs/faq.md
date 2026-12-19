@@ -37,12 +37,12 @@ Press `Alt + Enter` in-game to toggle borderless fullscreen. To start that way e
 
 ### 5. Do I still need NVIDIA Profile Inspector? Why did Profile Inspector not stop my crashes?
 - **With VCRR's `vcrr.exe`:** **No** - just run `& "C:\path\to\Vcrr\bin\vcrr.exe" nv-profile --mb 2048` (or `1024` on 8 GB GPUs) once from an **Administrator PowerShell**.
-- **Why manual Profile Inspector failed for many people:** Early guides copied from older builds told users to add `victory.exe` in step 10 instead of **`vcrr.exe`**! Because the executable is named **`vcrr.exe`**, adding `victory.exe` leaves `vcrr.exe` at the default 512 MiB heap (our startup `[advisor]` warns you if `vcrr.exe` is still at 512 MiB).
+- **Why manual Profile Inspector failed for many people:** Early guides copied from other builds told users to add another build's exe in step 10 instead of **`vcrr.exe`**! Because the executable is named **`vcrr.exe`**, adding another exe leaves `vcrr.exe` at the default 512 MiB heap (our startup `[advisor]` warns you if `vcrr.exe` is still at 512 MiB).
 - **Manual NVIDIA Profile Inspector steps (if using stock `vcrr.exe`):**
   1. Open `nvidiaProfileInspector.exe`, click **Create new profile** (sun/star icon), name it `vcrr`.
   2. Enable the **Show unknown settings** filter icon (top bar) so hidden driver hex keys appear.
   3. Find **`0x001ABC0F`** and set it to **`0x80000000`** (2 GB, for 12 GB+ GPUs) or **`0x40000000`** (1 GB, for 8–10 GB GPUs).
-  4. Click **Add application to current profile** and select **`Vcrr\bin\vcrr.exe`** *(NOT `victory.exe`!)*.
+  4. Click **Add application to current profile** and select **`Vcrr\bin\vcrr.exe`** *(not another build's exe!)*.
   5. Click **Apply changes** (top right).
 - **If an NVIDIA device-removal crash persists after correcting the shader heap:** follow the [D3D12 device-removal diagnostics](troubleshooting-and-crashes.md#2-detailed-fixes-for-common-errors). `VCRR_D3D12_DRED=1` records the command list and faulting GPU address. In older logs, `no breadcrumbs (0x887A0004)` means DRED data was unavailable; it is not necessarily the device-removal reason.
 
@@ -51,7 +51,7 @@ Press `Alt + Enter` in-game to toggle borderless fullscreen. To start that way e
 ### 6. Why does my game crash after 5–10 minutes on an 8 GB GPU (e.g., RTX 3070 Laptop / 4060), or have random frame drops while driving?
 - **Crashes after 5–10 minutes:**
   1. Verify the NVIDIA shader heap (`0x001ABC0F`) is actually applied to **`vcrr.exe`** (`& "C:\path\to\Vcrr\bin\vcrr.exe" nv-profile` should say `1024 MiB` or `2048 MiB`, not `512 MiB`).
-  2. Launch with **`series-s.cmd`** and leave **`stream_budget = default`** in `Vcrr\options.ini`: on cards under 10 GiB vcrr already lowers the streaming budget to a share of the card's memory (about 3300 MB on an 8 GB card; `play.log` says `the title's pool budget lowered from ...`). Do not set it lower: a starved stream budget leaves textures missing or popping in and can crash at `+0x2279daa` during scripted streaming waits (see [Troubleshooting](troubleshooting-and-crashes.md#3-diagnosing-exit--2147483645-0x80000003-by-exact-crash-offset)).
+  2. Launch with **`series-s.cmd`** and leave **`stream_budget = default`** in `Vcrr\options.ini`: on cards under 10 GiB vcrr already lowers the streaming budget to a share of the card's memory (4000 MB on an 8 GB card, held under 60% of the card's budget when other programs use it; `play.log` says `the title's pool budget lowered from ...`). Do not set it lower: a starved stream budget leaves textures missing or popping in and can crash at `+0x2279daa` during scripted streaming waits (see [Troubleshooting](troubleshooting-and-crashes.md#3-diagnosing-exit--2147483645-0x80000003-by-exact-crash-offset)).
   3. Press **`F10`** in-game and set **Texture Detail** to **`-1`** if VRAM still hits 100%.
   4. On 16 GB RAM PCs, make sure your Windows **Pagefile (Virtual Memory)** is enabled on an SSD (System Managed or 16–32 GB). Windows counts all of vcrr's graphics-card memory in its commit, so vcrr's commit is about RAM in use + VRAM in use (see [Troubleshooting](troubleshooting-and-crashes.md#f-high-memory-use-commit-and-the-page-file)).
 - **Stutters / frame drops in new areas:**
@@ -71,13 +71,13 @@ Both work at the same time by default: press a controller button or move the mou
 ---
 
 ### 8. Copying saves crashed Vcrr or started a new game from scratch!
-- **Started from scratch:** The active profile directory is normally `Vcrr\data\7952987A\` when using the bundled `series-s.cmd` / `series-x.cmd` launchers, which set `VCRR_DATA_DIR` to the package's `data` folder. For a custom launcher, check its `VCRR_DATA_DIR`; `vcrr.exe config` prints the effective `data_dir` when run in the same environment. If `VCRR_DATA_DIR` is unset, the Windows default is `%LOCALAPPDATA%\vcrr\data`. Follow the [save migration steps](setup-and-quickstart.md#4-migrating-game-saves-darner--victory--foxhound--vcrr) to back up the destination and copy both folders without merging save slots.
-- **Crashed on launch after copying:** Do **NOT** copy `settings.ini` or `temp\` from Darner/VIctory - only copy the **`saves`** and **`storage`** folders! If you accidentally copied the other port's `settings.ini`, close the game and move that file from the destination profile to a backup folder.
+- **Started from scratch:** The active profile directory is normally `Vcrr\data\7952987A\` when using the bundled `series-s.cmd` / `series-x.cmd` launchers, which set `VCRR_DATA_DIR` to the package's `data` folder. For a custom launcher, check its `VCRR_DATA_DIR`; `vcrr.exe config` prints the effective `data_dir` when run in the same environment. If `VCRR_DATA_DIR` is unset, the Windows default is `%LOCALAPPDATA%\vcrr\data`. Follow the [save migration steps](setup-and-quickstart.md#4-migrating-game-saves-from-another-build) to back up the destination and copy both folders without merging save slots.
+- **Crashed on launch after copying:** Do **NOT** copy `settings.ini` or `temp\` from another build - only copy the **`saves`** and **`storage`** folders! If you accidentally copied the other port's `settings.ini`, close the game and move that file from the destination profile to a backup folder.
 
 ---
 
-### 9. Where did the source code come from, and what if I don't trust prebuilt `.exe` files?
-VCRR started from the `src.zip` that CNF published in its Fluxer announcements (commit `1c2a608`, `GPL-3.0-or-later`). The [`stock-original`](https://github.com/larpcity/larp/tree/stock-original) branch holds that source unmodified, and every change since is in the commit history of `main`.
+### 9. What if I don't trust prebuilt `.exe` files?
+VCRR is free software under `GPL-3.0-or-later`; every change is in the commit history of `main`.
 
 If you'd rather not run a prebuilt `.exe`, [build it from source](../README.md#building-from-source).
 
@@ -107,4 +107,4 @@ On builds with a supported recording-thread hook, `VCRR_SUBRENDER_WORKERS` can r
 
 Even when `vcrr` finds its pipeline blobs, NVIDIA's driver can have more work to do. Its separate disk cache holds compiled shaders and evicts older entries when it approaches its size limit. In **NVIDIA Control Panel → Manage 3D settings → Global Settings → Shader Cache Size**, try a larger limit that fits your free disk space, or **Unlimited** if you have room. Keep the caches intact and compare repeat launches with the same build and settings. [NVIDIA's Shader Cache Size reference](https://www.nvidia.com/content/Control-Panel-Help/vLatest/en-us/mergedProjects/nv3D/Manage_3D_Settings_%28reference%29.htm)
 
-On `v1.1.12`, one RTX 5070 Ti user (driver 621.47) kept extra pipelines resident, selected **Unlimited**, and also moved a legacy driver cache file. The next two menu waits took 1 min 45 s and 1 min 6 s as the cache grew. Those timings include cache warming. [Setup and timings from issue #2512](https://github.com/larpcity/larp/issues/2512)
+On `v1.1.12`, one RTX 5070 Ti user (driver 621.47) kept extra pipelines resident, selected **Unlimited**, and also moved a legacy driver cache file. The next two menu waits took 1 min 45 s and 1 min 6 s as the cache grew. Those timings include cache warming.

@@ -1,8 +1,10 @@
-//! VCRR_DESCRIPTOR_STRIPES selects the mapping once per heap. The default keeps the
-//! original 64 low-bit locks. Modes 1 and 2 hash the slot into at most 1024 and
-//! 16384 cache-line-sized locks respectively (64 KiB and 1 MiB per large heap).
+//! VCRR_DESCRIPTOR_STRIPES selects the mapping once per heap. The default (mode 2)
+//! hashes the slot into at most 16384 cache-line-sized locks (1 MiB per large heap)
+//! so streaming bursts updating thousands of texture views do not block recording
+//! threads on unrelated slots. Mode 1 uses at most 1024 hashed locks (64 KiB), and
+//! mode 0 restores the original 64 low-bit locks for A/B testing.
 
-// Adapted from Darner 710852a (descriptor/host.rs), based on ReVIctory
+// Striped descriptor host map (GPL-3.0-or-later)
 // 74ff043. The mapping is fixed for each heap's entire lifetime. Every
 // reader, writer, eviction check and try-lock must choose the same stripe.
 pub(super) struct Stripes {

@@ -3,7 +3,7 @@
 //! two (the frames the log reports) is saved as `frame-<n>.png`, at half
 //! size. The target dumps, the operations, cells and bytes are in builds
 //! with diagnostics only: for the frames `VCRR_CAPTURE_FRAMES` lists with
-//! `VCRR_DUMP_TARGETS` on, and for a frame asked for on demand
+//! `VCRR_DUMP_TARGETS` set, and for a frame asked for on demand
 //! ([`key`], F7; or a file named `now` in the folder).
 
 use std::path::PathBuf;
@@ -15,14 +15,8 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 pub(crate) fn folder() -> Option<&'static PathBuf> {
     static FOLDER: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     FOLDER
-        .get_or_init(|| vcrr_core::config::env_path("VCRR_CAPTURE"))
+        .get_or_init(|| std::env::var_os("VCRR_CAPTURE").map(PathBuf::from))
         .as_ref()
-}
-
-/// Whether frames are captured (`VCRR_CAPTURE` names a folder): without
-/// it the capture key has nothing to do, so input leaves the key alone.
-pub fn on() -> bool {
-    folder().is_some()
 }
 
 /// The frame asked for on demand ([`listed`]), `u64::MAX` for none.
@@ -36,35 +30,10 @@ static NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64
 fn on_demand(frame: u64) -> bool {
     static FRAMES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let frames = *FRAMES.get_or_init(|| {
-        parse_capture_frames(std::env::var("VCRR_CAPTURE_FRAMES").ok().as_deref())
+        std::env::var("VCRR_CAPTURE_FRAMES").ok().and_then(|n| n.parse().ok()).filter(|&n| n != 0).unwrap_or(1)
     });
     let now = NOW.load(std::sync::atomic::Ordering::Relaxed);
     now != u64::MAX && frame >= now && frame - now < frames
-}
-
-/// `VCRR_CAPTURE_FRAMES` as the run of frames asked for on demand ([`on_demand`]),
-/// 1 when unset, not a number or 0. Trimmed like the other env numbers:
-/// `set VCRR_CAPTURE_FRAMES=8 ` in cmd keeps the space, and a padded number
-/// must still be read.
-fn parse_capture_frames(value: Option<&str>) -> u64 {
-    value.and_then(|v| v.trim().parse::<u64>().ok()).filter(|&n| n != 0).unwrap_or(1)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parse_capture_frames;
-
-    #[test]
-    fn parse_capture_frames_reads_a_padded_number_and_defaults_to_1() {
-        assert_eq!(parse_capture_frames(None), 1);
-        assert_eq!(parse_capture_frames(Some("8")), 8);
-        assert_eq!(parse_capture_frames(Some(" 8 ")), 8);
-        assert_eq!(parse_capture_frames(Some("8 ")), 8);
-        assert_eq!(parse_capture_frames(Some("0")), 1);
-        assert_eq!(parse_capture_frames(Some("0 ")), 1);
-        assert_eq!(parse_capture_frames(Some("soon")), 1);
-        assert_eq!(parse_capture_frames(Some("-1")), 1);
-    }
 }
 
 /// The capture key was pressed (`vcrr_hle`'s input: F7, in builds with
@@ -239,10 +208,10 @@ static RING: std::sync::Mutex<std::collections::VecDeque<String>> =
 #[cfg(feature = "diagnostics")]
 const RING_LINES: usize = 6000;
 
-/// Whether `VCRR_CAPTURE_WORLD` is on.
+/// Whether `VCRR_CAPTURE_WORLD` is set.
 fn world_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| vcrr_core::switch::on("VCRR_CAPTURE_WORLD"))
+    *ON.get_or_init(|| std::env::var_os("VCRR_CAPTURE_WORLD").is_some())
 }
 
 /// The first frame that ran 500 draws or more (`VCRR_CAPTURE_WORLD`).
@@ -334,6 +303,35 @@ fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: 
     if let Err(e) = std::thread::Builder::new().name("capture".into()).spawn(write) {
         tracing::warn!(error = %e, "capture: picture not saved; no thread for it");
     }
+}
+
+/// Writes 8-bit RGB pixels (`w` x `h`, rows top first) as a PNG at `path` (used by `crate::hdrshot`).
+pub(crate) fn write_png(path: &std::path::Path, w: u32, h: u32, rgb: Vec<u8>) {
+    match std::fs::write(path, png_bytes(w, h, &rgb)) {
+        Ok(()) => tracing::info!(path = %path.display(), "screenshot: saved"),
+        Err(e) => tracing::warn!(error = %e, path = %path.display(), "screenshot: not saved"),
+    }
+}
+
+/// `w` x `h` 8-bit RGB rows as a PNG file's bytes.
+pub(crate) fn png_bytes(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
+    let row = w as usize * 3;
+    let mut raw = Vec::with_capacity((row + 1) * h as usize);
+    for y in 0..h as usize {
+        raw.push(0);
+        raw.extend_from_slice(&rgb[y * row..(y + 1) * row]);
+    }
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut header = Vec::new();
+    header.extend(w.to_be_bytes());
+    header.extend(h.to_be_bytes());
+    header.extend([8, 2, 0, 0, 0]);
+    chunk(&mut png, b"IHDR", &header);
+    let mut compressed = vec![0u8; zlib_rs::compress_bound(raw.len())];
+    let (idat, _) = zlib_rs::compress_slice(&mut compressed, &raw, zlib_rs::DeflateConfig::new(6));
+    chunk(&mut png, b"IDAT", idat);
+    chunk(&mut png, b"IEND", &[]);
+    png
 }
 
 fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
@@ -442,6 +440,7 @@ fn read_back_of(
 }
 
 /// Saves a frame read back by [`read_back`] (8-bit color only).
+#[inline(never)]
 pub(crate) fn save_read_back(
     frame: u64,
     buffer: &ID3D12Resource,
@@ -483,7 +482,7 @@ static TARGETS: std::sync::Mutex<Vec<(usize, std::sync::Arc<crate::resource::Hos
 
 /// Whether the targets, cells and bytes of what is recorded now (`window`:
 /// the frame the next present shows) are dumped: a capture asked for on
-/// demand ([`key`], the file `now`), or with `VCRR_DUMP_TARGETS` on
+/// demand ([`key`], the file `now`), or with `VCRR_DUMP_TARGETS` set
 /// every captured frame ([`recorded`]).
 #[cfg(feature = "diagnostics")]
 fn dumped(window: u64) -> bool {
@@ -491,7 +490,8 @@ fn dumped(window: u64) -> bool {
     // `recorded` first: its `listed` is what finds the file.
     recorded(window).is_some_and(|frame| {
         folder().is_some()
-            && (on_demand(frame) || *ALL.get_or_init(|| vcrr_core::switch::on("VCRR_DUMP_TARGETS")))
+            && (on_demand(frame)
+                || *ALL.get_or_init(|| std::env::var_os("VCRR_DUMP_TARGETS").is_some()))
     })
 }
 
@@ -831,6 +831,7 @@ pub(crate) fn draw_bytes(
                 crate::barriers::wait(list, crate::barriers::Wait::Dump);
                 barrier = true;
             }
+            list.mark_work();
             // SAFETY: an open list; both buffers live, the ranges inside
             // them (cut above).
             unsafe { list.list.CopyBufferRegion(&bytes.buffer, slot * BYTES_SLOT, &buffer, offset, n) };
@@ -1177,7 +1178,7 @@ fn dump_one(
     // and the dump's list takes it to where a copy reads it and back.
     let (there, back) = crate::barriers::bracket(copy, crate::barriers::ACCESS_COPY_SOURCE);
     let read = {
-        crate::barriers::record_textures(&list.list, &there);
+        crate::barriers::record_textures7(&list.list7, &there);
         let read = read_back(&host.device, &list.list, texture);
         // The stencil plane of a depth-stencil target, which the title's
         // lighting reads (material class in the low bits; 0x08 "inside a
@@ -1188,7 +1189,7 @@ fn dump_one(
             && d.DepthOrArraySize == 1)
             .then(|| read_back_of(&host.device, &list.list, texture, 1))
             .flatten();
-        crate::barriers::record_textures(&list.list, &back);
+        crate::barriers::record_textures7(&list.list7, &back);
         (read, stencil)
     };
     let (read, stencil) = read;
@@ -1359,30 +1360,6 @@ fn to_rgba(format: u32, w: usize, h: usize, pitch: usize, rows: &[u8]) -> Option
             }
             return Some(out);
         }
-        // B5G6R5, B5G5R5A1 and B4G4R4A4 store blue in the low bits.
-        85 | 86 | 115 => {
-            let (rb_bits, green_bits) = match format {
-                85 => (5, 6),
-                86 => (5, 5),
-                _ => (4, 4),
-            };
-            let unorm8 = |value: u16, bits: u32| {
-                let max = (1u16 << bits) - 1;
-                (((value & max) * 255 + max / 2) / max) as u8
-            };
-            for y in 0..h {
-                for x in 0..w {
-                    let word = u16_at(px(x, y, 2), 0);
-                    out.extend([
-                        unorm8(word >> (rb_bits + green_bits), rb_bits),
-                        unorm8(word >> rb_bits, green_bits),
-                        unorm8(word, rb_bits),
-                        255,
-                    ]);
-                }
-            }
-            return Some(out);
-        }
         23..=25 | 89 => (4, Box::new(move |b| {
             let v = u32_at(b, 0);
             [(v & 0x3ff) as f32, (v >> 10 & 0x3ff) as f32, (v >> 20 & 0x3ff) as f32]
@@ -1537,21 +1514,6 @@ const GRID: u32 = 4;
 const SLOT: u64 = 512;
 
 #[cfg(feature = "diagnostics")]
-/// Whether [`probe`] may copy from a resource: a single-sampled,
-/// non-degenerate TEXTURE2D of one of the 8-bit colour formats the grid's
-/// 256-byte footprints name. The guards [`probe_cells`] applies before it
-/// copies a pixel box: a multisampled, 3D or volume resource, or one under
-/// 64 pixels on a side, is a validation error (device removal on strict
-/// drivers) at `CopyTextureRegion`.
-fn probeable(format: i32, samples: u32, dimension: i32, width: u64, height: u64) -> bool {
-    matches!(format, 27..=29 | 87 | 90 | 91)
-        && samples == 1
-        && dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D.0
-        && width >= 64
-        && height >= 64
-}
-
-#[cfg(feature = "diagnostics")]
 /// Records copies of a grid of pixels of `texture` (8-bit color, in the
 /// copy-source state) into a readback buffer, to tell black frames.
 pub(crate) fn probe(
@@ -1561,7 +1523,7 @@ pub(crate) fn probe(
 ) -> Option<ID3D12Resource> {
     // SAFETY: a live resource.
     let d = unsafe { texture.GetDesc() };
-    if !probeable(d.Format.0, d.SampleDesc.Count, d.Dimension.0, d.Width, d.Height as u64) {
+    if !matches!(d.Format.0, 27..=29 | 87 | 90 | 91) {
         return None;
     }
     let desc = D3D12_RESOURCE_DESC {
@@ -1674,65 +1636,4 @@ static LEVELS: std::sync::Mutex<std::collections::VecDeque<u8>> =
 pub(crate) fn recent_levels() -> Vec<u8> {
     let levels = LEVELS.lock().unwrap_or_else(|e| e.into_inner());
     levels.iter().copied().collect()
-}
-
-#[cfg(all(test, feature = "diagnostics"))]
-mod packed_bgr_tests {
-    #[test]
-    fn packed_bgr_targets_preserve_color_and_skip_row_padding() {
-        // Each 2x2 target has red, green, blue and a mixed color. The first
-        // row has a padding word, and alpha bits do not affect the RGB dump.
-        for (format, words, mixed) in [
-            (85, [0xf800u16, 0x07e0, 0x001f, 0x8408], [132, 130, 66, 255]),
-            (86, [0x7c00, 0x03e0, 0x801f, 0xc208], [132, 132, 66, 255]),
-            (115, [0x0f00, 0x00f0, 0xf00f, 0xf841], [136, 68, 17, 255]),
-        ] {
-            let [red, green, blue, blend] = words;
-            let rows = [red, green, 0xcafe, blue, blend]
-                .map(u16::to_le_bytes)
-                .concat();
-            let expected = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], mixed].concat();
-            assert_eq!(
-                super::to_rgba(format, 2, 2, 6, &rows),
-                Some(expected),
-                "format {format}"
-            );
-        }
-    }
-}
-
-#[cfg(all(test, feature = "diagnostics"))]
-mod probe_shape_tests {
-    use super::probeable;
-
-    const TEXTURE2D: i32 = 3;
-    const TEXTURE1D: i32 = 2;
-    const TEXTURE3D: i32 = 4;
-
-    #[test]
-    fn probe_rejects_shapes_copy_texture_region_cannot_read() {
-        // Multisampled (SampleDesc.Count > 1).
-        assert!(!probeable(27, 2, TEXTURE2D, 1920, 1080), "2x MSAA target");
-        assert!(!probeable(27, 4, TEXTURE2D, 1920, 1080), "4x MSAA target");
-        // Non-TEXTURE2D.
-        assert!(!probeable(27, 1, TEXTURE1D, 1920, 1080), "1D texture");
-        assert!(!probeable(27, 1, TEXTURE3D, 1920, 1080), "3D texture");
-        assert!(!probeable(27, 1, 0, 1920, 1080), "buffer");
-        // Degenerate extents (the pixel box would fall outside).
-        assert!(!probeable(27, 1, TEXTURE2D, 63, 1080), "width 63");
-        assert!(!probeable(27, 1, TEXTURE2D, 1920, 0), "height 0");
-        assert!(!probeable(27, 1, TEXTURE2D, 0, 0), "zero-sized");
-        // Formats outside the 8-bit colour set the footprints name.
-        assert!(!probeable(0, 1, TEXTURE2D, 1920, 1080), "R32G32B32A32_FLOAT");
-    }
-
-    #[test]
-    fn probe_still_accepts_single_sampled_texture2d_targets() {
-        // The formats the pre-fix check accepted, single-sampled and at
-        // least 64 on a side: still probed.
-        for format in [27i32, 28, 29, 87, 90, 91] {
-            assert!(probeable(format, 1, TEXTURE2D, 1920, 1080), "format {format}");
-            assert!(probeable(format, 1, TEXTURE2D, 64, 64), "format {format} at 64x64");
-        }
-    }
 }

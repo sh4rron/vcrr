@@ -64,6 +64,31 @@ pub fn latest() -> Result<Release> {
     parse_release(&serde_json::from_slice(&body)?)
 }
 
+/// How many published releases are newer than `current` ("you are N versions behind"): drafts
+/// and pre-releases do not count.
+pub fn count_newer(releases: &serde_json::Value, current: &str) -> u32 {
+    releases.as_array().map_or(0, |list| {
+        list.iter()
+            .filter(|r| !r.get("draft").and_then(|d| d.as_bool()).unwrap_or(false))
+            .filter(|r| !r.get("prerelease").and_then(|d| d.as_bool()).unwrap_or(false))
+            .filter_map(|r| r.get("tag_name").and_then(|t| t.as_str()))
+            .filter(|tag| newer(tag, current))
+            .count() as u32
+    })
+}
+
+/// [`count_newer`] over the repository's last 30 releases.
+pub fn behind(current: &str) -> Result<u32> {
+    let body = curl(&[
+        "--max-time",
+        "20",
+        "-H",
+        "Accept: application/vnd.github+json",
+        &format!("https://api.github.com/repos/{REPO}/releases?per_page=30"),
+    ])?;
+    Ok(count_newer(&serde_json::from_slice(&body)?, current))
+}
+
 pub fn parse_release(v: &serde_json::Value) -> Result<Release> {
     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
     let tag = s("tag_name");
@@ -283,5 +308,23 @@ mod tests {
         }
         assert_eq!(rollbacks(d.path()), vec!["v0.10.0", "v0.9.1", "v0.2.0"]);
         assert!(rollback("..", d.path(), d.path()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod behind_tests {
+    #[test]
+    fn versions_behind_counts_published_newer_releases_only() {
+        let list = serde_json::json!([
+            { "tag_name": "v0.4.0-rc1", "prerelease": true, "draft": false },
+            { "tag_name": "v0.3.2", "prerelease": false, "draft": true },
+            { "tag_name": "v0.3.2", "prerelease": false, "draft": false },
+            { "tag_name": "v0.3.1", "prerelease": false, "draft": false },
+            { "tag_name": "v0.3.0", "prerelease": false, "draft": false },
+            { "tag_name": "v0.2.1", "prerelease": false, "draft": false },
+        ]);
+        assert_eq!(super::count_newer(&list, "v0.3.0"), 2);
+        assert_eq!(super::count_newer(&list, "v0.3.2"), 0);
+        assert_eq!(super::count_newer(&serde_json::json!({ "message": "rate limited" }), "v0.3.0"), 0);
     }
 }

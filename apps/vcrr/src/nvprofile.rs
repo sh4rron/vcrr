@@ -1,20 +1,38 @@
 //! `vcrr nv-profile`: NVIDIA's shader heap for the game, through the driver's own profiles.
 //!
-//! Ported from Darner (`nvprofile.rs`, GPL-3.0-or-later).
+//! NVIDIA driver profile helper (GPL-3.0-or-later).
 //! The driver keeps the compiled code of every pipeline in a heap of 512 MiB by default.
 //! Setting `0x001ABC0F` to 1024 or 2048 MiB prevents `0x887A0005` (`-2005270523`) Device Lost
 //! crashes without needing NVIDIA Profile Inspector manually.
 
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
 /// The driver setting: the size of the shader heap, in bytes (a DWORD).
 pub const SHADER_HEAP_SETTING: u32 = 0x001A_BC0F;
+/// The driver setting: the folder of the driver's own shader disk cache (a string).
+pub const SHADER_DISK_CACHE_PATH_SETTING: u32 = 0x0019_9FFF;
+/// The driver setting: the most the driver's shader disk cache keeps, MiB (a DWORD).
+pub const SHADER_DISK_CACHE_MAX_SIZE_SETTING: u32 = 0x00AC_8497;
+/// No limit on the driver's shader disk cache.
+pub const SHADER_DISK_CACHE_UNLIMITED: u32 = u32::MAX;
+/// The smallest and largest finite disk cache sizes accepted, MiB.
+pub const MIN_DXCACHE_MB: u32 = 4096;
+pub const MAX_DXCACHE_MB: u32 = 1_048_576;
+/// The disk cache size set with the folder unless another is asked for, MiB.
+pub const DEFAULT_DXCACHE_MB: u32 = 10240;
 /// Our profile's name.
-pub const PROFILE: &str = "VCRR (shader heap)";
+pub const PROFILE: &str = "Vcrr (shader heap)";
 /// The sizes offered, MiB.
 pub const SIZES_MB: [u32; 2] = [1024, 2048];
+
+const MAX_DXCACHE_DIR_UTF16: usize = 230;
+const NVDRS_DWORD_TYPE: u32 = 0;
+const NVDRS_WSTRING_TYPE: u32 = 3;
+const DRIVE_FIXED: u32 = 3;
+const DRIVE_RAMDISK: u32 = 6;
 
 const UNICODE_LEN: usize = 2048;
 type Unicode = [u16; UNICODE_LEN];
@@ -23,6 +41,7 @@ const OK: i32 = 0;
 const SETTING_NOT_FOUND: i32 = -160;
 const PROFILE_NOT_FOUND: i32 = -163;
 const EXECUTABLE_NOT_FOUND: i32 = -166;
+const EXECUTABLE_PATH_IS_AMBIGUOUS: i32 = -182;
 const INVALID_USER_PRIVILEGE: i32 = -137;
 
 /// What a refused write of the driver's settings says to the user: NvAPI
@@ -97,16 +116,120 @@ fn zeroed<T>() -> Box<T> {
     unsafe { Box::new(std::mem::zeroed()) }
 }
 
-pub fn bytes_of(mb: u32) -> u32 {
-    mb << 20
+fn encode_wstring(s: &str, dst: &mut [u8; 4100]) -> Result<()> {
+    if s.contains('\0') {
+        bail!("string setting contains an interior NUL");
+    }
+    let units: Vec<u16> = s.encode_utf16().collect();
+    if units.len() >= UNICODE_LEN {
+        bail!("string setting exceeds {UNICODE_LEN}-unit NUL-terminated buffer");
+    }
+    dst.fill(0);
+    for (idx, unit) in units.into_iter().enumerate() {
+        dst[idx * 2..idx * 2 + 2].copy_from_slice(&unit.to_le_bytes());
+    }
+    Ok(())
 }
 
-/// Capture the real executable before `VCRR_HOST_NAME` masks it for mods.
-pub fn own_name() -> String {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| "vcrr.exe".to_owned())
+fn normalize_dxcache_dir(raw: &str) -> Result<(String, char)> {
+    use std::path::{Component, Prefix};
+
+    if raw.is_empty() {
+        bail!("DXCache directory path cannot be empty");
+    }
+    if raw.contains('\0') {
+        bail!("DXCache directory path cannot contain NUL");
+    }
+    if raw.starts_with('%') {
+        bail!("NVIDIA's NvMemMapStoragex.dll requires a literal local drive path, not an unexpanded %ENVVAR%");
+    }
+    let s = raw.replace('/', "\\");
+    if s.starts_with(r"\\?\") && s.split('\\').any(|part| part.ends_with(['.', ' '])) {
+        bail!("stripping the verbatim path prefix would change the directory path");
+    }
+    if s.split('\\').any(|part| part == "." || part == "..") {
+        bail!("NVIDIA DXCache directory path cannot contain '.' or '..' components");
+    }
+    let path = Path::new(&s);
+    let mut components = path.components();
+    let drive = match (components.next(), components.next()) {
+        (Some(Component::Prefix(p)), Some(Component::RootDir)) => match p.kind() {
+            Prefix::Disk(b) | Prefix::VerbatimDisk(b) => char::from(b).to_ascii_uppercase(),
+            Prefix::UNC(_, _) | Prefix::VerbatimUNC(_, _) => {
+                bail!("NVIDIA DXCache directory must be on a local fixed drive, not a UNC share")
+            }
+            _ => bail!("NVIDIA DXCache directory must be a local DOS drive path (e.g. C:\\path\\to\\dir)"),
+        },
+        _ => bail!("NVIDIA DXCache directory must be an absolute local drive path (e.g. C:\\path\\to\\dir)"),
+    };
+    let mut segments = Vec::new();
+    for comp in components {
+        match comp {
+            Component::Normal(seg) => segments.push(seg.to_str().context("DXCache directory path is not valid Unicode")?),
+            _ => bail!("unexpected path component in DXCache directory"),
+        }
+    }
+    if segments.is_empty() {
+        bail!("refusing to place NVIDIA DXCache directly at drive root {drive}:\\; use a dedicated subdirectory");
+    }
+    let normalized = format!("{drive}:\\{}", segments.join("\\"));
+    let utf16_len = normalized.encode_utf16().count();
+    if utf16_len > MAX_DXCACHE_DIR_UTF16 {
+        bail!(
+            "NVIDIA DXCache directory path is {utf16_len} UTF-16 units (max {MAX_DXCACHE_DIR_UTF16} so .nvph paths fit the driver's buffer)"
+        );
+    }
+    Ok((normalized, drive))
+}
+
+fn check_fixed_drive(drive: char) -> Result<()> {
+    unsafe extern "system" {
+        fn GetDriveTypeW(lp_root_path_name: *const u16) -> u32;
+    }
+    let root = [drive as u16, u16::from(b':'), u16::from(b'\\'), 0];
+    let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
+    if kind != DRIVE_FIXED && kind != DRIVE_RAMDISK {
+        bail!(
+            "drive {drive}:\\ is not a fixed local or RAM disk (GetDriveTypeW={kind}); NVIDIA DXCache refuses removable/network drives"
+        );
+    }
+    Ok(())
+}
+
+fn dxcache_dir(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    if var("VCRR_CACHE_DIR").is_some() {
+        return None;
+    }
+    let local = PathBuf::from(var("LOCALAPPDATA").filter(|v| !v.is_empty())?);
+    Some(local.join("vcrr-epoch3").join("cache-v06").join("dxcache"))
+}
+
+fn prepare_dxcache_dir(path: &Path) -> Result<String> {
+    let abs = std::path::absolute(path).with_context(|| format!("resolving DXCache directory {}", path.display()))?;
+    let abs = abs.to_str().context("resolved DXCache directory path is not valid Unicode")?;
+    let (normalized, drive) = normalize_dxcache_dir(abs)?;
+    vcrr_core::ensure_outside_repo(Path::new(&normalized))?;
+    check_fixed_drive(drive)?;
+    std::fs::create_dir_all(&normalized).with_context(|| format!("creating NVIDIA DXCache directory {normalized}"))?;
+    Ok(normalized)
+}
+
+fn default_dxcache_cap(isolated: bool, settings: &[(u32, u32)]) -> Option<(u32, u32)> {
+    (isolated && !settings.iter().any(|&(id, _)| id == SHADER_DISK_CACHE_MAX_SIZE_SETTING))
+        .then_some((SHADER_DISK_CACHE_MAX_SIZE_SETTING, DEFAULT_DXCACHE_MB))
+}
+
+fn driver_dwords(run_cache_set: bool, isolated: bool, settings: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    settings
+        .iter()
+        .copied()
+        .filter(|&(id, _)| !(run_cache_set && id == SHADER_DISK_CACHE_MAX_SIZE_SETTING))
+        .chain(default_dxcache_cap(isolated, settings))
+        .collect()
+}
+
+pub fn bytes_of(mb: u32) -> u32 {
+    mb << 20
 }
 
 pub fn exe_names(own: Option<&str>, extra: &[String]) -> Vec<String> {
@@ -131,71 +254,8 @@ pub fn exe_names(own: Option<&str>, extra: &[String]) -> Vec<String> {
     names
 }
 
-/// NvAPI only promises the profile used at launch for a fully qualified path.
-/// Its application key is a NUL-terminated NvAPI_UnicodeString, not a Win32 device path.
-fn lookup_name(exe: &str) -> Result<String> {
-    use std::path::{Component, Path, Prefix};
-
-    let mut name = exe.replace('/', "\\");
-    if name.starts_with(r"\\?\") && name.split('\\').any(|part| part.ends_with(['.', ' '])) {
-        bail!("stripping the verbatim path prefix would change the executable name");
-    }
-    let path = Path::new(&name);
-    match path.components().next() {
-        Some(Component::Prefix(p)) if path.is_absolute() => match p.kind() {
-            Prefix::VerbatimDisk(_) => name.replace_range(..4, ""),
-            Prefix::VerbatimUNC(_, _) => name.replace_range(..8, r"\\"),
-            Prefix::Disk(_) | Prefix::UNC(_, _) => (),
-            _ => bail!("not a DOS or UNC executable path"),
-        },
-        Some(Component::Normal(_)) if !name.contains(['\\', ':']) => {
-            if !name.to_ascii_lowercase().ends_with(".exe") {
-                name.push_str(".exe");
-            }
-        }
-        _ => bail!("use a full executable path or a bare executable name"),
-    }
-    if name.contains('\0') || name.encode_utf16().count() >= UNICODE_LEN {
-        bail!("executable name does not fit the driver's {UNICODE_LEN}-unit NUL-terminated string");
-    }
-    Ok(name)
-}
-
-pub fn own_path() -> Result<String> {
-    let path = std::env::current_exe()?;
-    lookup_name(path.to_str().context("executable path is not valid Unicode")?)
-}
-
-fn status_names(own: &str, extra: &[String]) -> Result<Vec<String>> {
-    let mut names = vec![lookup_name(own)?];
-    for exe in extra {
-        let name = lookup_name(exe)?;
-        if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
-            names.push(name);
-        }
-    }
-    Ok(names)
-}
-
 type Session = *mut c_void;
 type Handle = *mut c_void;
-
-struct MatchedApp {
-    profile: Handle,
-    name: String,
-}
-
-/// Keep the path's match even if the basename used by `install` is ambiguous.
-fn effective_application(
-    exe: &str,
-    mut find: impl FnMut(&str) -> Result<Option<MatchedApp>>,
-) -> Result<(Option<MatchedApp>, bool)> {
-    let effective = find(exe)?;
-    let same_profile = exe.rsplit_once('\\').is_none_or(|(_, bare)| {
-        find(bare).is_ok_and(|other| other.map(|a| a.profile) == effective.as_ref().map(|a| a.profile))
-    });
-    Ok((effective, same_profile))
-}
 
 struct Api {
     create_session: unsafe extern "C" fn(*mut Session) -> i32,
@@ -209,6 +269,7 @@ struct Api {
     find_application: unsafe extern "C" fn(Session, *const u16, *mut Handle, *mut Application) -> i32,
     set_setting: unsafe extern "C" fn(Session, Handle, *mut Setting) -> i32,
     get_setting: unsafe extern "C" fn(Session, Handle, u32, *mut Setting) -> i32,
+    get_base_profile: unsafe extern "C" fn(Session, *mut Handle) -> i32,
     get_profile_info: unsafe extern "C" fn(Session, Handle, *mut Profile) -> i32,
 }
 
@@ -258,6 +319,7 @@ impl Api {
                 find_application: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Session, *const u16, *mut Handle, *mut Application) -> i32>(get(0xEEE5_66B2, "NvAPI_DRS_FindApplicationByName")?),
                 set_setting: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Session, Handle, *mut Setting) -> i32>(get(0x577D_D202, "NvAPI_DRS_SetSetting")?),
                 get_setting: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Session, Handle, u32, *mut Setting) -> i32>(get(0x73BF_8338, "NvAPI_DRS_GetSetting")?),
+                get_base_profile: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Session, *mut Handle) -> i32>(get(0xDA84_66A0, "NvAPI_DRS_GetBaseProfile")?),
                 get_profile_info: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Session, Handle, *mut Profile) -> i32>(get(0x61CD_6FD6, "NvAPI_DRS_GetProfileInfo")?),
             })
         }
@@ -295,42 +357,34 @@ impl Drs {
         }
     }
 
-    fn application(&self, exe: &str) -> Result<Option<MatchedApp>> {
+    fn profile_of(&self, exe: &str) -> Result<Option<(Handle, String)>> {
         let name = unicode(exe);
         let mut handle: Handle = std::ptr::null_mut();
         let mut app = zeroed::<Application>();
         app.version = version::<Application>(1);
         match unsafe { (self.api.find_application)(self.session, name.as_ptr(), &mut handle, &mut *app) } {
-            OK => Ok(Some(MatchedApp { profile: handle, name: from_unicode(&app.app_name) })),
-            EXECUTABLE_NOT_FOUND => Ok(None),
+            OK => Ok(Some((handle, self.profile_name(handle)?))),
+            EXECUTABLE_NOT_FOUND | EXECUTABLE_PATH_IS_AMBIGUOUS => Ok(None),
             status => bail!("NvAPI_DRS_FindApplicationByName({exe}) failed ({status})"),
         }
     }
 
-    fn profile_of(&self, exe: &str) -> Result<Option<(Handle, String)>> {
-        self.application(exe)?.map(|a| Ok((a.profile, self.profile_name(a.profile)?))).transpose()
+    fn profile_for_exe(&self, exe: &str) -> Result<Option<(Handle, String)>> {
+        if let Some(profile) = self.profile_of(exe)? {
+            return Ok(Some(profile));
+        }
+        match exe_path(exe) {
+            Some(path) => self.profile_of(&path),
+            None => Ok(None),
+        }
     }
 
-    fn report_heap(&self, exe: &str, label: Option<&str>) -> Result<(Option<u32>, bool)> {
-        let (app, same_profile) = effective_application(exe, |key| self.application(key))?;
-        // A basename status row may be used to verify --mb, but never for a different profile.
-        let label = label.unwrap_or_else(|| if same_profile { exe.rsplit('\\').next().unwrap_or(exe) } else { exe });
-        let bytes = if let Some(app) = app {
-            let name = self.profile_name(app.profile)?;
-            let bytes = self.heap(app.profile)?;
-            println!(
-                "{label}: profile \"{name}\", matched application \"{}\" (lookup \"{exe}\"), shader heap {}",
-                app.name, describe(bytes)
-            );
-            bytes
-        } else {
-            println!("{label}: in no profile, shader heap not set (the driver's 512 MiB); lookup \"{exe}\"");
-            None
-        };
-        if !same_profile {
-            eprintln!("{label}: the basename lookup did not identify the same profile. `nv-profile --mb` uses basenames; check the application's path in NVIDIA Profile Inspector instead.");
+    fn base_profile(&self) -> Result<Handle> {
+        let mut handle = std::ptr::null_mut();
+        match unsafe { (self.api.get_base_profile)(self.session, &mut handle) } {
+            OK => Ok(handle),
+            status => bail!("NvAPI_DRS_GetBaseProfile failed ({status})"),
         }
-        Ok((bytes.map(heap_mib), same_profile))
     }
 
     fn profile_name(&self, handle: Handle) -> Result<String> {
@@ -357,12 +411,25 @@ impl Drs {
         }
     }
 
-    fn set_heap(&self, profile: Handle, bytes: u32) -> Result<()> {
+    fn set_dword(&self, profile: Handle, id: u32, value: u32) -> Result<()> {
         let mut setting = zeroed::<Setting>();
         setting.version = version::<Setting>(1);
-        setting.id = SHADER_HEAP_SETTING;
-        setting.kind = 0; // NVDRS_DWORD_TYPE
-        setting.current[..4].copy_from_slice(&bytes.to_le_bytes());
+        setting.id = id;
+        setting.kind = NVDRS_DWORD_TYPE;
+        setting.current[..4].copy_from_slice(&value.to_le_bytes());
+        let status = unsafe { (self.api.set_setting)(self.session, profile, &mut *setting) };
+        if status != OK {
+            return Err(write_failed("NvAPI_DRS_SetSetting", status));
+        }
+        Ok(())
+    }
+
+    fn set_wstring(&self, profile: Handle, id: u32, value: &str) -> Result<()> {
+        let mut setting = zeroed::<Setting>();
+        setting.version = version::<Setting>(1);
+        setting.id = id;
+        setting.kind = NVDRS_WSTRING_TYPE;
+        encode_wstring(value, &mut setting.current)?;
         let status = unsafe { (self.api.set_setting)(self.session, profile, &mut *setting) };
         if status != OK {
             return Err(write_failed("NvAPI_DRS_SetSetting", status));
@@ -417,58 +484,158 @@ impl Drop for Drs {
     }
 }
 
-/// Bytes to MiB, rounded to nearest, so a heap the driver reports at a size
-/// that is not a whole MiB shows the closest MiB instead of a truncated one.
-fn heap_mib(bytes: u32) -> u32 {
-    // u32 bytes + half a MiB cannot overflow u64; the result fits u32.
-    // Nearest-rounding can move a non-MiB-granular size across a whole MiB
-    // (1023.5 -> 1024); driver DRS sizes are MiB-granular in practice, so
-    // this is informational only.
-    (((bytes as u64) + (1 << 19)) >> 20) as u32
-}
-
 fn describe(value: Option<u32>) -> String {
     match value {
-        Some(bytes) if bytes % (1 << 20) == 0 => {
-            format!("{} MiB (0x{bytes:08X})", bytes >> 20)
-        }
-        Some(bytes) => {
-            // 2 decimals, trailing zeros trimmed: a driver value one byte off
-            // a round MiB shows "1.75", not 17 digits of f64 noise.
-            let mib = bytes as f64 / (1u64 << 20) as f64;
-            let text = format!("{mib:.2}")
-                .trim_end_matches('0')
-                .trim_end_matches('.')
-                .to_owned();
-            format!("{text} MiB (0x{bytes:08X})")
-        }
+        Some(bytes) => format!("{} MiB (0x{bytes:08X})", bytes >> 20),
         None => "not set (the driver's 512 MiB)".to_owned(),
     }
 }
 
-pub fn status(extra: &[String]) -> Result<()> {
-    let names = status_names(&own_path()?, extra)?;
+/// Status can be requested for another executable in the same install.
+fn exe_path(exe: &str) -> Option<String> {
+    let running = std::env::current_exe().ok()?;
+    let path = if running.file_name()?.to_str()?.eq_ignore_ascii_case(exe) {
+        running
+    } else {
+        running.with_file_name(exe)
+    };
+    let path = path.to_str()?;
+    Some(path.strip_prefix(r"\\?\").unwrap_or(path).replace('\\', "/"))
+}
+
+fn effective_heap(drs: &Drs, exe: &str) -> Result<(Option<u32>, Option<String>)> {
+    if let Some((handle, name)) = drs.profile_of(exe)?
+        && let Some(bytes) = drs.heap(handle)?
+    {
+        return Ok((Some(bytes), Some(name)));
+    }
+    if let Some(path) = exe_path(exe)
+        && let Some((handle, name)) = drs.profile_of(&path)?
+        && let Some(bytes) = drs.heap(handle)?
+    {
+        return Ok((Some(bytes), Some(name)));
+    }
+    let bytes = drs.heap(drs.base_profile()?)?;
+    Ok((bytes, bytes.map(|_| "Base Profile".to_owned())))
+}
+
+pub fn status(exes: &[String]) -> Result<()> {
     let drs = Drs::open()?;
-    for exe in names {
-        drs.report_heap(&exe, None)?;
+    for exe in exes {
+        let (bytes, name) = effective_heap(&drs, exe)?;
+        if let Some(name) = name {
+            println!("{exe}: profile \"{name}\", shader heap {}", describe(bytes));
+        } else {
+            println!("{exe}: shader heap {}", describe(bytes));
+        }
     }
     Ok(())
 }
 
-/// Effective heap in MiB (unset means driver default), and whether a basename write targets it.
-/// An unavailable driver or failed lookup is unknown, not the 512 MiB default.
-pub fn startup_heap(exe: Result<String>) -> Option<(Option<u32>, bool)> {
+/// Read-only query for the startup advisor: returns Some(Some(mb)) for a
+/// configured heap, Some(None) for the driver default, and None if unavailable.
+fn heap_mb_in(drs: &Drs, exe: &str) -> Option<Option<u32>> {
+    let (bytes, _) = effective_heap(drs, exe).ok()?;
+    Some(bytes.map(|b| b >> 20))
+}
+
+pub fn query_heap_mb(exe: &str) -> Option<Option<u32>> {
     let drs = Drs::open().ok()?;
-    match exe.and_then(|key| drs.report_heap(&key, Some("nvidia         effective application"))) {
-        Ok(read) => Some(read),
-        Err(error) => {
-            eprintln!("nvidia         effective shader heap unknown: {error}");
-            None
+    heap_mb_in(&drs, exe)
+}
+
+fn query_startup_heaps(exe: &str) -> (Option<Option<u32>>, Option<Option<u32>>) {
+    let Ok(drs) = Drs::open() else {
+        return (None, None);
+    };
+    let own = heap_mb_in(&drs, exe);
+    let vcrr = if !exe.eq_ignore_ascii_case("vcrr.exe") && own == Some(None) {
+        heap_mb_in(&drs, "vcrr.exe")
+    } else {
+        own
+    };
+    (own, vcrr)
+}
+
+pub fn startup_shader_heap() -> Option<Option<u32>> {
+    let running = std::env::current_exe().ok();
+    let exe = running
+        .as_deref()
+        .and_then(std::path::Path::file_name)
+        .and_then(|n| n.to_str())
+        .unwrap_or("vcrr.exe")
+        .to_owned();
+    let agility_core = running
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .is_some_and(|d| d.join("D3D12").join("D3D12Core.dll").is_file());
+    let (own, vcrr) = query_startup_heaps(&exe);
+    let (warn, line) = shader_heap_report(&exe, own, vcrr, agility_core);
+    if warn {
+        tracing::warn!("{line}");
+    } else {
+        tracing::info!("{line}");
+    }
+    own
+}
+
+pub fn shader_heap_report(
+    exe: &str,
+    own: Option<Option<u32>>,
+    vcrr: Option<Option<u32>>,
+    agility_core: bool,
+) -> (bool, String) {
+    let renamed = !exe.eq_ignore_ascii_case("vcrr.exe");
+    let (mut warn, mut line) = match own {
+        None => (false, format!("NVIDIA shader heap (DRS 0x001ABC0F) for {exe}: no NVIDIA profile store")),
+        Some(Some(mb)) if mb >= 2048 => (false, format!("NVIDIA shader heap (DRS 0x001ABC0F) for {exe}: {mb} MiB")),
+        Some(Some(mb)) => (true, format!("NVIDIA shader heap (DRS 0x001ABC0F) for {exe}: {mb} MiB, under 2048 MiB")),
+        Some(None) => (true, format!("NVIDIA shader heap (DRS 0x001ABC0F) for {exe}: not set, the driver default 512 MiB")),
+    };
+    if renamed && let (Some(None), Some(Some(mb))) = (own, vcrr) {
+        line.push_str(&format!(
+            "; vcrr.exe has {mb} MiB but the driver matches by file name, so run `{exe} nv-profile` as admin"
+        ));
+    }
+    if !agility_core {
+        warn = true;
+        line.push_str(&format!(
+            "; no D3D12\\D3D12Core.dll beside {exe}: the Agility SDK runtime is not used"
+        ));
+    }
+    (warn, line)
+}
+
+pub fn parse_driver_setting(arg: &str) -> std::result::Result<(u32, u32), String> {
+    fn dword(s: &str) -> Option<u32> {
+        match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+            Some(hex) => u32::from_str_radix(hex, 16).ok(),
+            None => s.parse().ok(),
         }
+    }
+
+    let (id, value) = arg.split_once('=').ok_or_else(|| "expected ID=VALUE".to_owned())?;
+    let id = dword(id).ok_or_else(|| "expected a decimal or hexadecimal setting ID".to_owned())?;
+    let value = dword(value).ok_or_else(|| "expected a decimal or hexadecimal DWORD value".to_owned())?;
+    let valid = match id {
+        0x1057_EB71 => matches!(value, 0 | 1 | 5), // power
+        0x007B_A09E | 0x1083_5000 => value <= 1, // low latency
+        0x0005_F543 => value <= 2,
+        0x00A8_79CF => matches!(value, 0x6092_5292 | 0x0841_6747 | 0x4781_4940 | 0x1888_8888), // v-sync
+        SHADER_DISK_CACHE_MAX_SIZE_SETTING => {
+            (MIN_DXCACHE_MB..=MAX_DXCACHE_MB).contains(&value) || value == SHADER_DISK_CACHE_UNLIMITED
+        }
+        0xB0D3_84C0 | 0xB0CC_0875 => value <= 1, // smooth motion
+        _ => false,
+    };
+    if valid {
+        Ok((id, value))
+    } else {
+        Err(format!("unsupported driver setting {id:#010x}={value:#010x}"))
     }
 }
 
-pub fn install(mb: u32, exes: &[String]) -> Result<()> {
+pub fn install(mb: u32, exes: &[String], settings: &[(u32, u32)]) -> Result<()> {
     if !SIZES_MB.contains(&mb) {
         bail!("--mb {mb}: use 1024 or 2048");
     }
@@ -478,14 +645,43 @@ pub fn install(mb: u32, exes: &[String]) -> Result<()> {
         Some(handle) => handle,
         None => drs.create_profile(PROFILE)?,
     };
-    drs.set_heap(ours, bytes)?;
+    let dxcache = match dxcache_dir(|name| std::env::var_os(name)) {
+        Some(dir) => match prepare_dxcache_dir(&dir) {
+            Ok(path) => Some(path),
+            Err(e) => {
+                println!("NVIDIA DXCache: left as it is ({e:#})");
+                None
+            }
+        },
+        None => {
+            println!("NVIDIA DXCache: left as it is (VCRR_CACHE_DIR is set, or there is no LOCALAPPDATA)");
+            None
+        }
+    };
+    let cap = default_dxcache_cap(dxcache.is_some(), settings);
+    let run_cache_set = std::env::var_os("VCRR_CACHE_DIR").is_some();
+    let dwords = driver_dwords(run_cache_set, dxcache.is_some(), settings);
+    if run_cache_set && settings.iter().any(|&(id, _)| id == SHADER_DISK_CACHE_MAX_SIZE_SETTING) {
+        println!("NVIDIA DXCache size: left as it is (VCRR_CACHE_DIR is set)");
+    }
+    let write = |profile| {
+        drs.set_dword(profile, SHADER_HEAP_SETTING, bytes)?;
+        for &(id, value) in &dwords {
+            drs.set_dword(profile, id, value)?;
+        }
+        if let Some(path) = &dxcache {
+            drs.set_wstring(profile, SHADER_DISK_CACHE_PATH_SETTING, path)?;
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    write(ours)?;
     for exe in exes {
-        match drs.profile_of(exe)? {
+        match drs.profile_for_exe(exe)? {
             Some((_, name)) if name == PROFILE => println!("{exe}: already in \"{PROFILE}\""),
             Some((handle, name)) => {
-                drs.set_heap(handle, bytes)?;
+                write(handle)?;
                 println!(
-                    "{exe}: is in the profile \"{name}\"; the shader heap is set there (remove will not undo that one)"
+                    "{exe}: is in the profile \"{name}\"; the requested settings are set there (remove will not undo that one)"
                 );
             }
             None => {
@@ -498,10 +694,17 @@ pub fn install(mb: u32, exes: &[String]) -> Result<()> {
     println!(
         "shader heap set to {mb} MiB. Start the game again for it to apply; `vcrr nv-profile --remove` takes it away."
     );
+    if let Some(path) = &dxcache {
+        let mb = cap.map_or_else(|| "the size asked for".to_owned(), |(_, mb)| format!("{mb} MiB"));
+        println!("NVIDIA DXCache: {path}, up to {mb}");
+    }
     Ok(())
 }
 
-pub fn remove() -> Result<()> {
+pub fn remove(force: bool) -> Result<()> {
+    if let Some(refusal) = remove_refusal(|name| std::env::var_os(name), force) {
+        bail!(refusal);
+    }
     let drs = Drs::open()?;
     match drs.find_profile(PROFILE)? {
         Some(handle) => {
@@ -516,80 +719,123 @@ pub fn remove() -> Result<()> {
     Ok(())
 }
 
+fn remove_refusal(var: impl Fn(&str) -> Option<OsString>, force: bool) -> Option<String> {
+    let preset = var("VCRR_CACHE_DIR").filter(|v| !v.is_empty())?;
+    (!force).then(|| {
+        format!(
+            "VCRR_CACHE_DIR is set ({}), so this run belongs to a preset cache; removing the profile \"{PROFILE}\" \
+             would change the driver settings every run of this executable uses. Pass --force to remove it anyway",
+            preset.to_string_lossy()
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn status_distinguishes_two_installations_from_the_bare_name() {
-        let own = r"C:\Games\vcrr.exe";
-        let extra = [r"D:\Games\vcrr.exe".to_owned(), "vcrr.exe".to_owned()];
-        assert_eq!(status_names(own, &extra).unwrap(), [own, r"D:\Games\vcrr.exe", "vcrr.exe"]);
-        assert_eq!(exe_names(Some(own), &extra), ["vcrr.exe"]); // --mb still registers basenames
+    fn driver_settings_accept_launcher_values_and_reject_other_ids() {
+        assert_eq!(parse_driver_setting("0x00AC8497=0xFFFFFFFF").unwrap(), (0x00AC_8497, u32::MAX));
+        assert_eq!(parse_driver_setting("0x0005F543=2").unwrap(), (0x0005_F543, 2));
+        assert!(parse_driver_setting("0x0005F543=3").is_err());
+        assert!(parse_driver_setting("0x001ABC0F=0").is_err());
+        assert!(parse_driver_setting("0x00AC8497").is_err());
     }
 
     #[test]
-    fn driver_keys_use_dos_and_unc_paths_without_verbatim_prefixes() {
-        for (input, expected) in [
-            (r"\\?\C:\Games ü\vcrr.exe", r"C:\Games ü\vcrr.exe"),
-            ("C:/Games ü/vcrr.exe", r"C:\Games ü\vcrr.exe"),
-            (r"\\?\UNC\server\share\vcrr.exe", r"\\server\share\vcrr.exe"),
-            ("//server/share/vcrr.exe", r"\\server\share\vcrr.exe"),
-            ("runner", "runner.exe"),
+    fn the_disk_cache_size_takes_four_gib_to_a_tib_or_unlimited() {
+        for mb in [MIN_DXCACHE_MB, DEFAULT_DXCACHE_MB, 0x19000, MAX_DXCACHE_MB, SHADER_DISK_CACHE_UNLIMITED] {
+            assert_eq!(parse_driver_setting(&format!("0x00AC8497={mb}")), Ok((SHADER_DISK_CACHE_MAX_SIZE_SETTING, mb)));
+        }
+        for mb in [0, 1, MIN_DXCACHE_MB - 1, MAX_DXCACHE_MB + 1, u32::MAX - 1] {
+            assert!(parse_driver_setting(&format!("0x00AC8497={mb}")).is_err(), "{mb}");
+        }
+    }
+
+    fn env<'a>(set: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+        move |name| set.iter().find(|(k, _)| *k == name).map(|(_, v)| OsString::from(v))
+    }
+
+    #[test]
+    fn a_cache_folder_set_for_the_run_leaves_the_drivers_disk_cache_alone() {
+        let local = [("LOCALAPPDATA", r"C:\fixture\AppData\Local")];
+        assert_eq!(
+            dxcache_dir(env(&local)),
+            Some(PathBuf::from(r"C:\fixture\AppData\Local").join("vcrr-epoch3").join("cache-v06").join("dxcache"))
+        );
+        let bench = [("LOCALAPPDATA", r"C:\fixture\AppData\Local"), ("VCRR_CACHE_DIR", r"D:\bench\cache")];
+        assert_eq!(dxcache_dir(env(&bench)), None);
+        assert_eq!(dxcache_dir(env(&[("VCRR_CACHE_DIR", "")])), None);
+        assert_eq!(dxcache_dir(env(&[])), None);
+        assert_eq!(dxcache_dir(env(&[("LOCALAPPDATA", "")])), None);
+    }
+
+    #[test]
+    fn removing_the_profile_under_a_preset_cache_needs_force() {
+        let bench = [("VCRR_CACHE_DIR", r"D:\bench\cache")];
+        let refusal = remove_refusal(env(&bench), false).expect("a preset cache refuses removal");
+        assert!(refusal.contains(r"D:\bench\cache") && refusal.contains("--force"), "{refusal}");
+        assert_eq!(remove_refusal(env(&bench), true), None);
+        assert_eq!(remove_refusal(env(&[("VCRR_CACHE_DIR", "")]), false), None);
+        assert_eq!(remove_refusal(env(&[("LOCALAPPDATA", r"C:\fixture\AppData\Local")]), false), None);
+    }
+
+    #[test]
+    fn the_size_comes_with_the_folder_unless_one_is_asked_for() {
+        assert_eq!(default_dxcache_cap(true, &[]), Some((SHADER_DISK_CACHE_MAX_SIZE_SETTING, DEFAULT_DXCACHE_MB)));
+        assert_eq!(default_dxcache_cap(true, &[(0x0005_F543, 2)]), Some((SHADER_DISK_CACHE_MAX_SIZE_SETTING, 10240)));
+        assert_eq!(default_dxcache_cap(true, &[(SHADER_DISK_CACHE_MAX_SIZE_SETTING, u32::MAX)]), None);
+        assert_eq!(default_dxcache_cap(false, &[]), None);
+    }
+
+    #[test]
+    fn a_cache_folder_set_for_the_run_drops_an_asked_for_size_and_keeps_the_rest() {
+        let asked = [(0x0005_F543, 2), (SHADER_DISK_CACHE_MAX_SIZE_SETTING, u32::MAX)];
+        assert_eq!(driver_dwords(true, false, &asked), [(0x0005_F543, 2)]);
+        assert_eq!(driver_dwords(false, false, &asked), asked);
+        assert_eq!(driver_dwords(false, true, &asked), asked);
+        assert_eq!(
+            driver_dwords(false, true, &[(0x0005_F543, 2)]),
+            [(0x0005_F543, 2), (SHADER_DISK_CACHE_MAX_SIZE_SETTING, DEFAULT_DXCACHE_MB)]
+        );
+    }
+
+    #[test]
+    fn dxcache_folders_are_local_drive_paths_the_driver_can_take() {
+        assert_eq!(normalize_dxcache_dir("c:/fixture/cache/dxcache").unwrap(), (r"C:\fixture\cache\dxcache".to_owned(), 'C'));
+        assert_eq!(normalize_dxcache_dir(r"\\?\D:\vcrr\dxcache").unwrap(), (r"D:\vcrr\dxcache".to_owned(), 'D'));
+        assert_eq!(normalize_dxcache_dir(r"E:\x\").unwrap().0, r"E:\x");
+        for bad in [
+            "",
+            r"\\server\share\dxcache",
+            r"\\?\UNC\server\share\dxcache",
+            r"C:\",
+            r"relative\dxcache",
+            r"C:dxcache",
+            r"%LOCALAPPDATA%\dxcache",
+            r"C:\a\..\b",
+            r"C:\a\.\b",
+            "C:\\a\0b",
         ] {
-            assert_eq!(lookup_name(input).unwrap(), expected);
+            assert!(normalize_dxcache_dir(bad).is_err(), "{bad:?}");
         }
-        for invalid in [r"C:vcrr.exe", r"\Games\vcrr.exe", r"\\.\pipe\vcrr", r"\\?\GLOBALROOT\Device\vcrr", r"\\?\C:\Games.\vcrr.exe", "foo\0bar.exe"] {
-            assert!(lookup_name(invalid).is_err(), "{invalid:?}");
-        }
+        let at_limit = format!(r"C:\{}", "a".repeat(MAX_DXCACHE_DIR_UTF16 - 3));
+        assert_eq!(normalize_dxcache_dir(&at_limit).unwrap().0.encode_utf16().count(), MAX_DXCACHE_DIR_UTF16);
+        assert!(normalize_dxcache_dir(&format!("{at_limit}a")).is_err());
     }
 
     #[test]
-    fn a_driver_key_needs_room_for_its_utf16_terminator() {
-        let fits = format!("C:\\{}🦀.exe", "a".repeat(2038)); // 2047 UTF-16 units
-        assert_eq!(lookup_name(&fits).unwrap(), fits);
-        assert!(lookup_name(&format!("{fits}x")).is_err());
-    }
-
-    #[test]
-    fn describe_keeps_whole_mib_reports_byte_identical() {
-        // The only values `vcrr nv-profile` itself writes (SIZES_MB).
-        assert_eq!(describe(Some(1024 << 20)), "1024 MiB (0x40000000)");
-        assert_eq!(describe(Some(2048 << 20)), "2048 MiB (0x80000000)");
-        assert_eq!(describe(None), "not set (the driver's 512 MiB)");
-    }
-
-    #[test]
-    fn describe_shows_a_fractional_heap_exactly() {
-        // 1_835_008 = 0x1C0000 = 1.75 MiB exactly. Pre-fix this truncated to
-        // "1 MiB (0x001C0000)"; the driver's real size must not be understated.
-        assert_eq!(describe(Some(1_835_008)), "1.75 MiB (0x001C0000)");
-        // One byte off: capped at 2 decimals, not 17 digits of f64 noise.
-        assert_eq!(describe(Some(1_835_009)), "1.75 MiB (0x001C0001)");
-        // The startup advisor's value rounds to nearest MiB, not truncates.
-        assert_eq!(heap_mib(1_835_008), 2);
-        assert_eq!(heap_mib(1024 << 20), 1024);
-        assert_eq!(heap_mib(2048 << 20), 2048);
-    }
-
-    #[test]
-    fn the_effective_match_is_not_replaced_by_the_install_targets_match() {
-        let path = r"C:\Games\vcrr.exe";
-        let app = |id, name: &str| MatchedApp { profile: std::ptr::without_provenance_mut(id), name: name.to_owned() };
-        for (actual, bare, same) in [(1, 2, false), (2, 1, false), (1, 1, true), (0, 1, false), (1, 0, false), (0, 0, true)] {
-            let (found, can_install) = effective_application(path, |key| {
-                let id = if key == path { actual } else { assert_eq!(key, "vcrr.exe"); bare };
-                Ok((id != 0).then(|| app(id, key)))
-            }).unwrap();
-            assert_eq!(found.as_ref().map(|a| a.name.as_str()), (actual != 0).then_some(path));
-            assert_eq!(can_install, same);
-        }
-        let (found, can_install) = effective_application(path, |key| {
-            if key == path { Ok(Some(app(1, path))) } else { bail!("ambiguous basename") }
-        }).unwrap();
-        assert_eq!(found.unwrap().name, path);
-        assert!(!can_install);
-        assert!(effective_application(path, |_| bail!("effective lookup failed")).is_err());
+    fn a_dxcache_folder_is_written_as_a_nul_terminated_utf16_string() {
+        let mut current = [0xAAu8; 4100];
+        encode_wstring(r"C:\é", &mut current).unwrap();
+        let units: Vec<u16> = r"C:\é".encode_utf16().collect();
+        let want: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
+        assert_eq!(&current[..want.len()], &want[..]);
+        assert!(current[want.len()..].iter().all(|&b| b == 0));
+        assert!(encode_wstring("a\0b", &mut current).is_err());
+        assert!(encode_wstring(&"a".repeat(UNICODE_LEN), &mut current).is_err());
+        assert!(encode_wstring(&"a".repeat(UNICODE_LEN - 1), &mut current).is_ok());
     }
 
     #[test]
@@ -599,5 +845,22 @@ mod tests {
         assert!(refused.starts_with("NvAPI_DRS_SetSetting"), "{refused}");
         let other = write_failed("NvAPI_DRS_SetSetting", SETTING_NOT_FOUND).to_string();
         assert_eq!(other, "NvAPI_DRS_SetSetting failed (-160)");
+    }
+
+    #[test]
+    fn vcrr_exe_at_2048_with_agility_is_quiet() {
+        let (warn, line) = shader_heap_report("vcrr.exe", Some(Some(2048)), Some(Some(2048)), true);
+        assert!(!warn, "{line}");
+        assert!(line.contains("vcrr.exe: 2048 MiB"), "{line}");
+    }
+
+    #[test]
+    fn missing_agility_or_default_heap_warns() {
+        let (warn, line) = shader_heap_report("vcrr.exe", Some(Some(2048)), Some(Some(2048)), false);
+        assert!(warn, "{line}");
+        assert!(line.contains("D3D12Core.dll"), "{line}");
+        let (warn2, line2) = shader_heap_report("vcrr.exe", Some(None), Some(None), true);
+        assert!(warn2, "{line2}");
+        assert!(line2.contains("512 MiB"), "{line2}");
     }
 }

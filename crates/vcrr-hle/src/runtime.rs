@@ -191,29 +191,35 @@ pub fn title() -> Title {
         .unwrap_or_default()
 }
 
-/// Gives the process the console's millisecond timers. Titles pace
-/// themselves with short waits (the title's audio mixer sleeps
-/// about 4 ms per 5.3 ms block) and cannot tune the timer on the console;
-/// a desktop process waits in 15.6 ms ticks unless it asks for finer ones,
-/// and Windows 11 drops that request while the window is hidden unless the
-/// process opts out. It also opts out of EcoQoS (execution speed), under
-/// which Windows may run the process's threads at low clocks or on
-/// efficiency cores when it judges it in the background, and the title's
-/// audio mixer then misses its 5.3 ms blocks. Process-wide, for the whole
-/// run.
+fn console_power_policy(eco_qos: Option<&str>) -> windows_sys::Win32::System::Threading::PROCESS_POWER_THROTTLING_STATE {
+    use windows_sys::Win32::System::Threading::{
+        PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
+    };
+
+    let mut control = PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+    if !eco_qos.is_some_and(|v| v.trim() == "0") {
+        control |= PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    }
+    PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: control,
+        StateMask: 0,
+    }
+}
+
+/// Gives the process the console's millisecond timers and keeps EcoQoS
+/// execution-speed throttling disabled so audio/XMA/mix threads stay
+/// completely unthrottled even when `VCRR_UNFOCUSED_FPS` caps background
+/// frame pacing. Titles pace themselves with short waits (the title's audio
+/// mixer sleeps about 4 ms per 5.3 ms block) and cannot tune the timer on
+/// the console; Windows 11 drops both timer resolution and execution speed
+/// while the window is unfocused unless the process opts out.
 pub fn use_console_timers() {
     use windows_sys::Win32::Media::timeBeginPeriod;
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
-        PROCESS_POWER_THROTTLING_STATE,
-        ProcessPowerThrottling, SetProcessInformation,
-    };
-    let keep = PROCESS_POWER_THROTTLING_STATE {
-        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        ControlMask: PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION | PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-        StateMask: 0,
-    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation};
+    let eco_qos = std::env::var("VCRR_DISABLE_ECOQOS").ok();
+    let keep = console_power_policy(eco_qos.as_deref());
     // SAFETY: plain process settings; `keep` outlives the call.
     unsafe {
         SetProcessInformation(
@@ -223,5 +229,23 @@ pub fn use_console_timers() {
             size_of_val(&keep) as u32,
         );
         timeBeginPeriod(1);
+    }
+}
+
+#[cfg(test)]
+mod power_policy_tests {
+    use super::*;
+
+    #[test]
+    fn console_timing_and_execution_speed_opt_out() {
+        let default = console_power_policy(None);
+        assert_eq!(default.ControlMask, 0x4 | 0x1);
+        assert_eq!(default.StateMask, 0);
+        let explicit_disable = console_power_policy(Some("1"));
+        assert_eq!(explicit_disable.ControlMask, 0x4 | 0x1);
+        assert_eq!(explicit_disable.StateMask, 0);
+        let allow_eco_qos = console_power_policy(Some("0"));
+        assert_eq!(allow_eco_qos.ControlMask, 0x4);
+        assert_eq!(allow_eco_qos.StateMask, 0);
     }
 }

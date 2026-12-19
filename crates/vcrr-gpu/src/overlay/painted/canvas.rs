@@ -1,4 +1,4 @@
-// Ported from the author's own panel (crates/darner-gpu/src/host/blend.rs, their Darner branch).
+// The author's own panel drawing, carried over from their earlier work.
 //! Our F3 panel as the user drew it: two translucent bars over the picture, Windows'
 //! own fonts (Segoe UI, and a narrow Bahnschrift where asked for, smoothed), drawn into a premultiplied RGBA picture on the processor and
 //! blended over the swap chain's buffer by a small pixel program (the panel of `hud.rs` used to
@@ -110,6 +110,7 @@ impl Canvas {
     /// `text` in Segoe UI of `size` pixels and `weight` (400 normal, 600 semibold, 700 bold),
     /// its cell's top at `y`; returns its width.
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub fn text(
         &mut self,
         x: f32,

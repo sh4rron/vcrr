@@ -81,6 +81,10 @@ pub(crate) const COMPUTE: usize = 1;
 /// queues are fence waits, which a compute queue takes as they are.
 pub(crate) const COMPUTE_TYPE: D3D12_COMMAND_LIST_TYPE = D3D12_COMMAND_LIST_TYPE_DIRECT;
 
+/// The builds-only queue is independent of the two title queues.
+pub(crate) const T4_COMPUTE_TYPE: D3D12_COMMAND_LIST_TYPE =
+    windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE;
+
 /// The title's queue kind (`D3D12_COMMAND_LIST_TYPE`: 2 compute) as the
 /// host queue its submissions run on.
 pub(crate) fn for_kind(kind: u32) -> usize {

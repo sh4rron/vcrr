@@ -2,7 +2,8 @@
 //! pick it), the output size (`resolution` in `options.ini`) and the upscaler lines of the
 //! title's `settings.ini`. Picked by the card's video memory and whether this is a laptop:
 //! Series S at 1080p with DLSS Quality for laptops and 8 GB cards, Series S at 1440p for 10 to
-//! 12 GB, Series X from 16 GB (`docs/recommended-settings.md`).
+//! 12 GB, Series X from 16 GB (`docs/recommended-settings.md`), and PS5 Pro: Series X at the
+//! display's size with the title's own settings raised (`[untested]`, [`PS5_PRO_GRAPHICS`]).
 
 use serde::Serialize;
 
@@ -19,14 +20,71 @@ pub struct Preset {
     pub framegen: bool,
     /// The least video memory it is for, in GB (for the "needs" note).
     pub min_vram_gb: u32,
+    /// The video memory it is made for, in GB (for the "recommended" note); below it, down to
+    /// [`Preset::min_vram_gb`], it is trimmed to fit ([`for_display`], [`graphics_lines`]).
+    pub recommended_vram_gb: u32,
 }
 
-pub const PRESETS: [Preset; 4] = [
-    Preset { id: "laptop", console: "series-s", resolution: "1920x1080", upscaler_mode: "quality", framegen: false, min_vram_gb: 6 },
-    Preset { id: "series-s", console: "series-s", resolution: "2560x1440", upscaler_mode: "quality", framegen: false, min_vram_gb: 10 },
-    Preset { id: "series-x", console: "series-x", resolution: "2560x1440", upscaler_mode: "quality", framegen: true, min_vram_gb: 16 },
-    Preset { id: "series-x-4k", console: "series-x", resolution: "3840x2160", upscaler_mode: "performance", framegen: true, min_vram_gb: 16 },
+pub const PRESETS: [Preset; 5] = [
+    Preset { id: "laptop", console: "series-s", resolution: "1920x1080", upscaler_mode: "quality", framegen: false, min_vram_gb: 6, recommended_vram_gb: 6 },
+    Preset { id: "series-s", console: "series-s", resolution: "2560x1440", upscaler_mode: "quality", framegen: false, min_vram_gb: 10, recommended_vram_gb: 10 },
+    Preset { id: "series-x", console: "series-x", resolution: "2560x1440", upscaler_mode: "quality", framegen: true, min_vram_gb: 16, recommended_vram_gb: 16 },
+    Preset { id: "series-x-4k", console: "series-x", resolution: "3840x2160", upscaler_mode: "performance", framegen: true, min_vram_gb: 16, recommended_vram_gb: 16 },
+    // The display's own size ([`for_display`]), DLSS Balanced and the title's settings raised
+    // past the Series X ones ([`PS5_PRO_GRAPHICS`]).
+    Preset { id: "ps5-pro", console: "series-x", resolution: "2560x1440", upscaler_mode: "balanced", framegen: true, min_vram_gb: 8, recommended_vram_gb: 12 },
 ];
+
+/// The title's own settings (`settings.ini`'s `[untested]`) of the PS5 Pro preset: high and
+/// ultra where the Series X profile has medium, ray-traced shadows on.
+pub const PS5_PRO_GRAPHICS: &[(&str, &str)] = &[
+    ("lighting_quality", "high"), ("particle_quality", "high"), ("subsurface_scatter_quality", "high"),
+    ("tessellation", "high"), ("texture_quality", "high"), ("volumetrics_quality", "medium"),
+    ("water_quality", "high"), ("decal_quality", "high"), ("deepsurface_quality", "high"),
+    ("fur_display_quality", "high"), ("hair_simulation_quality", "high"), ("texture_streaming_quality", "medium"),
+    ("ped_max_texture_quality", "high"), ("pom_quality", "high"), ("shadow_alpha_shadow_quality", "high"),
+    ("shadow_grass_shadows", "high"), ("shadow_alpha_tinted_shadows", "on"), ("shadow_long_shadows", "on"),
+    ("shadow_particle_shadows", "on"), ("tree_tessellation_enabled", "on"), ("vehicle_max_texture_quality", "ultra"),
+    ("vehicle_hd_count", "2"), ("volumetrics_raymarch_resolution_unclamped", "on"), ("water_lighting_quality", "high"),
+    ("water_simulation_quality", "high"), ("water_surface_wave_sim_quality", "high"), ("weapon_max_texture_quality", "medium"),
+    ("map_msaa", "on"), ("vrs_enabled", "off"), ("timecycle_quality", "medium"), ("bvh_quality", "ultra"),
+    ("rt_directional_shadows", "low"), ("rt_lod_light_shadows", "on"), ("rt_dynamic_shadows", "on"),
+    ("global_illumination_quality", "high"), ("reflection_quality", "high"), ("mirror_quality", "high"),
+    ("directional_shadow_quality", "high"), ("local_shadow_quality", "high"), ("shadow_soft_shadows", "high"),
+    ("directional_screen_space_shadow_quality", "2"), ("async_compute_enabled", "off"),
+];
+
+/// What PS5 Pro trims below its recommended video memory: the lines that hold memory (the
+/// ray-tracing structures, the texture limits of vehicles and people, how many vehicles are kept
+/// in high detail). The lighting, shadows, water and the rest stay as they are.
+pub const PS5_PRO_TRIMMED: &[(&str, &str)] = &[
+    ("bvh_quality", "high"),
+    ("vehicle_max_texture_quality", "high"),
+    ("ped_max_texture_quality", "medium"),
+    ("vehicle_hd_count", "1"),
+];
+
+/// Whether `p` runs trimmed on a card of `vram_gb` (0 when not known: not trimmed).
+pub fn trimmed(p: &Preset, vram_gb: f64) -> bool {
+    vram_gb > 0.0 && vram_gb + 0.6 < f64::from(p.recommended_vram_gb) && p.recommended_vram_gb > p.min_vram_gb
+}
+
+/// The `[untested]` lines a preset writes: the PS5 Pro values (trimmed below its recommended
+/// video memory, [`PS5_PRO_TRIMMED`]), or `default` (the title's own, by the console picked) for
+/// each of them, so leaving PS5 Pro takes them all back.
+pub fn graphics_lines(p: &Preset, vram_gb: f64) -> Vec<(&'static str, &'static str)> {
+    let trim = trimmed(p, vram_gb);
+    PS5_PRO_GRAPHICS
+        .iter()
+        .map(|&(k, v)| {
+            if p.id != "ps5-pro" {
+                return (k, "default");
+            }
+            let v = PS5_PRO_TRIMMED.iter().find(|(tk, _)| trim && *tk == k).map_or(v, |(_, tv)| *tv);
+            (k, v)
+        })
+        .collect()
+}
 
 pub fn by_id(id: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.id == id)
@@ -37,8 +95,22 @@ pub fn by_id(id: &str) -> Option<&'static Preset> {
 /// instead of 1920x1080 with Quality, which Windows stretches over the display, blurred. Measured
 /// on an 8 GB laptop card, Series X: 21.1 fps against 21.9 (medians of minutes 2 to 7), and a
 /// visibly sharper picture.
-pub fn for_display(p: &Preset, display: Option<(u32, u32)>) -> Preset {
+pub fn for_display(p: &Preset, display: Option<(u32, u32)>, vram_gb: f64) -> Preset {
     let mut p = p.clone();
+    if p.id == "ps5-pro" {
+        // The display's own size when options.ini has it, else 1440p.
+        let own = display.map(|(w, h)| format!("{w}x{h}"));
+        if let Some(r) = own.and_then(|own| crate::options::RESOLUTIONS.iter().find(|r| **r == own)) {
+            p.resolution = *r;
+        }
+        // Below 12 GB: at most 1440p out, rendered at DLSS Performance (smaller targets).
+        if trimmed(&p, vram_gb) {
+            if p.resolution == "3840x2160" {
+                p.resolution = "2560x1440";
+            }
+            p.upscaler_mode = "performance";
+        }
+    }
     if p.id == "laptop" && display == Some((2560, 1440)) {
         p.resolution = "2560x1440";
         p.upscaler_mode = "performance";
@@ -47,17 +119,20 @@ pub fn for_display(p: &Preset, display: Option<(u32, u32)>) -> Preset {
 }
 
 /// The presets, each for this display ([`for_display`]).
-pub fn all_for_display(display: Option<(u32, u32)>) -> Vec<Preset> {
-    PRESETS.iter().map(|p| for_display(p, display)).collect()
+pub fn all_for_display(display: Option<(u32, u32)>, vram_gb: f64) -> Vec<Preset> {
+    PRESETS.iter().map(|p| for_display(p, display, vram_gb)).collect()
 }
 
 /// The preset for this PC. Drivers report a little under a card's size (an 8 GB card as about
 /// 7.8), so the bounds sit well under the sizes they stand for.
-pub fn recommended(vram_gb: f64, laptop: bool) -> &'static str {
+pub fn recommended(vram_gb: f64, laptop: bool, display: Option<(u32, u32)>) -> &'static str {
     if vram_gb < 9.0 || (laptop && vram_gb < 13.5) {
         "laptop"
     } else if vram_gb < 15.0 {
         "series-s"
+    } else if display == Some((3840, 2160)) {
+        // 16 GB and a 4K display: Ultra (4K out, DLSS Performance).
+        "series-x-4k"
     } else {
         "series-x"
     }
@@ -89,24 +164,26 @@ mod tests {
     #[test]
     fn the_laptop_preset_outputs_a_1440p_display_s_own_size_at_the_same_render_size() {
         let laptop = by_id("laptop").unwrap();
-        let fitted = for_display(laptop, Some((2560, 1440)));
+        let fitted = for_display(laptop, Some((2560, 1440)), 16.0);
         assert_eq!((fitted.resolution, fitted.upscaler_mode), ("2560x1440", "performance"));
         // 1080p, ultrawide, 16:10 and unknown displays keep it as it is; other presets too.
         for display in [Some((1920, 1080)), Some((3440, 1440)), Some((2560, 1600)), None] {
-            assert_eq!(&for_display(laptop, display), laptop, "{display:?}");
+            assert_eq!(&for_display(laptop, display, 16.0), laptop, "{display:?}");
         }
         let series_s = by_id("series-s").unwrap();
-        assert_eq!(&for_display(series_s, Some((2560, 1440))), series_s);
-        assert!(all_for_display(Some((2560, 1440))).iter().all(|p| crate::options::RESOLUTIONS.contains(&p.resolution)));
+        assert_eq!(&for_display(series_s, Some((2560, 1440)), 16.0), series_s);
+        assert!(all_for_display(Some((2560, 1440)), 16.0).iter().all(|p| crate::options::RESOLUTIONS.contains(&p.resolution)));
     }
 
     #[test]
     fn recommendation_by_video_memory_and_laptop() {
-        assert_eq!(recommended(7.8, false), "laptop");
-        assert_eq!(recommended(11.8, true), "laptop");
-        assert_eq!(recommended(11.8, false), "series-s");
-        assert_eq!(recommended(15.7, false), "series-x");
-        assert_eq!(recommended(15.7, true), "series-x");
+        assert_eq!(recommended(7.8, false, None), "laptop");
+        assert_eq!(recommended(11.8, true, None), "laptop");
+        assert_eq!(recommended(11.8, false, None), "series-s");
+        assert_eq!(recommended(15.7, false, None), "series-x");
+        assert_eq!(recommended(15.7, true, None), "series-x");
+        assert_eq!(recommended(15.7, false, Some((3840, 2160))), "series-x-4k");
+        assert_eq!(recommended(11.8, false, Some((3840, 2160))), "series-s", "4K needs the memory first");
         for id in ["laptop", "series-s", "series-x"] {
             assert!(by_id(id).is_some());
         }
@@ -126,9 +203,57 @@ mod tests {
     }
 
     #[test]
+    fn ps5_pro_runs_at_the_display_s_size_and_every_line_is_one_the_title_takes() {
+        let pro = by_id("ps5-pro").unwrap();
+        assert_eq!(for_display(pro, Some((3840, 2160)), 16.0).resolution, "3840x2160");
+        assert_eq!(for_display(pro, Some((1920, 1080)), 16.0).resolution, "1920x1080");
+        assert_eq!(for_display(pro, Some((1234, 567)), 16.0).resolution, "2560x1440");
+        assert_eq!(pro.console, "series-x");
+        for (key, value) in PS5_PRO_GRAPHICS {
+            let s = vcrr_game::settings::SETTINGS.iter().find(|s| s.key == *key).unwrap_or_else(|| panic!("{key} is not a setting"));
+            assert_eq!(s.page, vcrr_game::settings::Page::Untested, "{key}");
+            let named = s.choices.iter().any(|c| c.text.eq_ignore_ascii_case(value));
+            let numbered = value.parse::<f64>().is_ok_and(|n| s.choices.is_empty() || s.choices.iter().any(|c| c.value == n));
+            assert!(named || numbered, "{key} = {value}: not one of {:?}", s.choices.iter().map(|c| c.text).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn leaving_ps5_pro_takes_every_line_back_to_the_title_s_own() {
+        let x = graphics_lines(by_id("series-x").unwrap(), 16.0);
+        assert_eq!(x.len(), PS5_PRO_GRAPHICS.len());
+        assert!(x.iter().all(|(_, v)| *v == "default"));
+        assert!(graphics_lines(by_id("ps5-pro").unwrap(), 16.0).contains(&("bvh_quality", "ultra")));
+    }
+
+    #[test]
     fn every_resolution_is_one_options_ini_takes() {
         for p in PRESETS {
             assert!(crate::options::RESOLUTIONS.contains(&p.resolution), "{}", p.id);
         }
+    }
+
+    #[test]
+    fn ps5_pro_fits_an_8_gb_card_by_trimming_what_holds_memory() {
+        let pro = by_id("ps5-pro").unwrap();
+        assert_eq!((pro.min_vram_gb, pro.recommended_vram_gb), (8, 12));
+        // 8 GB (as Windows reports a laptop 4060: 7.8): trimmed, at most 1440p, DLSS Performance.
+        let small = for_display(pro, Some((3840, 2160)), 7.8);
+        assert_eq!((small.resolution, small.upscaler_mode), ("2560x1440", "performance"));
+        let lines = graphics_lines(pro, 7.8);
+        for (k, v) in PS5_PRO_TRIMMED {
+            assert!(lines.contains(&(k, v)), "{k}");
+            let setting = vcrr_game::settings::SETTINGS.iter().find(|s| s.key == *k).unwrap();
+            let ok = setting.choices.iter().any(|c| c.text.eq_ignore_ascii_case(v) || v.parse::<f64>().is_ok_and(|n| c.value == n));
+            assert!(ok, "{k} = {v}");
+        }
+        assert!(lines.contains(&("rt_dynamic_shadows", "on")), "the lighting stays");
+        // 12 GB and up, or not known: the full set.
+        for vram in [11.9, 12.0, 24.0, 0.0] {
+            assert_eq!(graphics_lines(pro, vram), PS5_PRO_GRAPHICS.to_vec(), "{vram}");
+            assert_eq!(for_display(pro, Some((3840, 2160)), vram).upscaler_mode, "balanced", "{vram}");
+        }
+        // Other presets never trim.
+        assert!(PRESETS.iter().filter(|p| p.id != "ps5-pro").all(|p| !trimmed(p, 4.0)));
     }
 }

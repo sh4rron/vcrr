@@ -1,6 +1,6 @@
 //! Environment-variable feature flags for GPU CPU-overhead optimizations.
-//! Every optimization defaults to ON; set `<FLAG>=0` or `<FLAG>=off` to
-//! disable it for A/B testing without rebuilding.
+//! Set `<FLAG>=0` / `<FLAG>=off` or `<FLAG>=1` / `<FLAG>=on` to override
+//! the defaults for A/B testing without rebuilding.
 
 use std::sync::OnceLock;
 
@@ -21,6 +21,96 @@ fn flag_on(value: Option<&std::ffi::OsStr>) -> bool {
         .and_then(|v| v.to_str())
         .map(str::trim)
         .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("off"))
+}
+
+pub(crate) fn flag_on_default_on(value: Option<&str>) -> bool {
+    value.map(str::trim).is_none_or(|v| {
+        v != "0"
+            && !v.eq_ignore_ascii_case("off")
+            && !v.eq_ignore_ascii_case("false")
+            && !v.eq_ignore_ascii_case("no")
+    })
+}
+
+/// Whether a default-OFF opt-in flag is explicitly enabled (`1`/`on`/`true`/`yes`).
+fn flag_on_default_off(value: Option<&std::ffi::OsStr>) -> bool {
+    value
+        .and_then(|v| v.to_str())
+        .map(str::trim)
+        .is_some_and(|v| {
+            v == "1"
+                || v.eq_ignore_ascii_case("on")
+                || v.eq_ignore_ascii_case("true")
+                || v.eq_ignore_ascii_case("yes")
+        })
+}
+
+pub(crate) const PRECISE_COPY_WAIT: &str = "VCRR_PRECISE_COPY_WAIT";
+pub(crate) const FAST_VALUE_WATCH: &str = "VCRR_FAST_VALUE_WATCH";
+pub(crate) const INLINE_GFX_PIECES: &str = "VCRR_INLINE_GFX_PIECES";
+pub(crate) const PLANE_MAIN_HEAP: &str = "VCRR_PLANE_MAIN_HEAP";
+
+#[cfg(test)]
+thread_local! {
+    static FORCED: std::cell::RefCell<Vec<(&'static str, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_forced<R>(var: &'static str, on: bool, f: impl FnOnce() -> R) -> R {
+    struct Unforce(&'static str);
+    impl Drop for Unforce {
+        fn drop(&mut self) {
+            FORCED.with_borrow_mut(|forced| {
+                if let Some(at) = forced.iter().rposition(|(name, _)| *name == self.0) {
+                    forced.remove(at);
+                }
+            });
+        }
+    }
+    FORCED.with_borrow_mut(|forced| forced.push((var, on)));
+    let _unforce = Unforce(var);
+    f()
+}
+
+#[cfg(test)]
+fn forced_flag(var: &str) -> Option<bool> {
+    FORCED
+        .try_with(|forced| {
+            forced
+                .borrow()
+                .iter()
+                .rev()
+                .find(|(name, _)| *name == var)
+                .map(|&(_, on)| on)
+        })
+        .ok()
+        .flatten()
+}
+
+#[inline]
+pub(crate) fn env_bool_default_on(cell: &OnceLock<bool>, var: &'static str, label: &str) -> bool {
+    #[cfg(test)]
+    if let Some(on) = forced_flag(var) {
+        return on;
+    }
+    *cell.get_or_init(|| {
+        let on = flag_on_default_on(std::env::var(var).ok().as_deref());
+        tracing::info!(on, "perf: {label} ({var}, default on)");
+        on
+    })
+}
+
+#[inline]
+pub(crate) fn env_bool_default_off(cell: &OnceLock<bool>, var: &'static str, label: &str) -> bool {
+    #[cfg(test)]
+    if let Some(on) = forced_flag(var) {
+        return on;
+    }
+    *cell.get_or_init(|| {
+        let on = flag_on_default_off(std::env::var_os(var).as_deref());
+        tracing::info!(on, "perf: {label} ({var}, default off)");
+        on
+    })
 }
 
 #[inline]
@@ -57,20 +147,313 @@ pub(crate) fn opt_release_held() -> bool {
     )
 }
 
+pub(crate) fn host_bounded_reap() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool_default_on(&ON, "VCRR_HOST_BOUNDED_REAP", "bounded completion reaping")
+}
+
+/// `crate::submitahead`: the title's submissions sent on a layer thread.
+pub(crate) fn submit_ahead() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool_default_on(&ON, "VCRR_SUBMIT_AHEAD", "title submissions sent on vcrr-submit-ahead")
+}
+
+pub(crate) fn host_offlock_prep() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool_default_off(
+        &ON,
+        "VCRR_HOST_OFFLOCK_PREP",
+        "immutable submission planning before the host lock",
+    )
+}
+
+pub(crate) fn submit_phase_clocks_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool_default_off(&ON, "VCRR_SUBMIT_PHASE_CLOCKS", "host submit phase timings")
+}
+
+/// Order submitted queue fence producers on the GPU while the relay publishes them.
+pub(crate) fn native_fence_wait() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool_default_off(&ON, "VCRR_NATIVE_FENCE_WAIT", "GPU ordering for queue fence waits")
+}
+
 /// Whether to install the title's native fence wait detour on supported builds.
 pub fn opt_fence_wait() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    env_bool(&ON, "VCRR_OPT_FENCE_WAIT", "title fence wait")
+    env_bool_default_off(&ON, "VCRR_OPT_FENCE_WAIT", "title fence wait")
 }
 
 #[inline]
-pub(crate) fn opt_skip_untouched_lists() -> bool {
+pub(crate) fn opt_bufobj_dirty_upload() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     env_bool(
         &ON,
-        "VCRR_OPT_SKIP_UNTOUCHED_LISTS",
-        "skip submitting untouched title command lists",
+        "VCRR_BUFOBJ_DIRTY_UPLOAD",
+        "write-watch partial dirty-page uploads for buffer objects",
     )
+}
+
+#[inline]
+pub(crate) fn heap_pass_claim() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool_default_off(
+        &ON,
+        "VCRR_HEAP_PASS_CLAIM",
+        "atomic heap-pass frame claim before HEAP_PICKS lock (#5664)",
+    )
+}
+
+#[inline]
+pub(crate) fn wddm_batch() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "VCRR_WDDM_BATCH",
+        "batch graphics prelude lists into ExecuteCommandLists (Loom C63)",
+    )
+}
+
+#[inline]
+pub(crate) fn upload_pool() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "VCRR_UPLOAD_POOL",
+        "per-bucket pooled upload arenas (Loom C60)",
+    )
+}
+
+#[inline]
+pub(crate) fn rt_live_cache() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "VCRR_RT_LIVE_CACHE",
+        "cached GPU_UPLOAD LiveBuffer for RT bottom-level tables (Wave 15G-57)",
+    )
+}
+
+#[inline]
+pub(crate) fn rt_parallel_blas() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "VCRR_RT_PARALLEL_BLAS",
+        "parallel BLAS/TLAS batches & deferred RT barriers (Loom C50A/C66/C67A)",
+    )
+}
+
+#[inline]
+pub(crate) fn store_provenance() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool_default_off(
+        &ON,
+        "VCRR_STORE_PROVENANCE",
+        "shader store provenance for UAV tracking",
+    )
+}
+
+#[inline]
+pub(crate) fn deep_barriers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool_default_off(
+        &ON,
+        "VCRR_DEEP_BARRIERS",
+        "narrowed Enhanced Barriers sync/access scopes (Loom C51/C67B)",
+    )
+}
+
+#[inline]
+pub(crate) fn copy_batch_barriers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool_default_off(
+        &ON,
+        "VCRR_COPY_BATCH_BARRIERS",
+        "collapsed copy-after batch barriers (Loom C56)",
+    )
+}
+
+#[inline]
+pub(crate) fn smart_split() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "VCRR_SMART_SPLIT",
+        "resolution-aware indirect split & clamp elision (Loom C53)",
+    )
+}
+
+#[inline]
+pub(crate) fn rt_fast_read() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "VCRR_RT_FAST_READ",
+        "VEH-protected in-place reads for RT build descriptors & packed indices",
+    )
+}
+
+#[inline]
+pub(crate) fn rt_transient_pool() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "VCRR_RT_TRANSIENT_POOL",
+        "pooled transient UAV buffers for RT instances, decodes & scratch",
+    )
+}
+
+#[inline]
+pub(crate) fn rt_live_chunked() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "VCRR_RT_LIVE_CHUNKED",
+        "incremental 4 MiB bucketed RT Live BLAS snapshot table",
+    )
+}
+
+#[inline]
+pub(crate) fn barriers_sorted_rt() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "VCRR_BARRIERS_SORTED_RT",
+        "sorted/coalesced O(M log K) RT range overlap tracking",
+    )
+}
+
+/// Replace the global `WHOLE` mutex in `draw::update_heap_buffers` with per-`Shadow`
+/// lock-free `AtomicU64` CAS frame claim (`VCRR_WHOLE_ATOMIC`, default OFF).
+#[inline]
+pub(crate) fn whole_atomic() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool_default_off(
+        &ON,
+        "VCRR_WHOLE_ATOMIC",
+        "per-shadow atomic whole-frame claim (drop global WHOLE mutex)",
+    )
+}
+
+/// 1-descent `shadow::holding_entry` + lazy `until` + uninitialized spare-capacity
+/// title read buffers (`VCRR_SHADOW_FAST_LOOKUP`, default OFF).
+#[inline]
+pub(crate) fn shadow_fast_lookup() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool_default_off(
+        &ON,
+        "VCRR_SHADOW_FAST_LOOKUP",
+        "1-descent shadow BTree lookup and zero-fill-free title reads",
+    )
+}
+
+/// Bounded `yield_now()` (`SwitchToThread`) stage before 1 ms sleep in
+/// `descriptor::read_record` (`VCRR_DESC_READ_YIELD`, default ON).
+#[inline]
+pub(crate) fn desc_read_yield() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "VCRR_DESC_READ_YIELD",
+        "short yield_now backoff before 1 ms sleep in descriptor::read_record",
+    )
+}
+
+/// Move the 5-second frame-meter report onto a dedicated background thread so
+/// `Present` never waits on DXGI memory queries, shadow locks, or stderr flush
+/// (`VCRR_ASYNC_METER`, default OFF).
+#[inline]
+pub(crate) fn async_meter() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool_default_off(
+        &ON,
+        "VCRR_ASYNC_METER",
+        "async 5-second frame-meter writer thread",
+    )
+}
+
+/// Pass live DLSS/upscaler internal render dimensions (e.g. `1920x1088`) to
+/// `VCRR_SMART_SPLIT` instead of swapchain output dimensions (`3840x2160`)
+/// (`VCRR_FIX_BOUND_SPLIT_RENDER_RES`, default OFF).
+#[inline]
+pub(crate) fn fix_bound_split_render_res() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool_default_off(
+        &ON,
+        "VCRR_FIX_BOUND_SPLIT_RENDER_RES",
+        "use live DLSS internal render resolution for VCRR_SMART_SPLIT",
+    )
+}
+
+/// Wait on the copy queue only up to the copies a submission names, and carry
+/// copy waits transitively across inter-queue fences (`VCRR_PRECISE_COPY_WAIT`, default OFF).
+#[inline]
+pub(crate) fn precise_copy_wait() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool_default_off(
+        &ON,
+        PRECISE_COPY_WAIT,
+        "a host queue waits for the copy queue only up to the copies it names",
+    )
+}
+
+/// Spin-poll the memory value a queue stands at for up to 250 us before
+/// falling back to 100 us sleeps (`VCRR_FAST_VALUE_WATCH`, default OFF).
+#[inline]
+pub(crate) fn fast_value_watch() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool_default_off(
+        &ON,
+        FAST_VALUE_WATCH,
+        "spin-poll the memory value a queue stands at before sleeping",
+    )
+}
+
+/// Record pieces' uploads inline on the graphics queue instead of the copy
+/// queue for graphics submissions (`VCRR_INLINE_GFX_PIECES`, default OFF).
+#[inline]
+pub(crate) fn inline_gfx_pieces() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool_default_off(
+        &ON,
+        INLINE_GFX_PIECES,
+        "pieces' copies on the graphics queue instead of the copy queue",
+    )
+}
+
+/// Draw depth-plane passes from a submission-guarded 256-slot ring carved out
+/// of the bound view heap instead of swapping descriptor heaps
+/// (`VCRR_PLANE_MAIN_HEAP`, default ON).
+#[inline]
+pub(crate) fn plane_main_heap() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool_default_on(
+        &ON,
+        PLANE_MAIN_HEAP,
+        "depth plane pass views in the bound view heap",
+    )
+}
+
+/// Logs startup state of opt-in Crown CPU hot-path switches once per process.
+pub(crate) fn log_crown_cpu_flags() {
+    static LOGGED: std::sync::Once = std::sync::Once::new();
+    LOGGED.call_once(|| {
+        let _ = whole_atomic();
+        let _ = shadow_fast_lookup();
+        let _ = desc_read_yield();
+        let _ = async_meter();
+        let _ = fix_bound_split_render_res();
+        let _ = precise_copy_wait();
+        let _ = fast_value_watch();
+        let _ = inline_gfx_pieces();
+        let _ = plane_main_heap();
+        let card_times = crate::cardzones::times();
+        tracing::info!(
+            card_times,
+            "perf: inline AtomicU8 cardzones::times initialized (VCRR_CARD_TIMES)"
+        );
+    });
 }
 
 #[cfg(test)]
@@ -95,4 +478,127 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn default_off_flags_require_explicit_enable() {
+        use super::flag_on_default_off;
+        assert!(!flag_on_default_off(None));
+        for off in ["", "0", "off", "false", "no", "maybe"] {
+            assert!(!flag_on_default_off(Some(OsStr::new(off))), "{off:?}");
+        }
+        for on in ["1", " 1 ", "on", "ON", "true", "YES"] {
+            assert!(flag_on_default_off(Some(OsStr::new(on))), "{on:?}");
+        }
+        if std::env::var_os(super::PRECISE_COPY_WAIT).is_none() {
+            assert!(!super::precise_copy_wait());
+        }
+        if std::env::var_os(super::FAST_VALUE_WATCH).is_none() {
+            assert!(!super::fast_value_watch());
+        }
+        if std::env::var_os(super::INLINE_GFX_PIECES).is_none() {
+            assert!(!super::inline_gfx_pieces());
+        }
+    }
+
+    #[test]
+    fn host_submit_flags_use_the_default_off_parser() {
+        for (var, enabled) in [
+            (
+                "VCRR_SUBMIT_PHASE_CLOCKS",
+                super::submit_phase_clocks_enabled as fn() -> bool,
+            ),
+            ("VCRR_HOST_OFFLOCK_PREP", super::host_offlock_prep),
+            ("VCRR_STORE_PROVENANCE", super::store_provenance),
+            ("VCRR_HEAP_PASS_CLAIM", super::heap_pass_claim),
+            ("VCRR_DEEP_BARRIERS", super::deep_barriers),
+            ("VCRR_COPY_BATCH_BARRIERS", super::copy_batch_barriers),
+        ] {
+            let raw = std::env::var_os(var);
+            assert_eq!(enabled(), super::flag_on_default_off(raw.as_deref()), "{var}");
+        }
+    }
+
+    #[test]
+    fn default_on_flags_allow_explicit_disable() {
+        use super::flag_on_default_on;
+        assert!(flag_on_default_on(None));
+        for off in ["0", " OFF ", "\tFaLsE\n", "No"] {
+            assert!(!flag_on_default_on(Some(off)), "{off:?}");
+        }
+        for on in ["1", "on", "TRUE", "yes", "", "maybe"] {
+            assert!(flag_on_default_on(Some(on)), "{on:?}");
+        }
+        if std::env::var_os(super::PLANE_MAIN_HEAP).is_none() {
+            assert!(super::plane_main_heap());
+        }
+        super::with_forced(super::PLANE_MAIN_HEAP, false, || assert!(!super::plane_main_heap()));
+    }
+
+    /// Submit ahead is on unless the switch turns it off.
+    #[test]
+    fn submit_ahead_is_on_unless_turned_off() {
+        if std::env::var_os("VCRR_SUBMIT_AHEAD").is_none() {
+            assert!(super::submit_ahead());
+        }
+        super::with_forced("VCRR_SUBMIT_AHEAD", false, || assert!(!super::submit_ahead()));
+    }
+
+    #[test]
+    fn forced_flags_are_scoped_to_the_closure_and_nest() {
+        let outside = super::fast_value_watch();
+        super::with_forced(super::FAST_VALUE_WATCH, true, || {
+            assert!(super::fast_value_watch());
+            super::with_forced(super::FAST_VALUE_WATCH, false, || assert!(!super::fast_value_watch()));
+            assert!(super::fast_value_watch());
+        });
+        assert_eq!(super::fast_value_watch(), outside);
+    }
+}
+
+#[inline]
+pub(crate) fn ecl_coalesce() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool_default_off(&ON, "VCRR_ECL_COALESCE", "append independent DIRECT preludes in place")
+}
+
+#[inline]
+pub(crate) fn sendprep() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool_default_off(&ON, "VCRR_SENDPREP", "split large late submissions into closed groups")
+}
+
+#[inline]
+pub(crate) fn submit_post_offload() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool_default_off(&ON, "VCRR_SUBMIT_POST_OFFLOAD", "return completed submit allocator leases off-thread")
+}
+
+#[inline]
+pub(crate) fn submit_spare_prefill() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool_default_off(&ON, "VCRR_SUBMIT_SPARE_PREFILL", "prefill one texture upload arena")
+}
+
+/// Pooled mip-read staging buffers (`crate::mips`, `VCRR_MIPS_READ_POOL`, default on):
+/// reuses power-of-two blocks up to 128 MiB outside the handles' lock.
+#[inline]
+pub(crate) fn mips_read_pool() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "VCRR_MIPS_READ_POOL", "pooled mip read buffers")
+}
+
+/// Narrowed D3D12MA TLSF worst-case search (`d3d12ma/D3D12MemAlloc.cpp`,
+/// `VCRR_TEXHEAP_FAST_SEARCH`, default on): skips empty and too-small free lists.
+#[inline]
+pub(crate) fn texheap_fast_search() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "VCRR_TEXHEAP_FAST_SEARCH", "placed textures' heap search narrowed")
+}
+
+/// Read-only committed title textures created not resident and paged by the
+/// paging queue (`crate::residency`, `VCRR_ASYNC_RESIDENT`, default on).
+#[inline]
+pub(crate) fn async_resident() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "VCRR_ASYNC_RESIDENT", "asynchronous residency of new read-only textures")
 }

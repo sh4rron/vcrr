@@ -33,10 +33,8 @@
 //!   stream budget: that budget stepped down while the world ran had the
 //!   title retry refused loads tens of thousands of times a frame and shed
 //!   slowly, so nothing here moves it; the player can ask for coarser
-//!   streamed textures (the texture detail, [`ask_texture_drop`]), and the
-//!   streaming pressure ([`Pressure`]) thins far textures first while the
-//!   pool refuses or the card is past its target, which the title then
-//!   streams by its own level choice;
+//!   streamed textures (the texture detail, [`ask_texture_drop`]), which the
+//!   title then streams by its own level choice;
 //! - the rest is required and is never refused.
 //!
 //! What was given up is counted in every build and said with the account's
@@ -91,6 +89,39 @@ pub(crate) fn class(pool: Pool) -> Class {
     }
 }
 
+/// Share of the card's dedicated memory the budget is held to (`VCRR_CARD_BUDGET_PERCENT`,
+/// `vram_limit` in settings.ini): 0 = none, else 50..=90.
+static PERCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Holds the layer's VRAM budget to `percent` of dedicated VRAM (0 = none, else clamped 50..=90).
+pub fn ask_percent(percent: u32) {
+    let p = if percent == 0 { 0 } else { percent.clamp(50, 90) };
+    if PERCENT.swap(p, Relaxed) != p {
+        tracing::info!(
+            percent = p,
+            "card memory: video memory limit (0: none); caps the budget to a share of dedicated VRAM"
+        );
+    }
+}
+
+fn percent_cap() -> u64 {
+    let percent = u64::from(PERCENT.load(Relaxed));
+    if percent == 0 {
+        return 0;
+    }
+    static TOTAL: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let total = match TOTAL.get() {
+        Some(t) => *t,
+        None => {
+            let Some(t) = crate::host::host().and_then(|h| h.dedicated_video_memory()) else {
+                return 0;
+            };
+            *TOTAL.get_or_init(|| t)
+        }
+    };
+    total / 100 * percent
+}
+
 /// The budget the launch asked for, in bytes; 0: the system's.
 static ASKED: AtomicU64 = AtomicU64::new(0);
 
@@ -116,33 +147,10 @@ pub(crate) struct Figures {
 }
 
 impl Figures {
-    /// What the layer aims to stay under: the budget less a thirty-second
-    /// of it, at least [`MARGIN_LEAST`].
+    /// What the layer aims to stay under: the budget less a sixteenth of
+    /// it, at least [`MARGIN_LEAST`].
     pub(crate) fn target(&self) -> u64 {
-        self.budget.saturating_sub((self.budget / 32).max(MARGIN_LEAST))
-    }
-
-    /// The card's use is past its budget (the lower of the system's and
-    /// the launch's). A budget of zero is no usable limit.
-    pub(crate) fn over_budget(&self) -> bool {
-        self.budget != 0 && self.used > self.budget
-    }
-
-    /// The least streaming pressure the card's use alone asks for: none
-    /// within the target; [`CARD_OVER_MOST`] past the target but within
-    /// the budget (the nearest band whole); [`MOST_PRESSURE`] only past the
-    /// budget itself, where the alternative is the system paging the
-    /// card's memory out (stalls far worse than nearer textures a level
-    /// coarser). Adapted from VODKA v0.7.2: Testgithub-cpu's #1377 and
-    /// VGLALALA's vodka-rdna 9cd83d07 (#1905, an RX 6600M past its budget).
-    fn pressure_floor(&self) -> u32 {
-        if self.over_budget() {
-            MOST_PRESSURE
-        } else if self.budget != 0 && self.used > self.target() {
-            CARD_OVER_MOST
-        } else {
-            0
-        }
+        self.budget.saturating_sub((self.budget / 16).max(MARGIN_LEAST))
     }
 
     /// The free space the streamed textures' heaps are held at while the
@@ -154,11 +162,8 @@ impl Figures {
     }
 }
 
-/// The least margin between the budget and the target. (A sixteenth of the
-/// budget, at least 256 MB, held a 6 GB card at 4.7-4.8 GB of a budget of
-/// 5226 MB that never moved, with streamed textures thinned for want of
-/// room.)
-const MARGIN_LEAST: u64 = 160 << 20;
+/// The least margin between the budget and the target.
+const MARGIN_LEAST: u64 = 256 << 20;
 /// The bounds of [`Figures::reserve`].
 const RESERVE_LEAST: u64 = 256 << 20;
 const RESERVE_MOST: u64 = 1 << 30;
@@ -173,51 +178,304 @@ struct Look {
     at: Option<Instant>,
     figures: Option<Figures>,
     heaps: u64,
+    placed: u64,
 }
 
-static LOOK: Mutex<Look> = Mutex::new(Look { frame: 0, at: None, figures: None, heaps: 0 });
+static LOOK: Mutex<Look> = Mutex::new(Look { frame: 0, at: None, figures: None, heaps: 0, placed: 0 });
+
+/// The card's room under the target at the last look, with the count of
+/// looks it is from, in one word ([`room`]): the count in the high 32 bits,
+/// the room in the low 32 in [`ROOM_UNIT`]s, [`NO_FIGURES`] where the system
+/// reports none.
+static ROOM_LOOK: AtomicU64 = AtomicU64::new(NO_FIGURES as u64);
+const ROOM_UNIT: u64 = 64 << 10;
+const NO_FIGURES: u32 = u32::MAX;
+
+fn publish_room(word: &AtomicU64, room: Option<u64>) {
+    let units = room.map_or(NO_FIGURES, |r| (r / ROOM_UNIT).min(u64::from(NO_FIGURES - 1)) as u32);
+    let _ = word.fetch_update(std::sync::atomic::Ordering::Release, Relaxed, |w| {
+        Some(((w >> 32).wrapping_add(1) & 0xFFFF_FFFF) << 32 | u64::from(units))
+    });
+}
+
+fn read_room(word: &AtomicU64) -> (u64, Option<u64>) {
+    let w = word.load(std::sync::atomic::Ordering::Acquire);
+    let units = w as u32;
+    (w >> 32, (units != NO_FIGURES).then(|| u64::from(units) * ROOM_UNIT))
+}
+
+/// The card's room under the target as of the last look ([`ROOM_LOOK`]),
+/// lock-free so `crate::pager`'s loan can read it under title locks.
+pub(crate) fn room() -> (u64, Option<u64>) {
+    read_room(&ROOM_LOOK)
+}
+
+#[cfg(test)]
+pub(crate) fn set_room(room: Option<u64>) {
+    publish_room(&ROOM_LOOK, room);
+}
 
 /// The figures of this frame and the streamed textures' heaps' bytes at the
 /// look that gave them; the system is asked at the first call of a frame
-/// (and after [`HELD`] where none begins). `None`: the system reports none,
-/// or no host is made yet (the frame line's telemetry asks too, and must
-/// not make one).
-fn look() -> (Option<Figures>, u64) {
-    // Before the look is kept: a later caller with a host gets its own.
-    let Some(host) = crate::host::host_if_initialized() else {
-        return (None, 0);
-    };
+/// (and after [`HELD`] where none begins). `None`: the system reports none.
+fn look() -> (std::sync::MutexGuard<'static, Look>, Option<Option<Figures>>) {
     let frame = crate::frame::current();
     let mut l = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if l.at.is_some_and(|at| l.frame == frame && at.elapsed() < HELD) {
-        return (l.figures, l.heaps);
+        return (l, None);
     }
-    let asked = ASKED.load(Relaxed);
-    l.figures = host.video_memory().map(|[system, used, ..]| Figures {
+    let asked = match (percent_cap(), ASKED.load(Relaxed)) {
+        (0, a) => a,
+        (p, 0) => p,
+        (p, a) => p.min(a),
+    };
+    l.figures = video_memory().map(|[system, used]| Figures {
         budget: if asked == 0 { system } else { system.min(asked) },
         system,
         used,
     });
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
-    PLACED_SINCE.store(0, Relaxed);
+    publish_room(&ROOM_LOOK, l.figures.map(|f| f.target().saturating_sub(f.used)));
+    l.placed = 0;
     (l.frame, l.at) = (frame, Some(Instant::now()));
     add(LOOKS, 1);
     if l.figures.is_some_and(|f| f.used > f.target()) {
         add(LOOKS_OVER, 1);
     }
-    (l.figures, l.heaps)
+    let refreshed = l.figures;
+    (l, Some(refreshed))
+}
+
+/// The WDDM spill guard applies from 7 through 17 GiB of dedicated VRAM.
+const SPILL_GUARD_MIN_DEDICATED: u64 = crate::heaps::TINY_CARD;
+const SPILL_GUARD_MAX_DEDICATED: u64 = 17 << 30;
+const SPILL_SUSTAINED_LOOKS: u32 = 12;
+const SPILL_TRIM_COOLDOWN_LOOKS: u32 = 30;
+const SPILL_CARD_POOL_KEEP_EMPTY: usize = 2;
+
+#[inline]
+const fn spill_guard_eligible(dedicated: u64) -> bool {
+    dedicated >= SPILL_GUARD_MIN_DEDICATED && dedicated <= SPILL_GUARD_MAX_DEDICATED
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct WddmSpillAction {
+    warn: bool,
+    trim: bool,
+    sustained: u32,
+}
+
+#[derive(Default)]
+struct WddmSpillGuard {
+    over_streak: u32,
+    cooldown: u32,
+    warned: bool,
+}
+
+impl WddmSpillGuard {
+    const fn new() -> Self {
+        Self { over_streak: 0, cooldown: 0, warned: false }
+    }
+
+    fn observe(&mut self, dedicated: u64, figures: Figures) -> WddmSpillAction {
+        if !spill_guard_eligible(dedicated) {
+            self.over_streak = 0;
+            return WddmSpillAction::default();
+        }
+        if figures.system > 0 && figures.used > figures.system {
+            self.over_streak = self.over_streak.saturating_add(1);
+            if self.over_streak >= SPILL_SUSTAINED_LOOKS {
+                let warn = !self.warned;
+                self.warned = true;
+                let trim = self.cooldown == 0;
+                if trim {
+                    self.cooldown = SPILL_TRIM_COOLDOWN_LOOKS;
+                } else {
+                    self.cooldown -= 1;
+                }
+                return WddmSpillAction { warn, trim, sustained: self.over_streak };
+            }
+        } else {
+            self.over_streak = 0;
+            self.cooldown = self.cooldown.saturating_sub(1);
+        }
+        WddmSpillAction { warn: false, trim: false, sustained: self.over_streak }
+    }
+}
+
+static WDDM_SPILL_GUARD: Mutex<WddmSpillGuard> = Mutex::new(WddmSpillGuard::new());
+static SPILL_TRIM_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SPILL_TRIM_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+static TEST_CARD: Mutex<Option<[u64; 3]>> = Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn card_for_test(card: Option<[u64; 3]>) {
+    *TEST_CARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = card;
+}
+
+#[cfg(test)]
+fn test_card() -> Option<[u64; 3]> {
+    *TEST_CARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+pub(crate) fn spill_one_look_short(card: [u64; 3]) {
+    *TEST_CARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(card);
+    for _ in 1..SPILL_SUSTAINED_LOOKS {
+        crate::frame::begin_next();
+        assert!(figures().is_some());
+    }
+    crate::frame::begin_next();
+}
+
+#[cfg(test)]
+pub(crate) fn spill_state() -> (bool, bool) {
+    let cooling = WDDM_SPILL_GUARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).cooldown > 0;
+    (cooling, SPILL_TRIM_ASKED.load(std::sync::atomic::Ordering::Acquire))
+}
+
+fn video_memory() -> Option<[u64; 2]> {
+    #[cfg(test)]
+    if let Some([_, system, used]) = test_card() {
+        return Some([system, used]);
+    }
+    crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| [system, used])
+}
+
+fn spill_dedicated() -> u64 {
+    #[cfg(test)]
+    if let Some([dedicated, ..]) = test_card() {
+        return dedicated;
+    }
+    crate::heaps::dedicated()
+}
+
+fn check_wddm_spill_guard(figures: Option<Figures>) {
+    let Some(figures) = figures else { return };
+    let dedicated = spill_dedicated();
+    if !spill_guard_eligible(dedicated) {
+        return;
+    }
+    let action = WDDM_SPILL_GUARD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .observe(dedicated, figures);
+    if action.warn {
+        tracing::warn!(
+            used_mb = figures.used >> 20,
+            budget_mb = figures.system >> 20,
+            dedicated_mb = dedicated >> 20,
+            sustained_looks = action.sustained,
+            "WDDM VRAM budget exceeded; consider lowering RT/GI/streaming settings"
+        );
+    }
+    if action.trim {
+        SPILL_TRIM_ASKED.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+pub(crate) fn trim_spill() {
+    if !SPILL_TRIM_ASKED.load(Relaxed) || !SPILL_TRIM_ASKED.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    trim_spill_caches();
+}
+
+fn trim_spill_caches() {
+    // Trim only non-required caches; never touch Class::Required or Class::TitleDemand.
+    // Preserve SPARE_LEAST on texheap (late-read GPU-fault floor) and match sweep's card_pool floor.
+    crate::texheap::keep_empty(SPARE_LEAST);
+    crate::rt::trim_spare_slabs();
+    crate::mips::trim_if_needed();
+    crate::heaps::trim_idle();
+    crate::card_pool::trim(SPILL_CARD_POOL_KEEP_EMPTY);
+}
+
+struct SpillTrimRunning;
+
+impl Drop for SpillTrimRunning {
+    fn drop(&mut self) {
+        SPILL_TRIM_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpillTrim {
+    Started,
+    StillRunning,
+    NoThread,
+}
+
+pub(crate) fn trim_spill_now() -> SpillTrim {
+    if SPILL_TRIM_RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return SpillTrim::StillRunning;
+    }
+    let running = SpillTrimRunning;
+    let spawned = std::thread::Builder::new().name("vcrr-spill-trim".into()).spawn(move || {
+        let _running = running;
+        let started = Instant::now();
+        trim_spill_caches();
+        tracing::info!("card memory: the stalled submission's trim took {} ms", started.elapsed().as_millis());
+    });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "card memory: no thread for the stalled submission's trim");
+        return SpillTrim::NoThread;
+    }
+    SpillTrim::Started
+}
+
+#[cfg(test)]
+pub(crate) fn spill_trim_running() -> bool {
+    SPILL_TRIM_RUNNING.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn near_or_over_budget(system: u64, used: u64) -> bool {
+    system > 0 && used > Figures { budget: system, system, used }.target()
+}
+
+pub(crate) fn past_target_now() -> Option<bool> {
+    #[cfg(test)]
+    if let Some([_, system, used]) = test_card() {
+        return Some(near_or_over_budget(system, used));
+    }
+    crate::host::made_host()?.video_memory_groups().map(|[own, _]| near_or_over_budget(own[0], own[1]))
+}
+
+fn trim_empty_heaps(refreshed: Option<Option<Figures>>) {
+    if let Some(figures) = refreshed {
+        crate::texheap::keep_empty(spare_bytes(figures, crate::texheap::empty_bytes()));
+        check_wddm_spill_guard(figures);
+    }
+}
+
+/// The most bytes of empty heaps the streamed textures' pools keep
+/// together, however much room the card has.
+pub(crate) const SPARE_MOST: u64 = 1 << 30;
+/// The bytes of empty heaps the pools keep together however tight the card
+/// is, retaining the heaps that emptied most recently.
+pub(crate) const SPARE_LEAST: u64 = 2 * crate::texheap::BLOCK;
+
+/// How many bytes of empty heaps the streamed textures' pools keep
+/// together, by the card's room: half of what the use other than the
+/// `kept` empty heaps leaves under the target, between [`SPARE_LEAST`] and
+/// [`SPARE_MOST`]; with no figures, [`SPARE_LEAST`].
+pub(crate) fn spare_bytes(figures: Option<Figures>, kept: u64) -> u64 {
+    let room = figures.map_or(0, |f| {
+        f.target().saturating_sub(f.used.saturating_sub(kept))
+    });
+    (room / 2).clamp(SPARE_LEAST, SPARE_MOST)
 }
 
 /// The card's memory as the layer goes by it this frame; `None`: the
 /// system reports no figures.
 pub(crate) fn figures() -> Option<Figures> {
-    look().0
-}
-
-/// Last available sample for logging. Calling look here could refresh the
-/// budget and reset the allocation counters just to produce a report.
-pub(crate) fn last_figures() -> Option<Figures> {
-    LOOK.try_lock().ok()?.figures
+    let (l, refreshed) = look();
+    let figures = l.figures;
+    drop(l);
+    trim_empty_heaps(refreshed);
+    figures
 }
 
 /// The texture detail the player asked for (`vcrr_game` `settings.rs`
@@ -250,204 +508,6 @@ pub fn texture_drop() -> u32 {
     TEXTURE_DROP.load(Relaxed) as u32
 }
 
-/// The levels below the title's choice for a texture the title put in
-/// `band` (0 the coarsest, 3 the finest and nearest): the player's texture
-/// detail, or the streaming pressure's where that asks for more
-/// ([`Pressure`]). Called at every band the title chooses; the pressure is
-/// stepped by the frame ([`pressure_tick`]), not here: the title chooses
-/// bands only when it looks at a texture again, which may be seldom.
-pub fn band_drop(band: u32) -> u32 {
-    BAND_CALLS.fetch_add(1, Relaxed);
-    texture_drop().max(adaptive_drop(PRESSURE_LEVEL.load(Relaxed) as u32, band))
-}
-
-/// Bands chosen since the start, for the pressure's periodic line.
-static BAND_CALLS: AtomicU64 = AtomicU64::new(0);
-
-/// The levels the streaming pressure `level` takes off a texture in `band`:
-/// the farthest bands first, the nearest last, so what is in front of the
-/// camera keeps its detail longest.
-///
-/// | level | bands 0-1 (far) | band 2 | band 3 (near) |
-/// |-------|-----------------|--------|---------------|
-/// | 0     | 0               | 0      | 0             |
-/// | 1     | 1               | 0      | 0             |
-/// | 2     | 1               | 1      | 0             |
-/// | 3     | 2               | 1      | 1             |
-/// | 4     | 2               | 2      | 2             |
-pub(crate) fn adaptive_drop(level: u32, band: u32) -> u32 {
-    let far = band <= 1;
-    match level {
-        0 => 0,
-        1 => u32::from(far),
-        2 => u32::from(band <= 2),
-        3 => 1 + u32::from(far),
-        _ => MOST_TEXTURE_DROP,
-    }
-}
-
-/// The streaming pressure: how far the streamed textures are thinned below
-/// the title's choice, by distance ([`adaptive_drop`]), so the title's
-/// streamed pool and the card hold what is near and needed now.
-///
-/// The title's streaming is sized for a console's memory. On a small card
-/// its pool fills, and the title then retries the loads refused at the
-/// pool's budget without end: tens of millions of refusals a minute, each
-/// under its pager's lock, the CPU spent on them and the refused models
-/// (roads, faces) and their lighting left out (#3080). Thinning far textures
-/// gives that room back to what is near, which the title then streams by its
-/// own jobs; its own priorities and prefetch by motion stay its own.
-///
-/// Stepped once a frame: up one level after [`RAISE_FRAMES`] frames in a row
-/// with refusals at the pool's budget or below the card's
-/// [pressure floor](Figures::pressure_floor); down one after a calm of
-/// [`LOWER_FRAMES`] frames (no refusals, the pool under nine tenths of its
-/// budget, the level above the card's floor), the calm
-/// asked for doubling each time a lowering is undone soon after
-/// ([`BOUNCE_FRAMES`]), up to [`MOST_BOUNCES`] doublings. A card with room
-/// stays at level 0: nothing changes there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Pressure {
-    pub(crate) level: u32,
-    /// Frames in a row under pressure, and calm.
-    hot: u32,
-    calm: u32,
-    /// Lowerings undone soon after, which lengthen the calm asked for.
-    bounces: u32,
-    /// Frames since the last lowering (saturating).
-    since_lower: u32,
-}
-
-/// One frame's figures for [`Pressure::step`].
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Sample {
-    /// Hand-outs refused at the pool's budget or for room since the last step.
-    pub(crate) refused: u64,
-    /// The pool's use in thousandths of its budget.
-    pub(crate) pool_milli: u64,
-    /// The level the card's use alone asks for
-    /// ([`Figures::pressure_floor`]); zero with no usable budget.
-    pub(crate) card_floor: u32,
-}
-
-pub(crate) const MOST_PRESSURE: u32 = 4;
-/// The most the card past its target but within its budget raises the
-/// pressure to (far and middle bands thinned, the nearest whole).
-const CARD_OVER_MOST: u32 = 2;
-const RAISE_FRAMES: u32 = 8;
-const LOWER_FRAMES: u32 = 450;
-const BOUNCE_FRAMES: u32 = 300;
-const MOST_BOUNCES: u32 = 3;
-
-impl Default for Pressure {
-    fn default() -> Self {
-        Self::NEW
-    }
-}
-
-impl Pressure {
-    /// At level 0, with no lowering behind it.
-    const NEW: Pressure = Pressure { level: 0, hot: 0, calm: 0, bounces: 0, since_lower: u32::MAX };
-
-    /// Steps by one frame's figures; the new level if it changed.
-    pub(crate) fn step(&mut self, s: Sample) -> Option<u32> {
-        self.since_lower = self.since_lower.saturating_add(1);
-        // The card past its target but within its budget raises only to
-        // CARD_OVER_MOST and holds there: much of its use is no streamed
-        // texture's (the runtime's, the title's targets and geometry), and
-        // thinning the near ones for it would leave them blurred for good.
-        // Past the budget itself the floor is the top, as refusals raise
-        // to: the system pages the card's memory out otherwise. The same
-        // floor raises and holds, so back within the budget levels 4 and 3
-        // unwind while 2 holds (VODKA v0.7.2).
-        let floor = if s.refused > 0 { MOST_PRESSURE } else { s.card_floor.min(MOST_PRESSURE) };
-        if self.level < floor {
-            self.calm = 0;
-            self.hot += 1;
-            if self.hot >= RAISE_FRAMES {
-                self.hot = 0;
-                if self.since_lower <= BOUNCE_FRAMES {
-                    self.bounces = (self.bounces + 1).min(MOST_BOUNCES);
-                }
-                self.level += 1;
-                return Some(self.level);
-            }
-            return None;
-        }
-        self.hot = 0;
-        if s.pool_milli >= 900 || self.level == floor {
-            // Full but taking what it asks, or at the card's floor: hold.
-            self.calm = 0;
-            return None;
-        }
-        self.calm += 1;
-        if self.level > 0 && self.calm >= LOWER_FRAMES << self.bounces {
-            self.calm = 0;
-            self.level -= 1;
-            self.since_lower = 0;
-            if self.level == 0 {
-                self.bounces = self.bounces.saturating_sub(1);
-            }
-            return Some(self.level);
-        }
-        None
-    }
-}
-
-/// [`Pressure::level`], read at every band.
-static PRESSURE_LEVEL: AtomicU64 = AtomicU64::new(0);
-/// The frame the pressure was last stepped in.
-static PRESSURE_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
-/// The pressure and the refusal count at its last step.
-static PRESSURE: Mutex<(Pressure, u64)> = Mutex::new((Pressure::NEW, 0));
-
-/// Steps the pressure once for the title's frame `frame`; called as the
-/// frame begins (`crate::frame`). A second call for the same frame does
-/// nothing.
-pub(crate) fn pressure_tick(frame: u64) {
-    let last = PRESSURE_FRAME.load(Relaxed);
-    if last == frame || PRESSURE_FRAME.compare_exchange(last, frame, Relaxed, Relaxed).is_err() {
-        return;
-    }
-    let Some((refused_total, used, budget)) = crate::pager::pressure_sample() else { return };
-    let Ok(mut g) = PRESSURE.try_lock() else { return };
-    let (p, seen) = &mut *g;
-    let refused = refused_total.saturating_sub(*seen);
-    *seen = refused_total;
-    let card_floor = figures().as_ref().map_or(0, Figures::pressure_floor);
-    let card_over = card_floor != 0;
-    let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
-    if frame % 600 == 0 {
-        tracing::debug!(
-            level = p.level,
-            pool_mb = used >> 20,
-            budget_mb = budget >> 20,
-            refused,
-            card_over,
-            bands = BAND_CALLS.load(Relaxed),
-            "streaming pressure"
-        );
-    }
-    if let Some(level) = p.step(Sample { refused, pool_milli, card_floor }) {
-        PRESSURE_LEVEL.store(u64::from(level), Relaxed);
-        tracing::info!(
-            level,
-            pool_mb = used >> 20,
-            budget_mb = budget >> 20,
-            refused,
-            card_over,
-            card_over_budget = card_floor == MOST_PRESSURE,
-            "streaming pressure: far streamed textures thinned to level {level} of {MOST_PRESSURE} (0: as the title \
-             chooses); the nearest keep their detail longest"
-        );
-    }
-}
-
-/// The streaming pressure's level now, for the menu and the panel.
-pub fn pressure_level() -> u32 {
-    PRESSURE_LEVEL.load(Relaxed) as u32
-}
-
 /// The title's band choice is the layer's: [`ask_texture_drop`] reaches it.
 pub fn texture_drop_placed() {
     TEXTURE_DROP_PLACED.store(true, Relaxed);
@@ -466,81 +526,203 @@ pub fn texture_drop_status() -> String {
 /// what those heaps grew by since the frame's look, stays at or under the
 /// target. With no figures, they may.
 pub(crate) fn may_grow(bytes: u64) -> bool {
-    let (Some(f), at_look) = look() else { return true };
-    let grown = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps.saturating_sub(at_look));
-    f.used + grown + bytes <= f.target()
+    let (l, refreshed) = look();
+    let res = match l.figures {
+        None => true,
+        Some(f) => {
+            let grown = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps.saturating_sub(l.heaps));
+            bytes <= f.target().saturating_sub(f.used).saturating_sub(l.placed).saturating_sub(grown)
+        }
+    };
+    drop(l);
+    trim_empty_heaps(refreshed);
+    res
+}
+
+/// Extra VRAM headroom reserved under the 80% placement cap on tight-budget
+/// GPUs (`< SHARE_UNDER`) while frame generation is active (input copies &
+/// runtime working memory not tracked by a named pool; PR #150).
+const UPSCALER_ROOM: u64 = 512 << 20;
+
+fn placement_cap(budget: u64, upscaler: bool) -> u64 {
+    let cap = budget / 10 * 8;
+    if upscaler && budget < SHARE_UNDER { cap.saturating_sub(UPSCALER_ROOM) } else { cap }
+}
+
+fn fg_active() -> bool {
+    crate::dlssfg::generated_each() > 0 || crate::slfg::shown_per_frame() > 1 || crate::xefg::presents()
 }
 
 /// Whether a copy of title memory of `bytes` may be made in the card's
 /// memory instead of the PC's (`crate::shadow`): with it the use stays
-/// under four fifths of the budget. Copies are made as the world loads,
-/// before its textures and targets are on the card: the fifth is theirs.
-/// With no figures, it may. What was allowed since the frame's look is
-/// counted with the use: a load makes many copies between two looks.
+/// under four fifths of the budget ([`placement_cap`]). Copies are made as
+/// the world loads, before its textures and targets are on the card: the
+/// fifth is theirs. With no figures, it may. What was allowed since the
+/// frame's look is counted with the use: a load makes many copies between
+/// two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
-    let Some(f) = figures() else { return true };
-    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= f.budget / 10 * 8;
-    if may {
-        PLACED_SINCE.fetch_add(bytes, Relaxed);
-    }
-    may
+    let (mut l, refreshed) = look();
+    let res = match l.figures {
+        None => true,
+        Some(f) => {
+            let headroom = placement_cap(f.budget, fg_active()).saturating_sub(f.used);
+            if bytes > headroom.saturating_sub(l.placed) {
+                false
+            } else {
+                l.placed += bytes;
+                true
+            }
+        }
+    };
+    drop(l);
+    trim_empty_heaps(refreshed);
+    res
 }
 
 /// Whether the host copies of the title's alias pool share memory as the
-/// title's resources share pages (`crate::poolheap`): on a card whose
-/// budget is under [`SHARE_UNDER`]. Sharing saves memory and nothing else,
-/// so a card with room keeps a host copy of its own for each resource.
-/// `VCRR_ALIAS_SHARE=1` or `0` (also `true`/`on`/`yes` or `false`/`off`/`no`)
-/// says it for the run, whatever the card.
+/// title's resources share pages (`crate::poolheap`), as far as is known
+/// now: on a UMA host (its card memory is the system's), on a card whose
+/// budget is under [`share_under`], and from the first placement of the pool
+/// whose members need it ([`share_pool_of`]). Sharing saves memory and
+/// nothing else, so a card with room keeps a host copy of its own for each
+/// resource. `VCRR_ALIAS_SHARE=1` or `0` (also `true`/`on`/`yes` or
+/// `false`/`off`/`no`) says it for the run, whatever the card.
 pub(crate) fn share_pool() -> bool {
+    share_pool_why().is_some()
+}
+
+/// As [`share_pool`], with the reason.
+pub(crate) fn share_pool_why() -> Option<&'static str> {
+    by_card().or_else(|| BY_NEED.get().copied())
+}
+
+// By the first figures there are, and then for the run: the budget moves
+// while the title runs, and a pool laid out is not taken apart.
+static DECIDED: std::sync::OnceLock<Option<&str>> = std::sync::OnceLock::new();
+
+/// Reports the current policy without sampling the budget or making a decision.
+pub(crate) fn alias_share_snapshot() -> Option<bool> {
+    if BY_NEED.get().is_some() {
+        return Some(true);
+    }
+    DECIDED.get().map(Option::is_some)
+}
+
+/// Why the pool shares by the card alone ([`share_decision`]), if it does.
+fn by_card() -> Option<&'static str> {
+    if let Some(&why) = DECIDED.get() {
+        return why;
+    }
+    let asked = share_asked();
+    // The look at the system is taken only when nothing above it decides.
+    let uma = asked.is_none() && crate::host::is_uma_if_ready();
+    let budget = if asked.is_none() && !uma { figures().map(|f| f.budget) } else { None };
+    let decision = share_decision(asked, uma, budget, crate::host::on_wine())?;
+    *DECIDED.get_or_init(|| {
+        match decision.source {
+            ShareSource::Override => tracing::info!(
+                "alias pool: host memory sharing {} (VCRR_ALIAS_SHARE)",
+                if decision.share { "on" } else { "off" }
+            ),
+            ShareSource::Uma => {
+                tracing::info!("alias pool: host memory sharing on (UMA host); VCRR_ALIAS_SHARE=0 turns it off");
+            }
+            ShareSource::Budget { budget, threshold } => tracing::info!(
+                "alias pool: host memory sharing {} (card budget {} MB, threshold {} MB, wine {}){};                  VCRR_ALIAS_SHARE=1 or 0 sets it",
+                if decision.share { "on" } else { "off" },
+                budget >> 20,
+                threshold >> 20,
+                crate::host::on_wine(),
+                if !decision.share && shares_by_need(may_share_by_need(), budget, u64::MAX).is_some() {
+                    format!("; a pool whose members would take over {SHARE_OVER}% of that budget still shares")
+                } else {
+                    String::new()
+                }
+            ),
+        }
+        decision.share.then(|| decision.source.why())
+    })
+}
+
+/// What `VCRR_ALIAS_SHARE` says, if anything.
+fn share_asked() -> Option<bool> {
     static ASKED: std::sync::LazyLock<Option<bool>> =
         std::sync::LazyLock::new(|| parse_alias_share_override(std::env::var_os("VCRR_ALIAS_SHARE").as_deref()));
-    // By the first figures there are, and then for the run: the budget
-    // moves while the title runs, and a pool laid out is not taken apart.
-    static BY_BUDGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    ASKED.unwrap_or_else(|| match BY_BUDGET.get() {
-        Some(&share) => share,
-        None => figures().is_some_and(|f| *BY_BUDGET.get_or_init(|| f.budget < SHARE_UNDER)),
+    *ASKED
+}
+
+/// Whether [`share_pool`] may still become true by what a placement of the
+/// pool needs ([`share_pool_of`]): discrete NVIDIA on native Windows,
+/// where 12-16 GB cards benefit from sharing when the alias pool exceeds
+/// [`SHARE_OVER`]% of the card budget.
+pub(crate) fn may_share_by_need() -> bool {
+    static NVIDIA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    share_asked().is_none()
+        && figures().is_some()
+        && !crate::host::on_wine()
+        && crate::host::host().is_some_and(|h| *NVIDIA.get_or_init(|| h.is_discrete_nvidia()))
+}
+
+/// Whether the members of a placement of the pool share memory, whose host
+/// copies come to `own` bytes with memory of their own each: the reason, if
+/// they do. Once one shares, every later one does.
+pub(crate) fn share_pool_of(own: u64, budget: Option<u64>) -> Option<&'static str> {
+    share_pool_why().or_else(|| {
+        let why = shares_by_need(may_share_by_need(), budget?, own)?;
+        Some(*BY_NEED.get_or_init(|| why))
     })
 }
 
-/// Whether the small host copies are packed into heaps they share
-/// (`crate::copyheaps`): on an AMD card whose budget is under
-/// [`SHARE_UNDER`], on Windows ([`packs_on`]), where a committed buffer of
-/// 64 KiB takes 256 KiB. Packing saves memory and nothing else, so other
-/// cards make each copy committed. `VCRR_PACK_COPIES=1` or `0` says it for
-/// the run, whatever the card.
-pub(crate) fn pack_copies() -> bool {
-    static ASKED: std::sync::LazyLock<Option<bool>> =
-        std::sync::LazyLock::new(|| match std::env::var("VCRR_PACK_COPIES").as_deref() {
-            Ok("1") => Some(true),
-            Ok("0") => Some(false),
-            _ => None,
-        });
-    // By the first figures there are, and then for the run, as
-    // [`share_pool`].
-    static BY_CARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    ASKED.unwrap_or_else(|| match BY_CARD.get() {
-        Some(&pack) => pack,
-        None => figures().is_some_and(|f| {
-            *BY_CARD.get_or_init(|| {
-                packs_on(crate::host::host().is_some_and(|h| h.is_amd()), crate::host::on_wine(), f.budget)
-            })
-        }),
-    })
+/// Set by the first placement of the pool that shares by its need
+/// ([`share_pool_of`]).
+static BY_NEED: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// [`share_pool_of`]'s rule past the card's own ([`share_decision`]):
+/// shares when `by_need` holds, `budget < SHARE_BY_NEED_UNDER`, and
+/// `own > budget / 100 * SHARE_OVER`.
+fn shares_by_need(by_need: bool, budget: u64, own: u64) -> Option<&'static str> {
+    (by_need && budget < SHARE_BY_NEED_UNDER && own > budget / 100 * SHARE_OVER)
+        .then_some("memory of their own each would take too much of the card's budget")
 }
 
-/// [`pack_copies`]' rule by the card: an AMD card's, with a budget under
-/// [`SHARE_UNDER`], on Windows' own driver. Under Wine the calls go to
-/// vkd3d-proton, whose small committed buffers were not measured, so there
-/// each copy stays committed (`VCRR_PACK_COPIES=1` still packs them).
-fn packs_on(amd: bool, wine: bool, budget: u64) -> bool {
-    amd && !wine && budget < SHARE_UNDER
+/// What decided [`share_pool`], for the log line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShareSource {
+    Override,
+    Uma,
+    Budget { budget: u64, threshold: u64 },
 }
 
-/// Parses `VCRR_ALIAS_SHARE` using the shared switch words (case-insensitive,
-/// surrounding whitespace ignored). Blank or unrecognised values return `None`
-/// so the automatic `< 10 GiB` budget rule applies.
+impl ShareSource {
+    fn why(self) -> &'static str {
+        match self {
+            ShareSource::Override => "VCRR_ALIAS_SHARE",
+            ShareSource::Uma => "the card's memory is the system's",
+            ShareSource::Budget { threshold: SHARE_UNDER_WINE, .. } => "the card's budget is under 16 GB",
+            ShareSource::Budget { .. } => "the card's budget is under 10 GB",
+        }
+    }
+}
+
+/// [`share_pool`]'s answer and what decided it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShareDecision {
+    share: bool,
+    source: ShareSource,
+}
+
+fn share_decision(asked: Option<bool>, uma: bool, budget: Option<u64>, wine: bool) -> Option<ShareDecision> {
+    if let Some(share) = asked {
+        return Some(ShareDecision { share, source: ShareSource::Override });
+    }
+    if uma {
+        return Some(ShareDecision { share: true, source: ShareSource::Uma });
+    }
+    let budget = budget?;
+    let threshold = share_under(wine);
+    Some(ShareDecision { share: budget < threshold, source: ShareSource::Budget { budget, threshold } })
+}
+
 fn parse_alias_share_override(value: Option<&std::ffi::OsStr>) -> Option<bool> {
     match vcrr_core::switch::word_in("VCRR_ALIAS_SHARE", value, &["1", "true", "on", "yes", "0", "false", "off", "no"]) {
         Some("1" | "true" | "on" | "yes") => Some(true),
@@ -549,14 +731,28 @@ fn parse_alias_share_override(value: Option<&std::ffi::OsStr>) -> Option<bool> {
     }
 }
 
-/// The budget under which the alias pool's host copies share memory
+/// The budget under which the alias pool's host copies share memory natively
 /// ([`share_pool`]): as a Series S, with a host copy each, the layer held
 /// 9.4 to 9.7 GB on the card. (The system's budget is under the card's
 /// size: a card of 10 GB has about 9.)
 const SHARE_UNDER: u64 = 10 << 30;
 
-/// The bytes [`may_place`] allowed since the last look at the system.
-static PLACED_SINCE: AtomicU64 = AtomicU64::new(0);
+/// The budget under which the alias pool's host copies share memory under
+/// Wine ([`share_pool`]). A 16 GB card's budget is under this line and shares.
+const SHARE_UNDER_WINE: u64 = 16 << 30;
+
+/// The percentage of the budget past which the members of the alias pool
+/// share memory on a larger discrete NVIDIA card ([`shares_by_need`]).
+const SHARE_OVER: u64 = 25;
+
+/// The budget from which the alias pool no longer shares by what it needs
+/// ([`shares_by_need`]): 16 GB cards have budgets under this line; 20/24/32 GB
+/// cards are at or above it.
+const SHARE_BY_NEED_UNDER: u64 = 16 << 30;
+
+fn share_under(wine: bool) -> u64 {
+    if wine { SHARE_UNDER_WINE } else { SHARE_UNDER }
+}
 
 // What was given up and what went past the target, since the last line.
 const LOOKS: usize = 0;
@@ -574,7 +770,9 @@ pub(crate) const OWN_HEAP: usize = 5;
 pub(crate) const PLACED: usize = 6;
 pub(crate) const PLACED_SMALL: usize = 7;
 pub(crate) const PLACED_SMALL_SAVED: usize = 8;
-const COUNTS: usize = 9;
+pub(crate) const REUSED_HEAP: usize = 9;
+pub(crate) const REUSED_ALLOCATION_INFO: usize = 10;
+const COUNTS: usize = 11;
 
 static COUNT: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
@@ -604,18 +802,26 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
     let named: u64 = by.iter().sum();
     by[Class::Required as usize] += f.used.saturating_sub(named);
     let classes = CLASSES.iter().map(|&(class, name)| format!("{name} {}", mb(by[class as usize]))).collect::<Vec<_>>().join(", ");
-    let heaps = crate::texheap::blocks().map_or(String::new(), |[blocks, pooled, all]| {
-        format!(
-            "; the streamed textures' heaps: {blocks} of {} MB, {} MB in heaps of one texture",
-            mb(crate::texheap::block()),
-            mb(all.saturating_sub(pooled))
-        )
-    });
+    let heaps = crate::texheap::blocks().zip(crate::texheap::empty_since_line()).map_or(
+        String::new(),
+        |([blocks, pooled, all, spare], [most, ceiling, oldest])| {
+            format!(
+                "; the streamed textures' heaps: {blocks} of {} MB, {spare} of them empty and kept (the oldest for {} s; \
+                 at most {} MB of empty heaps at a look since the last line, under a ceiling of {} MB now), {} MB in \
+                 heaps of one texture",
+                mb(crate::texheap::BLOCK),
+                oldest / 1000,
+                mb(most),
+                mb(ceiling),
+                mb(all.saturating_sub(pooled))
+            )
+        },
+    );
     format!(
         "; the card's budget: target {} of a budget of {}{}, the use {} it by {}; by class: {classes} (what no pool names \
          is with the required){heaps}; since the last line: {} of {} looks over the target, {} kept textures dropped for \
          it ({} MB), {} textures placed in a heap made past it, {} given a heap of their own; of {} streamed textures \
-         placed {} on 4 KiB, {} MB less than at 64 KiB",
+         placed {} reused existing heaps without a budget check, {} reused allocation requirements, {} on 4 KiB, {} MB less than at 64 KiB",
         mb(f.target()),
         mb(f.budget),
         if f.budget < f.system { " (--card-budget)" } else { "" },
@@ -628,201 +834,266 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
         c[PAST_TARGET],
         c[OWN_HEAP],
         c[PLACED],
+        c[REUSED_HEAP],
+        c[REUSED_ALLOCATION_INFO],
         c[PLACED_SMALL],
         mb(c[PLACED_SMALL_SAVED]),
     )
 }
 
 #[cfg(test)]
-mod tests {
+mod share_tests {
     use std::ffi::OsStr;
 
+    use super::{parse_alias_share_override, share_decision, shares_by_need};
+
+    #[test]
+    fn a_larger_card_shares_its_pool_only_where_the_pool_takes_much_of_it() {
+        let mb = |n: u64| n << 20;
+        // 12 GB NVIDIA card on Windows: XSX 4K / 1440p shares, XSS 1080p does not.
+        assert!(shares_by_need(true, mb(11323), mb(5500)).is_some());
+        assert!(shares_by_need(true, mb(11323), mb(3400)).is_some());
+        assert!(shares_by_need(true, mb(12200), mb(3400)).is_some());
+        assert!(shares_by_need(true, mb(11323), mb(1800)).is_none());
+        // 16 GB NVIDIA card (RTX 5060 Ti / 4060 Ti 16 GB, budget ~14.4-15.2 GB):
+        // shares when alias pool exceeds 25% of budget (~3.6+ GB), not on 24/32 GB.
+        assert!(shares_by_need(true, mb(14400), mb(3800)).is_some());
+        assert!(shares_by_need(true, mb(15200), mb(5855)).is_some());
+        assert!(shares_by_need(true, mb(16383), mb(5855)).is_some());
+        assert!(shares_by_need(true, mb(16384), mb(5855)).is_none());
+        assert!(shares_by_need(true, mb(16384), u64::MAX).is_none());
+        assert!(shares_by_need(true, mb(23400), mb(5855)).is_none());
+        assert!(shares_by_need(true, mb(31000), mb(5855)).is_none());
+        // Non-NVIDIA or Wine: decided by budget alone.
+        assert!(shares_by_need(false, mb(11323), mb(5500)).is_none());
+        assert!(shares_by_need(false, mb(15500), mb(15000)).is_none());
+    }
+
+    #[test]
+    fn a_sharing_decision_gives_its_reason_in_words() {
+        let gib = |n: u64| n << 30;
+        let why = |asked, uma, budget, wine| {
+            share_decision(asked, uma, budget, wine).filter(|d| d.share).map(|d| d.source.why())
+        };
+        assert_eq!(why(Some(true), false, None, false), Some("VCRR_ALIAS_SHARE"));
+        assert_eq!(why(None, true, None, false), Some("the card's memory is the system's"));
+        assert_eq!(why(None, false, Some(gib(8)), false), Some("the card's budget is under 10 GB"));
+        assert_eq!(why(None, false, Some(gib(12)), true), Some("the card's budget is under 16 GB"));
+        assert_eq!(why(None, false, Some(gib(12)), false), None);
+        assert_eq!(why(Some(false), true, Some(gib(8)), true), None);
+    }
+
+    #[test]
+    fn alias_share_override_parses_words_case_insensitively() {
+        assert_eq!(parse_alias_share_override(Some(OsStr::new("1"))), Some(true));
+        assert_eq!(parse_alias_share_override(Some(OsStr::new(" On "))), Some(true));
+        assert_eq!(parse_alias_share_override(Some(OsStr::new("0"))), Some(false));
+        assert_eq!(parse_alias_share_override(Some(OsStr::new("FALSE"))), Some(false));
+        assert_eq!(parse_alias_share_override(Some(OsStr::new("auto"))), None);
+        assert_eq!(parse_alias_share_override(None), None);
+    }
+
+    #[test]
+    fn wddm_spill_guard_covers_seven_through_seventeen_gib() {
+        use super::{SPARE_LEAST, SPILL_CARD_POOL_KEEP_EMPTY, spill_guard_eligible};
+        const GIB: u64 = 1 << 30;
+        const MIB: u64 = 1 << 20;
+
+        assert_eq!(SPARE_LEAST, 2 * crate::texheap::BLOCK);
+        assert_eq!(SPARE_LEAST, 4 * crate::texheap::SMALL_CARD_BLOCK);
+        assert_eq!(SPILL_CARD_POOL_KEEP_EMPTY, 2);
+
+        let min = 7 * GIB;
+        let max = 17 * GIB;
+        for dedicated in [0, 4 * GIB, 6 * GIB, min - 1, max + 1, 18 * GIB, 24 * GIB, 32 * GIB] {
+            assert!(!spill_guard_eligible(dedicated), "{dedicated} bytes");
+        }
+        for dedicated in [
+            min, 8017 * MIB, 8 * GIB, 9 * GIB + 512 * MIB, 10 * GIB,
+            12 * GIB, 16 * GIB, 16_048 * MIB, max,
+        ] {
+            assert!(spill_guard_eligible(dedicated), "{dedicated} bytes");
+        }
+    }
+
+    #[test]
+    fn pressure_is_the_use_past_the_target_under_the_system_budget() {
+        use super::near_or_over_budget;
+        const MIB: u64 = 1 << 20;
+        let budget = 6860 * MIB;
+        assert!(!near_or_over_budget(0, 1));
+        assert!(!near_or_over_budget(budget, budget - 512 * MIB));
+        assert!(!near_or_over_budget(budget, budget - 429 * MIB));
+        assert!(near_or_over_budget(budget, budget - 428 * MIB));
+        assert!(near_or_over_budget(budget, budget + 256 * MIB));
+    }
+
+    #[test]
+    fn wddm_spill_guard_waits_for_sustained_spill_and_honors_cooldown() {
+        use super::{
+            Figures, SPILL_SUSTAINED_LOOKS, SPILL_TRIM_COOLDOWN_LOOKS, WddmSpillAction, WddmSpillGuard,
+        };
+        const MIB: u64 = 1 << 20;
+        for (card, budget) in [(8017 * MIB, 6860 * MIB), (16_048 * MIB, 15 << 30)] {
+            let over = Figures { budget, system: budget, used: budget + 256 * MIB };
+            let under = Figures { used: budget, ..over };
+            let mut guard = WddmSpillGuard::new();
+            let mut excluded = WddmSpillGuard::new();
+
+            for _ in 0..(SPILL_SUSTAINED_LOOKS - 1) {
+                let action = guard.observe(card, over);
+                assert!(!action.warn && !action.trim);
+            }
+            assert_eq!(guard.observe(card, under), WddmSpillAction::default());
+
+            for sustained in 1..SPILL_SUSTAINED_LOOKS {
+                let action = guard.observe(card, over);
+                assert_eq!(action, WddmSpillAction { sustained, ..WddmSpillAction::default() });
+            }
+            assert_eq!(
+                guard.observe(card, over),
+                WddmSpillAction { warn: true, trim: true, sustained: SPILL_SUSTAINED_LOOKS }
+            );
+            for _ in 0..SPILL_TRIM_COOLDOWN_LOOKS {
+                let action = guard.observe(card, over);
+                assert!(!action.warn && !action.trim);
+                assert_eq!(excluded.observe(6 << 30, over), WddmSpillAction::default());
+                assert_eq!(excluded.observe(32 << 30, over), WddmSpillAction::default());
+            }
+            let next_trim = guard.observe(card, over);
+            assert!(!next_trim.warn && next_trim.trim);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn simulated_dedicated_vram(real: u64) -> u64 {
+    std::env::var("VCRR_SIM_VRAM_MB")
+        .ok()
+        .and_then(|mb| mb.parse::<u64>().ok())
+        .and_then(|mb| mb.checked_mul(1 << 20))
+        .unwrap_or(real)
+}
+
+/// Run a test that changes GPU policy in a fresh process with its own globals.
+#[cfg(test)]
+pub(crate) fn isolated_gpu_test(name: &str, simulated_mb: Option<&str>, test: impl FnOnce()) {
+    const CHILD: &str = "VCRR_TEST_GPU_POLICY_CHILD";
+    // libtest names omit the crate prefix included by module_path!().
+    let name = name.split_once("::").expect("fully qualified test name").1;
+    if std::env::var(CHILD).as_deref() == Ok(name) {
+        test();
+        return;
+    }
+    let mut child = std::process::Command::new(std::env::current_exe().expect("test executable"));
+    child.args(["--exact", name, "--include-ignored", "--nocapture"]).env(CHILD, name);
+    child.env_remove("VCRR_SIM_VRAM_MB");
+    if let Some(mb) = simulated_mb {
+        child.env("VCRR_SIM_VRAM_MB", mb);
+    }
+    let output = child.output().expect("run isolated GPU policy test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{name}: {}\n{stdout}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+#[cfg(test)]
+mod sim_vram_tests {
     use super::*;
 
     #[test]
-    fn copies_are_packed_only_on_an_amd_card_short_of_memory() {
-        let gb = |n: u64| n << 30;
-        // An 8 GB AMD card (a budget of about 6.5 to 7.4 GB): packed.
-        assert!(packs_on(true, false, gb(6) + (512 << 20)));
-        assert!(packs_on(true, false, gb(10) - 1));
-        // A larger AMD card, and any other vendor's: as before.
-        assert!(!packs_on(true, false, gb(10)));
-        assert!(!packs_on(true, false, gb(15)));
-        assert!(!packs_on(false, false, gb(6)));
-        assert!(!packs_on(false, false, gb(23)));
+    fn sim_vram_unset_preserves_real_bytes() {
+        isolated_gpu_test(concat!(module_path!(), "::sim_vram_unset_preserves_real_bytes"), None, || {
+            assert_eq!(simulated_dedicated_vram((96 << 30) + 159), (96 << 30) + 159);
+        });
     }
 
     #[test]
-    fn copies_are_not_packed_by_default_under_wine() {
-        let gb = |n: u64| n << 30;
-        // The same 8 GB AMD card under vkd3d-proton: not measured there, so
-        // as before.
-        assert!(!packs_on(true, true, gb(6) + (512 << 20)));
-        assert!(!packs_on(true, true, gb(10) - 1));
-        assert!(!packs_on(false, true, gb(6)));
+    fn sim_vram_set_uses_exact_mib_in_bytes() {
+        isolated_gpu_test(concat!(module_path!(), "::sim_vram_set_uses_exact_mib_in_bytes"), Some("6144"), || {
+            assert_eq!(simulated_dedicated_vram(96 << 30), 6144 << 20);
+        });
+    }
+}
+
+#[cfg(test)]
+mod share_hardware_tests {
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC};
+    use windows::core::{IUnknown, Interface};
+
+    const PART: usize = 1 << 30;
+    const BASE: usize = 0x7000_0000_0000;
+
+    fn same_pages(from: usize, to: usize, out: &mut Vec<(usize, [usize; 2])>) -> bool {
+        out.extend((from..to).step_by(64 << 10).map(|at| (at, [1, (at - BASE) % PART])));
+        true
+    }
+
+    fn title_texture(device: &ID3D12Device, address: usize, side: u32) -> IUnknown {
+        let desc = D3D12_RESOURCE_DESC1 {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(side), Height: side, DepthOrArraySize: 1, MipLevels: 1,
+            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        let mut raw = std::ptr::null();
+        assert_eq!(crate::resource::create_at_address(
+            device.as_raw().cast_const().cast(), address as u64, (&raw const desc).cast(),
+            crate::barriers::LAYOUT_UNDEFINED, std::ptr::null(),
+            &crate::resource::PAGEABLE_IIDS[0], &mut raw,
+        ), crate::object::S_OK);
+        assert!(!raw.is_null());
+        // SAFETY: the successful title call handed back an owning interface.
+        unsafe { IUnknown::from_raw(raw.cast_mut().cast()) }
     }
 
     #[test]
-    fn alias_share_override_accepts_switch_words_and_whitespace() {
-        for on in ["1", "true", "TRUE", "on", " yes ", " 1 "] {
-            assert_eq!(parse_alias_share_override(Some(OsStr::new(on))), Some(true), "{on:?}");
-        }
-        for off in ["0", "false", "FALSE", "off", " no ", " 0 "] {
-            assert_eq!(parse_alias_share_override(Some(OsStr::new(off))), Some(false), "{off:?}");
-        }
-        for auto in [None, Some(""), Some("   "), Some("auto"), Some("maybe")] {
-            assert_eq!(parse_alias_share_override(auto.map(OsStr::new)), None, "{auto:?}");
-        }
-    }
+    #[ignore = "requires a discrete NVIDIA D3D12 adapter with a DXGI budget above 16 GiB"]
+    fn d3d12_alias_pool_shares_by_need_under_12gb_budget() {
+        crate::cardmem::isolated_gpu_test(
+            concat!(module_path!(), "::d3d12_alias_pool_shares_by_need_under_12gb_budget"), None, || {
+                // SAFETY: changes belong to this isolated child, before host setup.
+                unsafe { std::env::remove_var("VCRR_ALIAS_SHARE") };
+                crate::cardmem::ask(Some(12 << 30));
+                let host = crate::host::host().expect("real D3D12 host");
+                let figures = crate::cardmem::figures().expect("DXGI video-memory info");
+                assert!((10 << 30..16 << 30).contains(&figures.budget), "effective budget {}", figures.budget);
+                assert_eq!(figures.budget, 12 << 30);
+                assert!(host.video_memory().unwrap()[0] > 16 << 30);
+                assert!(crate::cardmem::may_share_by_need());
 
-    const PRESSED: Sample = Sample { refused: 1000, pool_milli: 1000, card_floor: 0 };
-    const CALM: Sample = Sample { refused: 0, pool_milli: 700, card_floor: 0 };
-    const OVER_TARGET: Sample = Sample { card_floor: CARD_OVER_MOST, pool_milli: 500, ..CALM };
+                let many = (figures.budget / 3).div_ceil(512 << 20) as usize;
+                let (kind, flags, protect) = crate::regions::POOL;
+                let place = || crate::regions::reserved(BASE, (many + 2) * PART, kind, flags, protect, false);
+                crate::regions::mapped_pages_from(same_pages);
+                place();
+                let small = title_texture(&host.device, BASE, 64);
+                let copy = crate::resource::host_copy(small.as_raw().cast()).expect("small texture");
+                assert!(!copy.pooled() && !crate::cardmem::share_pool());
+                let large: Vec<_> = (2..many + 2).map(|i| title_texture(&host.device, BASE + i * PART, 8192)).collect();
+                let second = title_texture(&host.device, BASE + PART, 64);
+                let second_copy = crate::resource::host_copy(second.as_raw().cast()).expect("second texture");
+                assert!(!second_copy.pooled() && !crate::cardmem::share_pool(), "late members preserve first placement");
+                drop((small, copy, second, second_copy));
 
-    fn run(p: &mut Pressure, s: Sample, frames: u32) -> Vec<u32> {
-        (0..frames).filter_map(|_| p.step(s)).collect()
-    }
+                place();
+                let small = title_texture(&host.device, BASE, 64);
+                let copy = crate::resource::host_copy(small.as_raw().cast()).expect("shared texture");
+                assert!(copy.pooled() && crate::cardmem::share_pool());
+                drop((small, copy, large));
 
-    #[test]
-    fn far_bands_are_thinned_first_and_the_nearest_last() {
-        for level in 0..=MOST_PRESSURE {
-            for band in 0..3 {
-                assert!(adaptive_drop(level, band) >= adaptive_drop(level, band + 1), "level {level} band {band}");
-            }
-            if level < MOST_PRESSURE {
-                for band in 0..=3 {
-                    assert!(adaptive_drop(level, band) <= adaptive_drop(level + 1, band));
-                }
-            }
-        }
-        assert_eq!((0..=3).map(|b| adaptive_drop(0, b)).collect::<Vec<_>>(), [0, 0, 0, 0]);
-        assert_eq!((0..=3).map(|b| adaptive_drop(1, b)).collect::<Vec<_>>(), [1, 1, 0, 0]);
-        assert_eq!((0..=3).map(|b| adaptive_drop(MOST_PRESSURE, b)).collect::<Vec<_>>(), [2, 2, 2, 2]);
-    }
-
-    #[test]
-    fn a_card_with_room_is_never_thinned() {
-        let mut p = Pressure::default();
-        assert!(run(&mut p, CALM, 10_000).is_empty());
-        assert!(run(&mut p, Sample { pool_milli: 950, ..CALM }, 10_000).is_empty());
-        assert_eq!(p.level, 0);
-    }
-
-    #[test]
-    fn refusals_raise_fast_and_calm_lowers_slowly() {
-        let mut p = Pressure::default();
-        assert_eq!(run(&mut p, PRESSED, RAISE_FRAMES * MOST_PRESSURE), [1, 2, 3, 4]);
-        // Held at the most.
-        assert!(run(&mut p, PRESSED, 1000).is_empty());
-        // A full pool that takes what it asks for holds the level.
-        assert!(run(&mut p, Sample { pool_milli: 990, ..CALM }, 10_000).is_empty());
-        assert_eq!(run(&mut p, CALM, LOWER_FRAMES - 1), Vec::<u32>::new());
-        assert_eq!(run(&mut p, CALM, 1), [3]);
-        // The card past its target presses as refusals do.
-        let mut q = Pressure::default();
-        assert_eq!(run(&mut q, OVER_TARGET, RAISE_FRAMES), [1]);
-    }
-
-    #[test]
-    fn a_small_cards_target_leaves_a_thirty_second_of_its_budget() {
-        let f = |budget: u64| Figures { budget, system: budget, used: 0 };
-        // A 6 GB laptop's budget: 5226 MB, the target 163 MB under it.
-        assert_eq!(f(5226 << 20).target() >> 20, 5226 - 5226 / 32 - 1);
-        // A small budget keeps the least margin.
-        assert_eq!(f(4096 << 20).target(), (4096 - 160) << 20);
-        // A large one a thirty-second.
-        assert_eq!(f(16 << 30).target(), (16 << 30) - (512 << 20));
-    }
-
-    #[test]
-    fn the_card_past_its_target_thins_far_bands_only_and_holds() {
-        let mut p = Pressure::default();
-        // Raised to the card's most and held there, however long.
-        assert_eq!(run(&mut p, OVER_TARGET, 100_000), (1..=CARD_OVER_MOST).collect::<Vec<_>>());
-        // Refusals raise past it; the card past its target alone then
-        // lowers back to its most, not below.
-        let hot = Sample { refused: 5, pool_milli: 1000, ..OVER_TARGET };
-        assert_eq!(run(&mut p, hot, RAISE_FRAMES * 2), [3, 4]);
-        let levels = run(&mut p, OVER_TARGET, 1_000_000);
-        assert_eq!(levels.last(), Some(&CARD_OVER_MOST));
-        assert!(levels.iter().all(|&l| l >= CARD_OVER_MOST));
-    }
-
-    // VODKA v0.7.2 (Testgithub-cpu's #1377, VGLALALA's vodka-rdna 9cd83d07):
-    // the nearest band thins only past the budget itself.
-    #[test]
-    fn only_use_past_a_valid_budget_can_thin_the_nearest_band_without_refusals() {
-        for budget in [7188u64 << 20, 16 << 30] {
-            let f = Figures { budget, system: budget, used: 0 };
-            for (used, floor) in [(0, 0), (f.target(), 0), (f.target() + 1, CARD_OVER_MOST), (budget, CARD_OVER_MOST), (budget + 1, MOST_PRESSURE)] {
-                let g = Figures { used, ..f };
-                assert_eq!(g.pressure_floor(), floor, "budget {budget} used {used}");
-                assert_eq!(g.over_budget(), used > budget);
-            }
-        }
-        // No usable budget: never pressed by the card.
-        let none = Figures { budget: 0, system: 0, used: 1 << 30 };
-        assert_eq!(none.pressure_floor(), 0);
-        assert!(!none.over_budget());
-        // Only levels 3 and 4 take detail off the nearest band.
-        for level in 0..=CARD_OVER_MOST {
-            assert_eq!(adaptive_drop(level, 3), 0);
-        }
-        assert!(adaptive_drop(MOST_PRESSURE, 3) > 0);
-    }
-
-    #[test]
-    fn sustained_use_past_the_budget_raises_to_the_top_then_recovers_through_the_margin() {
-        // #1905: the system's moving budget, and a lower launch budget.
-        for (budget, system, used) in [(6629u64, 6629u64, 6813u64), (5800, 6629, 6377)] {
-            let f = Figures { budget: budget << 20, system: system << 20, used: used << 20 };
-            let over = Sample { card_floor: f.pressure_floor(), ..CALM };
-            let mut p = Pressure::default();
-            for level in 1..=MOST_PRESSURE {
-                assert!(run(&mut p, over, RAISE_FRAMES - 1).is_empty());
-                assert_eq!(p.step(over), Some(level));
-            }
-            assert!(run(&mut p, over, 10_000).is_empty());
-            // Back at the budget (past the target): down to the card's most, held.
-            let margin = Sample { card_floor: Figures { used: f.budget, ..f }.pressure_floor(), ..CALM };
-            assert_eq!(run(&mut p, margin, LOWER_FRAMES * 3), [3, CARD_OVER_MOST]);
-            assert!(run(&mut p, margin, 100_000).is_empty());
-            assert_eq!(run(&mut p, CALM, LOWER_FRAMES * 2), [1, 0]);
-        }
-    }
-
-    #[test]
-    fn brief_budget_crossings_reset_the_raise_and_lowering_counts() {
-        let mut p = Pressure::default();
-        assert_eq!(run(&mut p, OVER_TARGET, RAISE_FRAMES * 2), [1, 2]);
-        let over = Sample { card_floor: MOST_PRESSURE, ..OVER_TARGET };
-        for _ in 0..10 {
-            assert!(run(&mut p, over, RAISE_FRAMES - 1).is_empty());
-            assert_eq!(p.step(OVER_TARGET), None);
-        }
-        assert_eq!(run(&mut p, over, RAISE_FRAMES * 2), [3, 4]);
-        assert!(run(&mut p, OVER_TARGET, LOWER_FRAMES - 1).is_empty());
-        assert_eq!(p.step(over), None);
-        assert!(run(&mut p, OVER_TARGET, LOWER_FRAMES - 1).is_empty());
-        assert_eq!(p.step(OVER_TARGET), Some(3));
-    }
-
-    #[test]
-    fn a_lowering_undone_soon_after_asks_for_a_longer_calm() {
-        let mut p = Pressure::default();
-        run(&mut p, PRESSED, RAISE_FRAMES * 2);
-        assert_eq!(p.level, 2);
-        assert_eq!(run(&mut p, CALM, LOWER_FRAMES), [1]);
-        // Pressed again at once: a bounce.
-        assert_eq!(run(&mut p, PRESSED, RAISE_FRAMES), [2]);
-        assert_eq!(p.bounces, 1);
-        assert!(run(&mut p, CALM, LOWER_FRAMES * 2 - 1).is_empty());
-        assert_eq!(run(&mut p, CALM, 1), [1]);
-        // Bounces are bounded.
-        for _ in 0..10 {
-            run(&mut p, PRESSED, RAISE_FRAMES);
-            run(&mut p, CALM, LOWER_FRAMES << MOST_BOUNCES);
-        }
-        assert!(p.bounces <= MOST_BOUNCES);
+                place();
+                let small = title_texture(&host.device, BASE, 64);
+                let copy = crate::resource::host_copy(small.as_raw().cast()).expect("next shared texture");
+                assert!(copy.pooled() && crate::cardmem::share_pool());
+            },
+        );
     }
 }

@@ -26,9 +26,8 @@
 //!
 //! The figures are read only when a line needs them ([`Watch::feed`]'s
 //! `figures`), so a second with no line costs a few float operations.
-//! `VCRR_SESSION_WATCH=0` (or `off`, `false`, `no`) writes none.
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 /// Draws a frame from which a sample counts as the world.
 const WORLD_DRAWS: f64 = 1000.0;
@@ -313,7 +312,7 @@ impl Watch {
             )
         });
         lines.push(Line::Info(format!(
-            "session watch (VCRR_SESSION_WATCH=0 for none): minute {}: {world}{best}; MB and counts now, with the change since \
+            "session watch: minute {}: {world}{best}; MB and counts now, with the change since \
              the last line: {}",
             self.minutes,
             all(self.last.as_deref(), &now),
@@ -357,24 +356,6 @@ impl Watch {
         }
         self.last = Some(now);
     }
-}
-
-fn flag_on(value: Option<&std::ffi::OsStr>) -> bool {
-    value
-        .and_then(|v| v.to_str())
-        .map(str::trim)
-        .is_none_or(|v| {
-            v != "0"
-                && !v.eq_ignore_ascii_case("off")
-                && !v.eq_ignore_ascii_case("false")
-                && !v.eq_ignore_ascii_case("no")
-        })
-}
-
-/// Whether the session watch writes its lines (`VCRR_SESSION_WATCH`).
-pub(crate) fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| flag_on(std::env::var_os("VCRR_SESSION_WATCH").as_deref()))
 }
 
 /// The account's figures as they stand: the system's count, the layer's
@@ -435,9 +416,6 @@ fn figures() -> Vec<Figure> {
 /// Once a second, from the frame line: the second's frame rate, wait for
 /// the card of a frame and draws a frame.
 pub(crate) fn second(secs: f64, fps: f64, gpu_ms: f64, draws: f64) {
-    if !enabled() {
-        return;
-    }
     static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
     let lines = {
         let mut w = WATCH
@@ -488,16 +466,6 @@ mod tests {
             }));
         }
         lines
-    }
-
-    #[test]
-    fn the_switch_is_on_unless_turned_off() {
-        use std::ffi::OsStr;
-        assert!(flag_on(None));
-        assert!(flag_on(Some(OsStr::new("1"))));
-        for off in ["0", "off", "FALSE", " no "] {
-            assert!(!flag_on(Some(OsStr::new(off))));
-        }
     }
 
     #[test]

@@ -22,6 +22,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 /// Set once the four are in place (see [`hooked`]).
 static HOOKED: AtomicBool = AtomicBool::new(false);
 
+#[cfg(test)]
+pub(crate) fn set_hooked_for_test(v: bool) {
+    HOOKED.store(v, Ordering::Release);
+}
+
 /// The DLL's `GetRaytracingAccelerationStructurePrebuildInfo`, as the title's import was bound.
 static CONSOLE_PREBUILD: AtomicUsize = AtomicUsize::new(0);
 
@@ -32,13 +37,17 @@ pub(crate) fn hooked() -> bool {
 
 /// Reads a `T` of title memory at `at` (any title address); None if it is
 /// not readable.
+#[inline]
 fn read<T: Copy + Default>(at: u64) -> Option<T> {
-    if at == 0 {
+    if at < 0x1_0000 {
         return None;
     }
     let mut v = T::default();
     // SAFETY: `v` is plain data of that many bytes.
     let bytes = unsafe { std::slice::from_raw_parts_mut((&raw mut v).cast::<u8>(), size_of::<T>()) };
+    if crate::safecopy::copy_known(at as *const u8, bytes.as_mut_ptr(), bytes.len()) {
+        return Some(v);
+    }
     crate::host::read_into(at as *const u8, bytes).then_some(v)
 }
 
@@ -61,13 +70,24 @@ pub(crate) fn packed_indices(ib: u64) -> u64 {
     };
     let blocks = u64::from(d0 & 0x1FFFF);
     let mut records = vec![0u8; (blocks * 16) as usize];
-    if records.is_empty() || crate::host::read_into((ib + 12) as *const u8, &mut records) {
+    let ok = records.is_empty()
+        || (crate::perf_flags::rt_fast_read()
+            && ib + 12 >= 0x1_0000
+            && crate::safecopy::copy_known((ib + 12) as *const u8, records.as_mut_ptr(), records.len()))
+        || crate::host::read_into((ib + 12) as *const u8, &mut records);
+    if ok {
         packed_indices_len(d0, d1, &records)
     } else {
         // The records could not be read: the furthest placement falls back
         // to the format's maximum.
         packed_indices_len(d0, d1, &[])
     }
+}
+
+/// Reads the first two header dwords `(d0, d1)` of a packed index buffer.
+pub(crate) fn packed_indices_header(ib: u64) -> Option<[u32; 2]> {
+    let ib = crate::pieces::readable(ib, 8, crate::pieces::Reader::PackedIndices);
+    Some([read::<u32>(ib)?, read::<u32>(ib + 4)?])
 }
 
 /// The header and block-record arithmetic of [`packed_indices`], pure: the

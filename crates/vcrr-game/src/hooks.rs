@@ -32,7 +32,7 @@ pub struct Pieces {
     /// address or, for bind & 4, a constant-view record made from it.
     pub create: Function,
     /// `tex_lock(lock) -> byte`: points the lock at a texture's or a
-    /// buffer's memory (`rage_tex_lock`: +0 the pointer, +8 and +0xC the
+    /// buffer's memory (`title_tex_lock`: +0 the pointer, +8 and +0xC the
     /// pitches, +0x10 the resource to unmap, +0x18 the size, +0x30 the
     /// resource, +0x38 the subresource).
     pub lock: Function,
@@ -174,10 +174,10 @@ pub struct StreamedChunks {
 /// The write-combined heap's write windows: where a buffer there is
 /// written by the CPU and where it stops being written (`vcrr_gpu`
 /// `wcheap`). `tex_lock` and `gbuf_create_resource`, whose events it hears
-/// too, are replaced whole with them inside ([`Pieces`]). The lock (`rage_tex_lock`, 64 bytes): +0 the pointer, +0x18
+/// too, are replaced whole with them inside ([`Pieces`]). The lock (`title_tex_lock`, 64 bytes): +0 the pointer, +0x18
 /// the size (four bytes), +0x30 the resource, +0x3C the mode (a byte: 1
 /// read, 2 write, 3 read-write, 4 discard, 5 no-overwrite). The buffer
-/// (`rage_gpu_buffer`): +8 the count (four bytes), +0xC the stride (low 12
+/// (`title_gpu_buffer`): +8 the count (four bytes), +0xC the stride (low 12
 /// bits of two bytes), +0x10 mem_flags (two bytes: cpu_kind in bits 0-1,
 /// bit 2 memory it owns, & 0x1F80 is 0x980 for a texture), +0x18 the
 /// memory.
@@ -260,7 +260,7 @@ pub struct WcHeapWrites {
 #[derive(Debug, Clone, Copy)]
 pub struct WatchedRings {
     /// Offsets in the image of the globals that hold them
-    /// (`rage_gpu_buffer_ring *`: members +0, flags +0x18, counter +0x20).
+    /// (`title_gpu_buffer_ring *`: members +0, flags +0x18, counter +0x20).
     pub rings: &'static [usize],
     /// The thread's flags byte in the title's static TLS block, and the
     /// bits tested: set, the snapshot count is used, else the live one.
@@ -338,49 +338,30 @@ pub struct Capacities {
     pub alias_page_table_uses: [(usize, [u8; 3]); 4],
 }
 
-/// The title's 16-bit range allocator, whose two defects are issue #395's:
-/// the slot ensure reads a slot's two sizes outside the allocator's lock and
-/// only then runs helpers that each lock around themselves, so two workers
-/// can both pass the size test on one slot and overwrite a live node (the
-/// lists take a cycle: a walker spins, or a link becomes -1); and
-/// `is_free_node` accepts -1 as an index, which the merge then scales by the
-/// node's 20 bytes into a write far outside the array. Both fixes are ported
-/// from Victory-xmem (`crates/victory-loader/src/range_allocator.rs`,
-/// upstream PR #466, by vMohammad24, GPL-3.0-or-later; ported 2026-12-06):
-/// same sites, same mechanism, with the detour's relay and copy of the
-/// displaced instructions built by `vcrr_loader::detour` (`apps/vcrr`
-/// `hooks.rs` `range_allocator`).
+/// The title's range allocator with 16-bit node indices (its node array
+/// `[+0x908F020]`, 20-byte nodes on two doubly linked lists between a head
+/// and a tail sentinel; each slot's 48-byte record at `[+0x908EFF0]` names
+/// a node for each of its two ranges), and the race that breaks its lists.
+///
+/// `slot_ensure(owner, size, slot)` reads a slot's two range sizes with no
+/// lock held, then frees and allocates each range through functions that
+/// each take the allocator's lock for themselves. Two worker threads that
+/// ensure the same slot at once both find it too small and both allocate its
+/// node, which links a live node twice; the lists then hold a cycle (a worker
+/// walks it forever, the frame never begins and the title's watchdog ends it
+/// with a write to 0 at +0x2215C35) or a -1 link. Holding the allocator's own
+/// recursive lock across the whole of `slot_ensure` keeps the lists whole.
+///
+/// Upstream compatibility fix (GPL-3.0-or-later).
 #[derive(Debug, Clone, Copy)]
 pub struct RangeAllocator {
-    /// `slot_ensure(this, size, slot) -> usize` (`+0xBC0380`, `.pdata`
-    /// `0xBC0380..0xBC0442`, one caller at `+0x82CD41`): reads slot A's and
-    /// slot B's sizes, then frees and allocates on whichever is short, and
-    /// ends in a tail call that reads the slot again. Wrapped whole so the
-    /// read, the four helper calls and the tail call are one step under the
-    /// allocator's lock.
+    /// `slot_ensure(owner, size, slot) -> u64`, whose only caller is `+0x82CD41`.
     pub slot_ensure: Function,
-    /// Offset in the image of the allocator's recursive critical section:
-    /// the lock object, its lock entry (`+0x4B40`, which counts its owner's
-    /// re-entries) and its unlock entry (`+0x4D9DAB0`). The helpers the slot
-    /// ensure calls take the same object, so the wrapper's lock nests.
-    pub lock_object: usize,
+    /// Offsets in the image of the allocator's lock token and of the title's
+    /// recursive lock's enter and leave functions.
     pub lock: usize,
-    pub unlock: usize,
-    /// `is_free_node`'s head check (`+0xAD52DB`), `je` -> `jbe`: the two
-    /// list heads are the array's last two nodes (`capacity-2`,
-    /// `capacity-1`), so "from the lower head up" is exactly the out-of-range
-    /// half, -1 included, and every legal node index means what it did.
-    pub is_free_node_head: Load,
-    /// Offsets in the image of the allocator's globals: the node array's
-    /// capacity (u32, `+0x908F01C`), the free-range watermark (u16,
-    /// `+0x908F02E`) and the two reserved list heads (u16,
-    /// `+0x908F030`/`+0x908F032`), which the init at `+0x5BA9270` sets to
-    /// the capacity's last two nodes. Logged once at the first slot ensure,
-    /// to see on the running image that they are what the patch assumes.
-    pub capacity: usize,
-    pub watermark: usize,
-    pub head_a: usize,
-    pub head_b: usize,
+    pub lock_fn: usize,
+    pub unlock_fn: usize,
 }
 
 /// The title's pick of its upscaler (`VCRR_UPSCALER`, `vcrr_gpu::dlss`).
@@ -634,7 +615,7 @@ pub struct MipCounts {
     /// classes), the three job limits (u32 each, 4 apart), and
     /// `g_mem_stream_starved` (byte, set when a job's page budget refused
     /// an entry; cleared once a frame by `xmem_stream_pressure_frame_update_q`).
-    /// The texture's `rage_tex_desc` is at +0x38 (u16 width, height, u8
+    /// The texture's `title_tex_desc` is at +0x38 (u16 width, height, u8
     /// format at +7, mip levels at +0xA). Then `g_mem_stream_pressure`
     /// (byte, 1 while frames are starved), `g_mem_stream_pressure_reserve`,
     /// `g_mem_stream_pool_used`, `g_mem_stream_pool_budget` (u64 bytes
@@ -660,6 +641,17 @@ pub struct MipCounts {
     pub scales: usize,
     pub mip_bias: usize,
     pub motion: usize,
+}
+
+/// The title's world LOD scale global: the title overwrites it with 1.0 at LOD
+/// start-up (+0x1df504d) and 0.0 at subsystem init (+0x5c7c855); the per-frame hold restores the
+/// requested scale before the consumer divides by it.
+#[derive(Debug, Clone, Copy)]
+pub struct LodScale {
+    /// Offset in the image of the world LOD scale (f32).
+    pub scale: usize,
+    /// Offset in the image of the metres global derived from it (f32; never clobbered).
+    pub metres: usize,
 }
 
 /// The title's settings manager, through which the layer's settings
@@ -701,25 +693,6 @@ pub struct SettingsManager {
     pub set_slot: usize,
 }
 
-/// The title's own globals for the world LOD scale and the distance made of
-/// it (`vcrr_hle::settings` `lod_scale_once`): the scale is a f32 at
-/// +0xa15e200, reset to 1.0 by the LOD start-up (+0x1df5040, `vmovups
-/// [0xa15e200], xmm0` at +0x1df504d) and to 0.0 by a subsystem init
-/// (+0x5c7c855), while the layer's `lod_scale` option wanted another value
-/// for the whole session. The hold puts that value back where the title's
-/// per-frame consumer divides by it. The metres global at +0x6b520b0 is
-/// written only by the title's settings apply and never clobbered, so the
-/// hold never writes it.
-///
-/// The places and globals are ToLIManl/VIctory-Hydra's (ecbd78be7, "Stage 14"); the code here is ours.
-#[derive(Debug, Clone, Copy)]
-pub struct LodScale {
-    /// Offset in the image of the world LOD scale (a f32).
-    pub scale: usize,
-    /// Offset in the image of the distance made of it (a f32).
-    pub metres: usize,
-}
-
 /// The streaming pager's entry points, which the layer's allocator
 /// (`vcrr_gpu::pager`) replaces whole: every call the rest of the title
 /// makes into the pager for memory, and the readback's destination, which
@@ -747,6 +720,9 @@ pub struct StreamPager {
     /// a copy is wanted, `xmem_new16`, the size of a plain texture.
     pub readback_dest: Function,
     pub readback_calls: ReadbackCalls,
+    /// `0x20CF700(free_bytes)`: stores `(free_bytes >> 16) as i32` free 64 KiB pages
+    /// at `[job + 0x24]`; detoured to clamp to `0x7FFF` when `VCRR_STREAM_POOL_12G=1`.
+    pub mip_job_alloc: Function,
     /// Offsets in the image of `g_xmem_pager_lock` and the functions that
     /// take and give it.
     pub lock: usize,
@@ -761,6 +737,14 @@ pub struct StreamPager {
     /// `g_mem_stream_category_budgets`: ten budgets of eight bytes each,
     /// set with the pool's by `xmem_set_stream_budgets`.
     pub categories: usize,
+    /// `g_sys_pause_q`: the title's pause reasons, a byte. Under its own
+    /// lock `sys_pause_update_q` counts the pause requests held by kind and
+    /// holds bit 0 while one of kind 1 is held, bit 1 while one of kind 2
+    /// is; the one site that makes a request of kind 2 is the wait for the
+    /// streaming around a point, while some of what it counts there is not
+    /// in (`vcrr_gpu::pager` `STREAMING_PAUSE`). `xmem_stream_pressure_frame_update_q`
+    /// breaks into the debugger over a starved pool while the byte is over 1.
+    pub pause: usize,
     /// `g_mem_pager_window_A_prereserved` and
     /// `g_mem_pager_window_size_prereserved`: the windows the boot reserved
     /// (`xmem_init_memtype_heaps`), whose size overrides the init's argument.
@@ -1206,18 +1190,8 @@ pub struct Speech {
 ///
 /// Seen on one PC on its first runs, with the default playback device's
 /// spatial sound never set; after it was set once (Windows Sonic for
-/// Headphones, then Off again) the setup succeeded every time. On 1.0.2.1,
-/// `aud_engine_init_devices_q` (`title+0x43A_EA20`) delegates device setup to
-/// `SpatialAudioInit::init` (`title+0x1E7_F580`), which runs the COM chain
-/// `IMMDevice::Activate(IID_ISpatialAudioClient)` ->
-/// `GetSupportedAudioObjectFormatEnumerator` -> `GetCount` ->
-/// `IsAudioObjectFormatSupported` -> `ActivateSpatialAudioStream`. Virtual
-/// audio routers such as SteelSeries GG Sonar (#2451) or misconfigured
-/// default endpoints (#3044) fail in this chain and return 0.
-/// [`SpatialAudioInit`] (`vcrr_hle::spatial_fallback`) diagnoses the failing
-/// COM call and recovers via stereo retry or active physical endpoint
-/// fallback; `AudioMixUnlock` remains the last-resort deadlock guard if zero
-/// endpoints on the system support spatial audio.
+/// Headphones, then Off again) the setup succeeded every time. Which call
+/// failed is not known.
 #[derive(Debug, Clone, Copy)]
 pub struct AudioMixUnlock {
     /// Offset in the image of the early return's `je rel32` (after the
@@ -1246,31 +1220,6 @@ impl AudioMixUnlock {
         code[2..].copy_from_slice(&rel.to_le_bytes());
         Some(code)
     }
-}
-
-/// The title's spatial audio endpoint initializer (`title+0x1E7_F580` on
-/// 1.0.2.1), called from `aud_engine_init_devices_q` (`title+0x43A_EA20`)
-/// with the selected `IMMDevice*`.
-///
-/// Inside `0x1E7_F580`, the title runs:
-/// 1. `IMMDevice::Activate(IID_ISpatialAudioClient)`
-/// 2. `ISpatialAudioClient::GetSupportedAudioObjectFormatEnumerator`
-/// 3. `IAudioFormatEnumerator::GetCount`
-/// 4. `ISpatialAudioClient::IsAudioObjectFormatSupported`
-/// 5. `ISpatialAudioClient::ActivateSpatialAudioStream`
-///
-/// When `*force_stereo` (`title+0x9AE_A534`, `u8`, read at `0x1E7_F739` and
-/// `0x1E7_F760`) is non-zero, the initializer forces stereo format selection.
-/// Detoured by `vcrr_hle::spatial_fallback` to diagnose COM failures and fall
-/// back to a working spatial endpoint while [`AudioMixUnlock`] remains the
-/// last-resort deadlock guard if no endpoint supports spatial audio.
-#[derive(Debug, Clone, Copy)]
-pub struct SpatialAudioInit {
-    /// `aud_spatial_init_q(this, device, headphones, device_changed, config) -> u32`
-    /// (`rcx`, `rdx`, `r8d`, `r9d`, `[rsp+0x28]`; returns 1 on success, 0 on failure).
-    pub init: Function,
-    /// Offset in the image of the title's `u8` force-stereo flag.
-    pub force_stereo_rva: usize,
 }
 
 /// The title's fence wait and its default comparison helper.
@@ -1314,9 +1263,6 @@ pub struct Hooks {
     pub wcheap: Option<WcHeapWrites>,
     pub upscaler_mode: Option<UpscalerMode>,
     pub capacities: Option<Capacities>,
-    /// The title's 16-bit range allocator: its slot ensure wrapped in the
-    /// allocator's own lock, and its free-node check made to reject the -1
-    /// link (issue #395, `apps/vcrr` `hooks.rs` `range_allocator`).
     pub range_allocator: Option<RangeAllocator>,
     /// More recording threads than the build's five (`crate::subrender`).
     pub subrender: Option<&'static crate::subrender::Subrender>,
@@ -1360,9 +1306,7 @@ pub struct Hooks {
     /// `stream_band`).
     pub stream_band: Option<Function>,
     pub settings: Option<SettingsManager>,
-    /// The title's world LOD scale and the metres global beside it, which
-    /// the layer's `lod_scale` option holds (`apps/vcrr` `hooks.rs`
-    /// `lod_scale`).
+    /// World LOD scale global held every frame (`vcrr_hle::settings::lod_scale_once`).
     pub lod_scale: Option<LodScale>,
     pub copy_back: Option<CopyBack>,
     pub mip_counts: Option<MipCounts>,
@@ -1371,8 +1315,22 @@ pub struct Hooks {
     pub rain_height_range: Option<RainHeightRange>,
     pub speech: Option<Speech>,
     pub audio_mix_unlock: Option<AudioMixUnlock>,
-    pub spatial_audio_init: Option<SpatialAudioInit>,
     pub first_person: Option<FirstPerson>,
+    /// Upstream community patch (GPL-3.0):
+    /// the jump to where the title turns the last frame's camera towards
+    /// this one when the turn between them is above a rate (~330 deg/s)
+    /// times the frame's time. Motion vectors are derived from that clamped
+    /// camera, so fast turns produce far too short motion vectors and cause
+    /// upscaler/FG ghosting and character breakup. NOPed so fast turns keep
+    /// accurate motion vectors.
+    pub turn_limit: Option<Load>,
+    pub letterbox: Option<Letterbox>,
+    pub weather: Option<Weather>,
+    pub job_pool: Option<JobPool>,
+    pub record_pools: Option<RecordPools>,
+    pub pool_full: Option<PoolFull>,
+    pub veh_free_list: Option<VehFreeList>,
+    pub spin_fixes: Option<SpinFixes>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
     /// alignment each function that uploads a constant buffer passes to
     /// the transient pool's allocator for it: the deferred uploads
@@ -1386,6 +1344,30 @@ pub struct Hooks {
     /// earlier is followed by a new one. With 100h the constants lie on
     /// 256 bytes, which a constant buffer view on the PC must.
     pub constant_alignments: &'static [usize],
+}
+
+/// Hot spinlock, MPMC job-queue pop, and transient-heap contention fixes
+/// (`VCRR_TTAS_SPINFIX` / `W5-TTAS-SPINFIX`, default OFF).
+#[derive(Debug, Clone, Copy)]
+pub struct SpinFixes {
+    /// `sysCriticalSectionToken::Lock` (`0x4B40`): global recursive critical
+    /// section with a raw 1,000-iteration `LOCK CMPXCHG` spinloop.
+    pub critical_lock: Function,
+    /// Slow waiter helper (`0xA7_C330`) called once spin budget expires.
+    pub critical_slow_wait: usize,
+    /// `GetCurrentThreadId` IAT thunk (`0x10D_65A0`) and TLS cache offset (`0x1454`).
+    pub get_current_tid: usize,
+    pub tls_tid_at: usize,
+    /// Bounded 2048-slot MPMC job-queue pop (`0x4D9_DA60`) missing `PAUSE` on retries.
+    pub mpmc_pop: Function,
+    /// `g_frameheap` bump allocator (`0x3_1E30`) running 64-bit `DIV` GCD/modulo loops.
+    pub frameheap_alloc: Function,
+    pub frameheap_align_table: usize,
+    pub frameheap_bias: usize,
+    pub frameheap_base: usize,
+    pub frameheap_buffers: usize,
+    pub frameheap_buffer_stride: usize,
+    pub frameheap_state: usize,
 }
 
 const HOOKS: &[Hooks] = &[Hooks {
@@ -1551,6 +1533,12 @@ const HOOKS: &[Hooks] = &[Hooks {
             new16: 0x4F9_7130,
             plain_size: 0x97_9820,
         },
+        // `push rsi`, `push rdi`, `sub rsp, 28h`, `mov rdi, rcx` (0x20CF700).
+        mip_job_alloc: Function {
+            rva: 0x20C_F700,
+            entry: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xCF],
+            rip_relative: &[],
+        },
         lock: 0x71B_FAD8,
         lock_fn: 0x4B40,
         unlock_fn: 0x4D9_DAB0,
@@ -1559,6 +1547,9 @@ const HOOKS: &[Hooks] = &[Hooks {
         starved: 0x98D_26D0,
         peak: 0x75D_DB98,
         categories: 0x98D_26E0,
+        // `sys_pause_update_q` at title+0x22264D0 (`or`/`and` of the byte at
+        // +0x2226990/+0x22269A0); the kind 2 request at +0x23D5232.
+        pause: 0x744_6278,
         prereserved: 0x71B_F970,
         prereserved_size: 0x71B_F980,
         window_a: 0x9E1_DAC0,
@@ -1765,26 +1756,16 @@ const HOOKS: &[Hooks] = &[Hooks {
             (0x5EB_278D, [0x4C, 0x8D, 0x05]),
         ],
     }),
-    // push rsi, rdi, rbp, rbx; sub rsp, 28h; mov ebp, [r8+4]; mov rdi, r8.
     range_allocator: Some(RangeAllocator {
+        // push rsi; push rdi; push rbp; push rbx; sub rsp, 28h.
         slot_ensure: Function {
             rva: 0xBC_0380,
-            entry: &[0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x41, 0x8B, 0x68, 0x04, 0x4C, 0x89, 0xC7],
+            entry: &[0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28],
             rip_relative: &[],
         },
-        lock_object: 0x76B_8E70,
-        lock: 0x4B40,
-        unlock: 0x4D9_DAB0,
-        // cmp word [908F030h], cx; je short (the free node's head check).
-        is_free_node_head: Load {
-            rva: 0xAD_52DB,
-            old: &[0x66, 0x39, 0x0D, 0x4E, 0x9D, 0x5B, 0x08, 0x74, 0x0A],
-            new: &[0x66, 0x39, 0x0D, 0x4E, 0x9D, 0x5B, 0x08, 0x76, 0x0A],
-        },
-        capacity: 0x908_F01C,
-        watermark: 0x908_F02E,
-        head_a: 0x908_F030,
-        head_b: 0x908_F032,
+        lock: 0x76B_8E70,
+        lock_fn: 0x4B40,
+        unlock_fn: 0x4D9_DAB0,
     }),
     upscaler_mode: Some(UpscalerMode {
         pick: Function {
@@ -1840,9 +1821,6 @@ const HOOKS: &[Hooks] = &[Hooks {
         restart_flag_at: 0x248B,
         set_slot: 0x40,
     }),
-    // The world LOD scale (a f32, reset to 1.0 at +0x1df504d and zeroed at
-    // +0x5c7c855) and the metres global it is made into. The latter is
-    // never clobbered: the hold does not write it.
     lod_scale: Some(LodScale { scale: 0x0A15_E200, metres: 0x06B5_20B0 }),
     copy_back: Some(CopyBack {
         // push rsi, rdi, rbx; sub rsp, 20h.
@@ -2104,22 +2082,423 @@ const HOOKS: &[Hooks] = &[Hooks {
         // push rsi, rdi, rbx; sub rsp, 20h.
         no_output: Function { rva: 0x5A6_5430, entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
     }),
-    spatial_audio_init: Some(SpatialAudioInit {
-        // push rbp; push r15; push r14; push r13; push r12; push rsi; push rdi; push rbx.
-        init: Function {
-            rva: 0x1E7_F580,
-            entry: &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53],
-            rip_relative: &[],
-        },
-        force_stereo_rva: 0x9AE_A534,
-    }),
     first_person: Some(FirstPerson {
         // push r15, r14, rsi, rdi, rbx.
         select: Function { rva: 0x83_17A0, entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53], rip_relative: &[] },
         view_state: 0x507_3C20,
         view_mode_at: 0x98,
     }),
+    // ja +326h becomes nops (fast mouse turns keep full motion vectors).
+    turn_limit: Some(Load { rva: 0x87_52D4, old: &[0x0F, 0x87, 0x26, 0x03, 0, 0], new: &[0x90; 6] }),
+    letterbox: Some(Letterbox {
+        // `vmovsd xmm2, [rip + 0x7facd92]` (0x1914932).
+        before: (0x191_4932, &[0xc5, 0xfb, 0x10, 0x15, 0x92, 0xcd, 0xfa, 0x07]),
+        // `vmulps xmm0, xmm2, xmm0` -> `vxorps xmm0, xmm2, xmm2` (0x1914942).
+        patch: Load {
+            rva: 0x191_4942,
+            old: &[0xc5, 0xe8, 0x59, 0xc0],
+            new: &[0xc5, 0xe8, 0x57, 0xc2],
+        },
+        // `vmovlps [rip + 0x7facd8a], xmm0` (0x1914946).
+        after: (0x191_4946, &[0xc5, 0xf8, 0x13, 0x05, 0x8a, 0xcd, 0xfa, 0x07]),
+    }),
+    weather: Some(Weather {
+        // `mov r8b, 1` -> `mov r8b, bl` inside SET_WEATHER_TYPE (honors bPersist=0 on overtime transitions).
+        overtime_persist_patch: Load {
+            rva: 0x3E9_5141,
+            old: &[0x41, 0xB0, 0x01],
+            new: &[0x41, 0x88, 0xD8],
+        },
+        // mov ecx, [rip + 0x06C8DCB6] (m_forceTypeIndex).
+        clear_weather_persist: Function {
+            rva: 0x3EB_8510,
+            entry: &[0x8B, 0x0D, 0xB6, 0xDC, 0xC8, 0x06],
+            rip_relative: &[2],
+        },
+        // push rsi; sub rsp, 20h.
+        reset_weather_overrides: Function {
+            rva: 0x3E8_FC40,
+            entry: &[0x56, 0x48, 0x83, 0xEC, 0x20],
+            rip_relative: &[],
+        },
+        // push r15, r14, r13.
+        find_weather_in_season: Function {
+            rva: 0x237_0A60,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55],
+            rip_relative: &[],
+        },
+        // push rsi, rdi, rbx; sub rsp, 40h.
+        handoff_to_dynamic: Function {
+            rva: 0x237_0C10,
+            entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x40],
+            rip_relative: &[],
+        },
+        // sub rsp, 38h; mov r8, rdx.
+        eval_offset_hours: Function {
+            rva: 0x237_0E40,
+            entry: &[0x48, 0x83, 0xEC, 0x38, 0x49, 0x89, 0xD0],
+            rip_relative: &[],
+        },
+        // mov edx, [rcx]; mov rax, [rip + 0x087D562F] (m_weatherSetsPtr).
+        get_prev_day_pattern: Function {
+            rva: 0x237_0F00,
+            entry: &[0x8B, 0x11, 0x48, 0x8B, 0x05, 0x2F, 0x56, 0x7D, 0x08],
+            rip_relative: &[5],
+        },
+        // push rsi; sub rsp, 50h.
+        update_dynamic: Function {
+            rva: 0x237_0F50,
+            entry: &[0x56, 0x48, 0x83, 0xEC, 0x50],
+            rip_relative: &[],
+        },
+        // push r14, rsi, rdi, rbx.
+        update_overtime: Function {
+            rva: 0x237_1B40,
+            entry: &[0x41, 0x56, 0x56, 0x57, 0x53],
+            rip_relative: &[],
+        },
+        // push rsi, rdi; sub rsp, 28h.
+        weather_clock_save: Function {
+            rva: 0x288_0CB0,
+            entry: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x28],
+            rip_relative: &[],
+        },
+        // push rsi; sub rsp, 20h.
+        weather_clock_load: Function {
+            rva: 0x288_0D50,
+            entry: &[0x56, 0x48, 0x83, 0xEC, 0x20],
+            rip_relative: &[],
+        },
+        calls: WeatherCalls {
+            lock_mutex: 0x000_4B40,
+            unlock_mutex: 0x4D9_DAB0,
+            condition_is_active: 0x00F_CE80,
+            get_ms_per_game_min: 0x036_39B0,
+            eval_dynamic_at_date: 0x158_12E0,
+            set_weather_cycle_season: 0x237_0890,
+            clear_forced_weather: 0x237_0E70,
+            start_overtime_weather: 0x237_0EB0,
+            find_segment_end_time: 0x237_1ED0,
+            find_segment_start_time: 0x237_1F30,
+            get_time_scale_for_tod: 0x434_5340,
+            frac_day_to_hms: 0x4EB_B950,
+            diff_seconds: 0x51A_CF50,
+            add_seconds: 0x51A_CFB0,
+            add_days: 0x51A_D0A0,
+            epoch_seconds: 0x535_1DC0,
+            days_since_year: 0x535_1DF0,
+        },
+        globals: WeatherGlobals {
+            story_cond_slots: 0x9DF_7A28,
+            story_cond_table_ptr: 0x9DF_7A30,
+            script_mutex: 0xAAD_44E0,
+            weather_mutex: 0xAB4_5E60,
+            atmos_preset_mgr_ptr: 0x856_E340,
+            on_mission_flag: 0x9E4_0E38,
+            clock_paused_flag: 0x7F0_28B3,
+            clock: 0xAB5_CDC0,
+            frame_dt: 0xABB_EF4C,
+            clock_time_scale: 0xAB4_9E78,
+            day_offset: 0xAB4_6140,
+            time_offset: 0xAB4_6144,
+            over_type_idx: 0xAB4_61B0,
+            over_dur_ms: 0xAB4_61B4,
+            over_rem_ms: 0xAB4_61B8,
+            release_dur: 0xAB4_61C0,
+            persist_after_over: 0xAB4_61C5,
+            release_pending: 0xAB4_61C6,
+            hold_until_epoch_sec: 0xAB4_61C8,
+            force_type_idx: 0xAB4_61CC,
+            freeze_weather: 0xAB4_61D0,
+            script_trans_prev: 0xAB4_61E8,
+            script_trans_next: 0xAB4_61EC,
+            override_type_idx: 0xAB4_6418,
+            transition_frac: 0xAB4_651C,
+            day_patterns_ptr: 0xAB4_6528,
+            day_patterns_count: 0xAB4_6530,
+            weather_sets_ptr: 0xAB4_6538,
+            weather_set_count: 0xAB4_6540,
+            active_cycle_idx: 0xAB4_6548,
+            active_season_idx: 0xAB4_654C,
+        },
+        story_stages: [
+            (0x9817_5B29, 3, 0),
+            (0x47B0_3A5C, 2, 0),
+            (0x35C1_167E, 1, 1),
+            (0x63F7_F2EB, 1, 0),
+            (0x0161_2DBB, 0, 1),
+        ],
+    }),
+    record_pools: Some(RecordPools {
+        // `push r15, r14, rsi, rdi, rbx; sub rsp, 40h` (0x5C5FF00).
+        gpu_slabs_init: Function {
+            rva: 0x5C5_FF00,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x40],
+            rip_relative: &[],
+        },
+        r3_slab_size: 0xA94_3918,
+        r4_slab_size: 0xA94_3920,
+        // `push r15, r14, r13, r12, rsi, rdi, rbp, rbx` (0x0CC8170).
+        frameheap_layout_init: Function {
+            rva: 0x0CC_8170,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53],
+            rip_relative: &[],
+        },
+        record48_count_offset: 0x18,
+        // `mov rax, [rip + 0x5AEFFD9]` (`g_gameconfig_pools`, 0x50CEF10).
+        gpupool_count_lookup: Function {
+            rva: 0x50C_EF10,
+            entry: &[0x48, 0x8B, 0x05, 0xD9, 0xFF, 0xAE, 0x05],
+            rip_relative: &[3],
+        },
+        record32_pool_index: 9,
+    }),
+    pool_full: Some(PoolFull {
+        take: Function {
+            rva: 0xC3_2580,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53],
+            rip_relative: &[],
+        },
+        trap: Load {
+            rva: 0xC3_263B,
+            old: &[0x31, 0xFF, 0xE9, 0xA6, 0x00, 0x00, 0x00, 0xCC, 0x31, 0xFF],
+            new: &[0x31, 0xFF, 0xE9, 0xA6, 0x00, 0x00, 0x00, 0xEB, 0xF7, 0xCC],
+        },
+        pool: 0xA9E_C960,
+        storage_at: 0x0,
+        count_at: 0xC,
+        in_use_at: 0x10,
+        head_at: 0x20,
+        empty: 0x1_FFFE,
+    }),
+    job_pool: Some(JobPool {
+        // `call sub_1450CEF40` at title+0x5ADA160 in `sub_145ADA140`.
+        size_lookup: CallSite { rva: 0x5AD_A160, bytes: [0xE8, 0xDB, 0x4D, 0x5F, 0xFF] },
+        lookup: 0x50C_EF40,
+        hash: 0x2B86_8553,
+        default: 1,
+        pool: 0x99A_AD38,
+        element_size_at: 0x8,
+        count_at: 0xC,
+        in_use_at: 0x10,
+        element_size: 0x9660,
+    }),
+    veh_free_list: Some(VehFreeList {
+        first_fit: Function { rva: 0x262_6830, entry: &[0x56, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
+        last_fit: Function { rva: 0x262_6930, entry: &[0x56, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
+        free: Function { rva: 0xAD_5100, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        count: 0x908_F01C,
+        table: 0x908_F020,
+        first_free: 0x908_F02E,
+        head: 0x908_F030,
+        sentinel: 0x908_F032,
+        header: 0x908_F018,
+        header_len: 0x30,
+        records: 0x908_EFF0,
+        record_count: 0x908_F040,
+    }),
+    spin_fixes: Some(SpinFixes {
+        // push r15, r14, rsi, rdi, rbp, rbx; sub rsp, 28h.
+        critical_lock: Function {
+            rva: 0x4B40,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28],
+            rip_relative: &[],
+        },
+        critical_slow_wait: 0xA7_C330,
+        get_current_tid: 0x10D_65A0,
+        tls_tid_at: 0x1454,
+        // mov eax, [rcx+4]; mov r8d, eax; mov edx, eax.
+        mpmc_pop: Function {
+            rva: 0x4D9_DA60,
+            entry: &[0x8B, 0x41, 0x04, 0x41, 0x89, 0xC0, 0x89, 0xC2],
+            rip_relative: &[],
+        },
+        // push r15..rbx; sub rsp, 38h.
+        frameheap_alloc: Function {
+            rva: 0x3_1E30,
+            entry: &[
+                0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48,
+                0x83, 0xEC, 0x38,
+            ],
+            rip_relative: &[],
+        },
+        frameheap_align_table: 0x620_85C0,
+        frameheap_bias: 0x77A_E2A0,
+        frameheap_base: 0x77A_E310,
+        frameheap_buffers: 0x77A_E1D0,
+        frameheap_buffer_stride: 0x18,
+        frameheap_state: 0x77A_E340,
+    }),
 }];
+
+/// Cutscene letterbox bar removal (`apps/vcrr` `letterbox.rs`, ported from
+/// upstream patch): replaces `vmulps xmm0, xmm2, xmm0` with
+/// `vxorps xmm0, xmm2, xmm2` to zero the letterbox bar height after verifying
+/// the surrounding `vmovsd` and `vmovlps` instructions.
+#[derive(Debug, Clone, Copy)]
+pub struct Letterbox {
+    pub before: (usize, &'static [u8]),
+    pub patch: Load,
+    pub after: (usize, &'static [u8]),
+}
+
+/// Dynamic weather progression and seasonal schedule fixes (`apps/vcrr`
+/// `weather.rs`). Upstream community weather fix (GPL-3.0-or-later)
+/// (maxdoorman, GPL-3.0-or-later).
+#[derive(Debug, Clone, Copy)]
+pub struct Weather {
+    pub overtime_persist_patch: Load,
+    pub clear_weather_persist: Function,
+    pub reset_weather_overrides: Function,
+    pub find_weather_in_season: Function,
+    pub handoff_to_dynamic: Function,
+    pub eval_offset_hours: Function,
+    pub get_prev_day_pattern: Function,
+    pub update_dynamic: Function,
+    pub update_overtime: Function,
+    pub weather_clock_save: Function,
+    pub weather_clock_load: Function,
+    pub calls: WeatherCalls,
+    pub globals: WeatherGlobals,
+    pub story_stages: [(u32, u32, u32); 5],
+}
+
+/// Title functions called by `apps/vcrr/src/weather.rs`, by offset in the image.
+#[derive(Debug, Clone, Copy)]
+pub struct WeatherCalls {
+    pub lock_mutex: usize,
+    pub unlock_mutex: usize,
+    pub condition_is_active: usize,
+    pub get_ms_per_game_min: usize,
+    pub eval_dynamic_at_date: usize,
+    pub set_weather_cycle_season: usize,
+    pub clear_forced_weather: usize,
+    pub start_overtime_weather: usize,
+    pub find_segment_end_time: usize,
+    pub find_segment_start_time: usize,
+    pub get_time_scale_for_tod: usize,
+    pub frac_day_to_hms: usize,
+    pub diff_seconds: usize,
+    pub add_seconds: usize,
+    pub add_days: usize,
+    pub epoch_seconds: usize,
+    pub days_since_year: usize,
+}
+
+/// Title globals read or updated by `apps/vcrr/src/weather.rs`, by offset in the image.
+#[derive(Debug, Clone, Copy)]
+pub struct WeatherGlobals {
+    pub story_cond_slots: usize,
+    pub story_cond_table_ptr: usize,
+    pub script_mutex: usize,
+    pub weather_mutex: usize,
+    pub atmos_preset_mgr_ptr: usize,
+    pub on_mission_flag: usize,
+    pub clock_paused_flag: usize,
+    pub clock: usize,
+    pub frame_dt: usize,
+    pub clock_time_scale: usize,
+    pub day_offset: usize,
+    pub time_offset: usize,
+    pub over_type_idx: usize,
+    pub over_dur_ms: usize,
+    pub over_rem_ms: usize,
+    pub release_dur: usize,
+    pub persist_after_over: usize,
+    pub release_pending: usize,
+    pub hold_until_epoch_sec: usize,
+    pub force_type_idx: usize,
+    pub freeze_weather: usize,
+    pub script_trans_prev: usize,
+    pub script_trans_next: usize,
+    pub override_type_idx: usize,
+    pub transition_frac: usize,
+    pub day_patterns_ptr: usize,
+    pub day_patterns_count: usize,
+    pub weather_sets_ptr: usize,
+    pub weather_set_count: usize,
+    pub active_cycle_idx: usize,
+    pub active_season_idx: usize,
+}
+
+/// Boot-time expansion of the 48-byte render record pool (`g_heap_events_pool`,
+/// backed by GPU slab R3) and the 32-byte GPU record pool (`pool[9]`, hash
+/// `0x037D22C8`, backed by GPU slab R4) to prevent `0xC0000005` write `+0x10`
+/// exhaustion crashes at `title+0x4F3FC13` (`apps/vcrr` `poolfix.rs`).
+#[derive(Debug, Clone, Copy)]
+pub struct RecordPools {
+    /// `FUN_145c5ff00() -> u64`: allocates GPU slabs R3 and R4 from the u64 byte
+    /// sizes stored at `r3_slab_size` and `r4_slab_size`.
+    pub gpu_slabs_init: Function,
+    pub r3_slab_size: usize,
+    pub r4_slab_size: usize,
+    /// `FUN_140cc8170(cfg, r4_bytes, param_3)`: slices R3/R4; reads the 48-byte
+    /// render record pool count `u32` at `cfg + record48_count_offset`.
+    pub frameheap_layout_init: Function,
+    pub record48_count_offset: usize,
+    /// `FUN_1450cef10(pool_idx: u32) -> u32`: returns the configured entry count
+    /// for each of the 24 GPU sub-pools (used by R4 sizing, `atMemoryPool` setup,
+    /// and graphics/compute SRV binding).
+    pub gpupool_count_lookup: Function,
+    /// Index of the 32-byte GPU record pool in `DAT_146500890[0..24]` (stride 32).
+    pub record32_pool_index: u32,
+}
+
+/// A title pool whose take traps (`int3`) when its free list is empty or
+/// its storage was never made (`apps/vcrr` `poolfull.rs`). The take's other
+/// empty return is already checked by every caller, so the trap is turned
+/// into a jump to it, and the take is detoured to count the empty returns
+/// that met a full or unbacked pool.
+#[derive(Debug, Clone, Copy)]
+pub struct PoolFull {
+    /// `take(kind, source, key, flag, extra) -> element or 0`.
+    pub take: Function,
+    /// The take's empty return (`xor edi, edi; jmp` to the epilogue), then
+    /// the trap both pool checks branch to and the `xor edi, edi` after it:
+    /// `new` makes the trap a short jump back to the empty return.
+    pub trap: Load,
+    /// The title's global that points at the pool, and in the pool its
+    /// storage pointer, element count, elements in use and free-list head.
+    pub pool: usize,
+    pub storage_at: usize,
+    pub count_at: usize,
+    pub in_use_at: usize,
+    pub head_at: usize,
+    /// The free-list head's low 32 bits when no element is free.
+    pub empty: u32,
+}
+
+/// The frame task graph's pool of parallel-for batch contexts (`apps/vcrr` `jobpool.rs`):
+/// scaled at boot so heavy frames do not run out of batch contexts and hit `int3` at title+0x8F67E7.
+#[derive(Debug, Clone, Copy)]
+pub struct JobPool {
+    pub size_lookup: CallSite,
+    pub lookup: usize,
+    pub hash: u32,
+    pub default: u32,
+    pub pool: usize,
+    pub element_size_at: usize,
+    pub count_at: usize,
+    pub in_use_at: usize,
+    pub element_size: u32,
+}
+
+/// The vehicles' GPU buffer pool's free list, its walks guarded against loops (`apps/vcrr` `vehfree.rs`).
+#[derive(Debug, Clone, Copy)]
+pub struct VehFreeList {
+    pub first_fit: Function,
+    pub last_fit: Function,
+    pub free: Function,
+    pub count: usize,
+    pub table: usize,
+    pub first_free: usize,
+    pub head: usize,
+    pub sentinel: usize,
+    pub header: usize,
+    pub header_len: usize,
+    pub records: usize,
+    pub record_count: usize,
+}
 
 /// The title's first-person view, which no control of its reaches
 /// (`vcrr_hle::firstperson`). Seen working in this build on foot and in a
@@ -2129,9 +2508,18 @@ const HOOKS: &[Hooks] = &[Hooks {
 /// +0xBEE) leaves the camera at the hips; the class
 /// `camFirstPersonOrFreeCam` (factory title+0x3236360) ships no metadata.
 ///
-/// Its field of view is not this hook's (issue #490): `vcrr_hle::fov`
-/// widens it, and the third-person one, where the viewport is made from
-/// the camera frame.
+/// Its field of view stays the title's (issue #490): the hook holds a view
+/// mode and reaches nothing of the camera picked. The one field of view
+/// the layer knows is the drawn frame's in [`Viewports`] (`perspective`),
+/// a copy the title has made by then: nothing is known to make a
+/// projection from it, and a value there other than the upscaler
+/// dispatch's has frame generation leave the frame out
+/// (`vcrr_gpu::dlssfg` `View::of`). Not found yet: where the picked camera,
+/// or its metadata, holds the field of view its frame is made from, on the
+/// camera thread; and whether on foot and at the wheel it is the same
+/// field (`vcrr_hle::vehicle` `seat` tells the two apart, while one of its
+/// own options is on). Written there, the record and the dispatch follow
+/// by the title's own path.
 #[derive(Debug, Clone, Copy)]
 pub struct FirstPerson {
     /// The camera selector, on the title's camera thread: it picks the
@@ -2176,29 +2564,69 @@ mod tests {
         assert_eq!(p.patched(), Some([0x0F, 0x84, 0x32, 0x05, 0x00, 0x00]));
     }
 
+    /// The turn limit is one `ja rel32` made nops of the same length: the way
+    /// of a slow turn, with nothing else in the function moved.
     #[test]
-    fn spatial_audio_init_prologue_meets_detour_invariants() {
+    fn the_turn_limit_is_a_ja_made_nops_of_its_length() {
         for h in HOOKS {
-            let Some(s) = h.spatial_audio_init else { continue };
-            assert!(
-                (5..=19).contains(&s.init.entry.len()),
-                "detour prologue length must be in 5..=19, got {}",
-                s.init.entry.len()
-            );
-            assert!(
-                s.init.rip_relative.is_empty(),
-                "spatial_audio_init prologue must have no RIP-relative operands"
-            );
-            assert_ne!(s.force_stereo_rva, 0, "force_stereo_rva must be non-zero");
+            let Some(l) = h.turn_limit else { continue };
+            assert_eq!(l.old.len(), l.new.len());
+            assert_eq!(l.old[..2], [0x0F, 0x87], "a ja rel32");
+            assert!(l.new.iter().all(|&b| b == 0x90));
         }
-        let s = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
-            .and_then(|h| h.spatial_audio_init)
-            .expect("1.0.2.1 spatial_audio_init entry");
-        assert_eq!(s.init.rva, 0x1E7_F580);
-        assert_eq!(
-            s.init.entry,
-            &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53]
-        );
-        assert_eq!(s.force_stereo_rva, 0x9AE_A534);
+        let l = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
+            .and_then(|h| h.turn_limit)
+            .expect("1.0.2.1 turn_limit entry");
+        assert_eq!(l.rva, 0x87_52D4);
+        assert_eq!(l.old, [0x0F, 0x87, 0x26, 0x03, 0x00, 0x00]);
+    }
+
+    /// The trap becomes `jmp short` back to the take's own empty return,
+    /// whose bytes are kept, and nothing after the trap changes length.
+    #[test]
+    fn the_pool_trap_jumps_back_to_the_empty_return() {
+        let p = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
+            .and_then(|h| h.pool_full)
+            .expect("1.0.2.1 pool_full entry");
+        let (old, new) = (p.trap.old, p.trap.new);
+        assert_eq!(old.len(), new.len());
+        assert_eq!(old[..7], new[..7], "the empty return is kept");
+        assert_eq!(old[..3], [0x31, 0xFF, 0xE9], "xor edi, edi; jmp rel32");
+        assert_eq!(old[7], 0xCC, "the trap");
+        assert_eq!(new[7], 0xEB, "jmp rel8");
+        let after_jump = p.trap.rva as i64 + 9;
+        assert_eq!(after_jump + i64::from(new[8] as i8), p.trap.rva as i64);
+        assert_eq!(p.take.rva + 0xBB, p.trap.rva, "the trap window sits inside the take");
+        assert!(p.take.entry.len() >= 5 && p.take.rip_relative.is_empty());
+        assert_eq!(p.empty, 0x1_FFFE);
+    }
+
+    #[test]
+    fn weather_record_pools_and_letterbox_entries_are_well_formed() {
+        let h = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
+            .expect("1.0.2.1 hook table");
+
+        // #110: weather engine mutex is distinct from script mutex.
+        let w = h.weather.expect("weather entry");
+        assert_eq!(w.globals.script_mutex, 0xAAD_44E0);
+        assert_eq!(w.globals.weather_mutex, 0xAB4_5E60);
+
+        // #105: record pools prologues and RIP-relative displacement bounds.
+        let rp = h.record_pools.expect("record_pools entry");
+        assert!(rp.gpu_slabs_init.entry.len() >= 5);
+        assert!(rp.frameheap_layout_init.entry.len() >= 5);
+        assert!(rp.gpupool_count_lookup.entry.len() >= 5);
+        assert_eq!(rp.record48_count_offset, 0x18);
+        assert_eq!(rp.record32_pool_index, 9);
+        for &off in rp.gpupool_count_lookup.rip_relative {
+            assert!(off + 4 <= rp.gpupool_count_lookup.entry.len());
+        }
+
+        // #65: letterbox patch is an in-place 4-byte VEX vmulps -> vxorps rewrite.
+        let lb = h.letterbox.expect("letterbox entry");
+        assert_eq!(lb.patch.old.len(), lb.patch.new.len());
+        assert_eq!(lb.patch.old.len(), 4);
+        assert!(lb.before.0 + lb.before.1.len() <= lb.patch.rva);
+        assert_eq!(lb.patch.rva + lb.patch.old.len(), lb.after.0);
     }
 }

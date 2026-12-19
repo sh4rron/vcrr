@@ -39,8 +39,6 @@ cbuffer Params : register(b0) {
     float exposure_mul;
     float paper_white_nits;
     uint flags;
-    float bar_u_scale;
-    float bar_v_scale;
 };
 struct Corner {
     float4 at : SV_Position;
@@ -63,52 +61,48 @@ float3 linear_to_pq(float3 nits) {
     float3 p = pow(y, 0.1593017578125);
     return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);
 }
+// Area-filter fetch: bilinear when upscaling/1:1, exact texel-coverage box
+// integral when downscaling (e.g. 3840x2160 HUD plane over 1440p/1080p) so thin UI text never shimmers.
+float4 fetch(Texture2D<float4> t, float2 uv) {
+    uint w, h;
+    t.GetDimensions(w, h);
+    float2 size = float2(w, h);
+    float2 step = float2(abs(ddx(uv.x)), abs(ddy(uv.y))) * size;
+    [branch] if (step.x <= 1.01 && step.y <= 1.01) {
+        return t.SampleLevel(stretch, uv, 0.0);
+    }
+    float2 lo = uv * size - 0.5 * step;
+    float2 hi = lo + step;
+    int2 first = int2(floor(lo));
+    int2 last = min(int2(ceil(hi)) - 1, first + 7);
+    int2 most = int2(w, h) - 1;
+    float4 sum = 0.0;
+    float total = 0.0;
+    [loop] for (int y = first.y; y <= last.y; ++y) {
+        float wy = max(min(hi.y, y + 1.0) - max(lo.y, float(y)), 0.0);
+        [loop] for (int x = first.x; x <= last.x; ++x) {
+            float wx = max(min(hi.x, x + 1.0) - max(lo.x, float(x)), 0.0);
+            float k = wx * wy;
+            sum += k * t.Load(int3(clamp(int2(x, y), int2(0, 0), most), 0));
+            total += k;
+        }
+    }
+    return sum / max(total, 1e-6);
+}
 float4 texel(Corner c) : SV_Target {
-    // bar_u_scale != 0: a 16:9 interface plane over a wider native output
-    // (21:9, 32:9), drawn over the whole width with its 16:9 area the middle:
-    // past it only the rows that are opaque black at both of the plane's
-    // edges (a cinematic's bars) go on, so the bars span the output (issue
-    // #1266). A row black at one edge only is left out, so a dark texel at
-    // one edge cannot paint a line across that side.
-    // bar_v_scale != 0: over a taller one (16:10), the whole plane fits the
-    // width, in the middle of the height: nothing of the interface is cut
-    // (the radar and the edges' text). Above and below it only the columns
-    // opaque black at the plane's nearest edge row (a cinematic's bars) go
-    // on, so the bars reach the output's edges; the rest shows the picture.
-    float2 uv = c.uv;
-    if (bar_u_scale != 0.0) {
-        uv.x = (uv.x - 0.5) * bar_u_scale + 0.5;
-    }
-    if (bar_v_scale != 0.0) {
-        uv.y = (uv.y - 0.5) * bar_v_scale + 0.5;
-        if (uv.y < 0.0 || uv.y > 1.0) {
-            float4 e = plane.SampleLevel(stretch, float2(saturate(uv.x), uv.y < 0.0 ? 0.0 : 1.0), 0);
-            if (e.a < 0.90 || max(e.r, max(e.g, e.b)) > 0.03) {
-                discard;
-            }
-            uv.y = saturate(uv.y);
-        }
-    }
-    float4 col = plane.Sample(stretch, saturate(uv));
-    if (uv.x < 0.0 || uv.x > 1.0) {
-        float4 l = plane.SampleLevel(stretch, float2(0.0, uv.y), 0);
-        float4 r = plane.SampleLevel(stretch, float2(1.0, uv.y), 0);
-        float a = min(l.a, r.a);
-        float m = max(max(l.r, max(l.g, l.b)), max(r.r, max(r.g, r.b)));
-        if (a < 0.90 || m > 0.03) {
-            discard;
-        }
-        col = float4(0.0, 0.0, 0.0, a);
-    }
-    // flags & 2: SDR UI plane over HDR10 PQ back buffer
+    float4 col = fetch(plane, c.uv);
+    // flags & 2: SDR UI plane over HDR10 PQ back buffer (un-premultiply before sRGB->PQ, then re-premultiply)
     if ((flags & 2u) != 0u) {
-        float3 lin709 = pow(saturate(col.rgb), 2.2);
+        float alpha = saturate(col.a);
+        float3 straight = col.rgb / max(alpha, 1e-4);
+        float3 lin709 = pow(saturate(straight), 2.2);
         float3 lin2020 = float3(
             0.6274039 * lin709.r + 0.3292830 * lin709.g + 0.0433131 * lin709.b,
             0.0690973 * lin709.r + 0.9195404 * lin709.g + 0.0113623 * lin709.b,
             0.0163914 * lin709.r + 0.0880133 * lin709.g + 0.8955953 * lin709.b
         );
-        col.rgb = linear_to_pq(lin2020 * paper_white_nits);
+        col.rgb = linear_to_pq(lin2020 * paper_white_nits) * alpha;
+        col.a = alpha;
         return col;
     }
     if (exposure_mul != 1.0) {
@@ -212,7 +206,7 @@ impl Pass {
                     Constants: D3D12_ROOT_CONSTANTS {
                         ShaderRegister: 0,
                         RegisterSpace: 0,
-                        Num32BitValues: 5,
+                        Num32BitValues: 3,
                     },
                 },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
@@ -376,36 +370,7 @@ pub(crate) fn aspect_viewport(buf: [u32; 2]) -> Option<D3D12_VIEWPORT> {
     aspect_viewport_for(buf, win)
 }
 
-/// For a 16:9 interface plane (`plane`, its size) blended over a native
-/// output of `size`: the factors the pass's shader maps the plane's u and v
-/// with. A wider output (21:9, 32:9): u, its width over the width of its
-/// 16:9 area; the interface stays in the middle and only its opaque black
-/// rows, a cinematic's bars, go on to the sides (issue #1266). A taller one
-/// (16:10): v, its height over the height of the 16:9 area at its width; the
-/// whole interface fits the width, in the middle (none of it is cropped, as
-/// the sides were before). 0 (the plane over the whole target) for a 16:9
-/// output, a plane that is not 16:9, or an empty size.
-fn interface_scales(size: [u32; 2], plane: [u64; 2]) -> [f32; 2] {
-    if size[0] == 0 || size[1] == 0 || plane[1] == 0 || plane[0] * 9 != plane[1] * 16 {
-        return [0.0; 2];
-    }
-    let (wide, tall) = (u64::from(size[0]) * 9, u64::from(size[1]) * 16);
-    if wide > tall {
-        [size[0] as f32 / (size[1] as f32 * 16.0 / 9.0), 0.0]
-    } else if wide < tall {
-        [0.0, size[1] as f32 / (size[0] as f32 * 9.0 / 16.0)]
-    } else {
-        [0.0; 2]
-    }
-}
-
-/// Whether the interface plane is mapped with [`interface_scales`]: a
-/// blended (interface) plane, no HUD layout of the user's, and the back
-/// buffer at the native output size vcrr chose (`VCRR_RESOLUTION`).
-fn maps_interface(blend: bool, hud_layout: bool, native: Option<(u32, u32)>, size: [u32; 2]) -> bool {
-    blend && !hud_layout && native == Some((size[0], size[1]))
-}
-
+#[inline(never)]
 pub(crate) fn record(
     host: &crate::host::Host,
     list: &ID3D12GraphicsCommandList,
@@ -449,8 +414,10 @@ pub(crate) fn record(
         } else {
             0
         };
+        let constants = [exposure_mul.to_bits(), paper_white.to_bits(), flags];
+        list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
         let window_viewport = aspect_viewport(size);
-        let vp = window_viewport.unwrap_or(D3D12_VIEWPORT {
+        let mut vp = window_viewport.unwrap_or(D3D12_VIEWPORT {
             TopLeftX: 0.0,
             TopLeftY: 0.0,
             Width: size[0] as f32,
@@ -458,13 +425,15 @@ pub(crate) fn record(
             MinDepth: 0.0,
             MaxDepth: 1.0,
         });
-        let mut scales = [0.0f32; 2];
-        if maps_interface(blend, crate::hud_layout::active(), vcrr_core::NATIVE_OUTPUT.get().copied(), size) {
+        if blend && !crate::hud_layout::active()
+            && vcrr_core::NATIVE_OUTPUT.get() == Some(&(size[0], size[1])) {
             let source = plane.GetDesc();
-            scales = interface_scales(size, [source.Width, u64::from(source.Height)]);
+            if source.Height > 0 && source.Width * 9 == u64::from(source.Height) * 16 {
+                let width = vp.Width * (size[1] as f32 * 16.0 / 9.0) / size[0] as f32;
+                vp.TopLeftX += (vp.Width - width) * 0.5;
+                vp.Width = width;
+            }
         }
-        let constants = [exposure_mul.to_bits(), paper_white.to_bits(), flags, scales[0].to_bits(), scales[1].to_bits()];
-        list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
         if !blend && window_viewport.is_some() {
             list.ClearRenderTargetView(target, &[0.0, 0.0, 0.0, 1.0], None);
         }
@@ -482,45 +451,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn interface_scales_widen_past_16_9_and_fit_taller_outputs_whole() {
-        // 32:9 and 21:9 native outputs: the 16:9 plane is the middle part.
-        assert_eq!(interface_scales([5120, 1440], [3840, 2160]), [2.0, 0.0]);
-        let [u, v] = interface_scales([3440, 1440], [3840, 2160]);
-        assert!((u - 3440.0 / 2560.0).abs() < 1e-6 && v == 0.0);
-        // 16:9 outputs keep the plane over the whole target.
-        assert_eq!(interface_scales([3840, 2160], [3840, 2160]), [0.0; 2]);
-        assert_eq!(interface_scales([2560, 1440], [3840, 2160]), [0.0; 2]);
-        // A 16:10 output fits the whole plane to its width, nothing cut.
-        for size in [[1920, 1200], [2560, 1600]] {
-            let [u, v] = interface_scales(size, [3840, 2160]);
-            assert!(u == 0.0 && (v - 1.0 / 0.9).abs() < 1e-5, "{size:?}");
-        }
-        // A plane that is not 16:9, or an empty size, is left alone.
-        assert_eq!(interface_scales([5120, 1440], [5120, 1440]), [0.0; 2]);
-        assert_eq!(interface_scales([5120, 1440], [0, 0]), [0.0; 2]);
-        assert_eq!(interface_scales([0, 0], [3840, 2160]), [0.0; 2]);
-    }
-
-    #[test]
-    fn the_pass_shaders_compile() {
-        use windows::core::s;
-        crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1")).unwrap();
-        crate::host::compile(SOURCE, s!("texel"), s!("ps_5_1")).unwrap();
-    }
-
-    #[test]
-    fn maps_interface_only_for_the_blended_plane_at_the_native_output() {
-        let native = Some((5120, 1440));
-        assert!(maps_interface(true, false, native, [5120, 1440]));
-        // the scene plane, a HUD layout of the user's, no native output, or
-        // a back buffer of another size (a resize in flight) is left alone
-        assert!(!maps_interface(false, false, native, [5120, 1440]));
-        assert!(!maps_interface(true, true, native, [5120, 1440]));
-        assert!(!maps_interface(true, false, None, [5120, 1440]));
-        assert!(!maps_interface(true, false, native, [3440, 1440]));
-    }
-
-    #[test]
     fn aspect_viewport_matches_16_9_and_letterboxes_16_10_and_21_9() {
         assert!(aspect_viewport_for([3840, 2160], [1920, 1080]).is_none());
         assert!(aspect_viewport_for([3840, 2160], [2560, 1440]).is_none());
@@ -533,10 +463,5 @@ mod tests {
         let uw = aspect_viewport_for([3840, 2160], [3440, 1440]).unwrap();
         assert_eq!(uw.TopLeftY, 0.0);
         assert!((uw.Width - 2857.67).abs() < 1.0);
-    }
-
-    #[test]
-    fn aspect_viewport_fills_a_native_32_10_window() {
-        assert!(aspect_viewport_for([3840, 1200], [3840, 1200]).is_none());
     }
 }

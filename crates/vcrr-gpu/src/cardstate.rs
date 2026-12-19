@@ -7,8 +7,8 @@
 //! the time, cannot be told apart in `play.log` from what the layer counts:
 //! a card that slowed down (heat, a power limit) and a scene that costs more
 //! give the same frame line. This line tells them apart. It is written once
-//! a minute while the session watch is on (`crate::sessionwatch`, so
-//! `VCRR_SESSION_WATCH=0` writes none), on a thread of its own that reads
+//! a minute, beside the session watch's line (`crate::sessionwatch`), on a
+//! thread of its own that reads
 //! the card once a second: NVML's reads can take milliseconds, and the
 //! frame's threads never wait for them.
 //!
@@ -43,8 +43,14 @@ const fn pci_ids(vendor: u32, device: u32) -> u32 {
 /// time, for an NVIDIA host card while the session watch is on.
 pub(crate) fn second() {
     static STARTED: OnceLock<()> = OnceLock::new();
-    let ids = ADAPTER.load(Relaxed);
-    if ids & 0xFFFF != NVIDIA || !crate::sessionwatch::enabled() {
+    let mut ids = ADAPTER.load(Relaxed);
+    if ids == 0
+        && let Some((vendor, device)) = crate::host::adapter_ids()
+    {
+        adapter(vendor, device);
+        ids = ADAPTER.load(Relaxed);
+    }
+    if ids & 0xFFFF != NVIDIA {
         return;
     }
     STARTED.get_or_init(|| {

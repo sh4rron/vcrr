@@ -1,6 +1,6 @@
 {
   "productName": "VCRR Launcher",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "identifier": "io.github.sh4rron.vcrr.launcher",
   "build": {
     "frontendDist": "ui"
@@ -24,7 +24,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self'"
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://*.workers.dev wss://*.workers.dev; script-src 'self'"
     }
   },
   "bundle": {

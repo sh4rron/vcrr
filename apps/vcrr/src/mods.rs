@@ -7,8 +7,9 @@
 //!   Streamline files exist on RTX 30/20-series GPUs via `fg_choice`).
 //! - Built-in `mods\` loader: loads every `.dll` / `.asi` in `<vcrr-root>\mods`, `<exe-dir>\mods`,
 //!   and `%LOCALAPPDATA%\vcrr\mods` (deduplicated by filename). Set `VCRR_NO_MODS=1` to disable.
-//!   The `.asi` files beside `ViceHook.dll` are left to ViceHook, which loads them itself,
-//!   once it has loaded; if it fails to load, vcrr loads them as without it.
+//!   Non-proxy `.dll` and `.asi` plugins load after the title image is ready. When an optional
+//!   delegated plugin host (`VCRR_PLUGIN_HOST=<dll>`) loads successfully, it owns neighboring
+//!   `.asi` plugins; if the host fails to load, vcrr still tries those plugins itself.
 //! - A `winmm.dll` proxy beside `vcrr.exe`: `winmm.dll` is delay-loaded (`build.rs`), so it is
 //!   loaded here, first, by its full path, instead of while Windows starts the process (the
 //!   log and the run summary say which `winmm.dll` was loaded and from where).
@@ -23,24 +24,126 @@ use std::sync::OnceLock;
 static WINMM_PROXY: OnceLock<PathBuf> = OnceLock::new();
 
 #[cfg(windows)]
-fn load_library(path: &Path) -> Result<(), u32> {
-    use std::os::windows::ffi::OsStrExt;
+fn without_load_dialogs<T>(load: impl FnOnce() -> Result<T, u32>) -> Result<T, u32> {
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        GetThreadErrorMode, SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetThreadErrorMode,
+    };
+
+    struct RestoreErrorMode(u32);
+    impl Drop for RestoreErrorMode {
+        fn drop(&mut self) {
+            // SAFETY: restore the mode saved on this thread by SetThreadErrorMode.
+            unsafe { SetThreadErrorMode(self.0, std::ptr::null_mut()) };
+        }
+    }
+
+    let mut previous = 0;
+    // SAFETY: the flags are valid and the out pointer lives through the call.
+    unsafe {
+        let mode = GetThreadErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX;
+        if SetThreadErrorMode(mode, &mut previous) == 0 {
+            return Err(GetLastError());
+        }
+    }
+    let _restore = RestoreErrorMode(previous);
+    load()
+}
+
+#[cfg(windows)]
+fn load_library_wide(path: &[u16]) -> Result<windows_sys::Win32::Foundation::HMODULE, u32> {
     use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
 
+    assert_eq!(path.last(), Some(&0));
+    without_load_dialogs(|| {
+        // SAFETY: the UTF-16 name or path is NUL-terminated.
+        let handle = unsafe { LoadLibraryW(path.as_ptr()) };
+        if handle.is_null() {
+            Err(unsafe { GetLastError() })
+        } else {
+            Ok(handle)
+        }
+    })
+}
+
+#[cfg(windows)]
+fn load_library(path: &Path) -> Result<(), u32> {
+    use std::os::windows::ffi::OsStrExt;
+
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-    // SAFETY: NUL-terminated UTF-16 path.
-    let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
-    if handle.is_null() {
-        Err(unsafe { GetLastError() })
-    } else {
-        Ok(())
-    }
+    load_library_wide(&wide).map(|_| ())
 }
 
 #[cfg(not(windows))]
 fn load_library(_path: &Path) -> Result<(), u32> {
     Err(0)
+}
+
+/// Optional delegated plugin-host DLL filename (`VCRR_PLUGIN_HOST=<name.dll>`).
+fn configured_plugin_host() -> Option<String> {
+    let raw = std::env::var("VCRR_PLUGIN_HOST").ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains(['/', '\\']) {
+        return None;
+    }
+    Some(trimmed.to_ascii_lowercase())
+}
+
+/// Matches an XInput forwarding proxy that tries to bootstrap a delegated
+/// plugin host early, using both UTF-16 marker literals so unrelated XInput
+/// proxies keep their startup behavior.
+fn is_plugin_host_xinput_proxy(bytes: &[u8], host_dll: &str, loader_log: &str) -> bool {
+    [loader_log, host_dll].into_iter().all(|text| {
+        let marker: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        bytes.windows(marker.len()).any(|window| window == marker)
+    })
+}
+
+/// Select XInput while it is still delay-loaded. If a forwarding proxy would
+/// bootstrap a configured plugin host early, load system XInput instead and
+/// let the native plugin loader run after the title image is ready.
+#[cfg(windows)]
+pub(crate) fn load_xinput() -> anyhow::Result<()> {
+    use anyhow::Context;
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+
+    let exe = std::env::current_exe()?;
+    let Some(bin) = exe.parent() else { return Ok(()) };
+    let proxy = bin.join("xinput1_4.dll");
+    if !proxy.is_file() {
+        return Ok(());
+    }
+    let bytes = std::fs::read(&proxy)?;
+    let skip_proxy = configured_plugin_host().is_some_and(|host| {
+        let stem = Path::new(&host).file_stem().and_then(|s| s.to_str()).unwrap_or(&host);
+        let log = format!("{stem}Loader.log");
+        is_plugin_host_xinput_proxy(&bytes, &host, &log)
+    });
+    if skip_proxy {
+        let name: Vec<u16> = "xinput1_4.dll\0".encode_utf16().collect();
+        without_load_dialogs(|| {
+            // SAFETY: NUL-terminated name; System32 is the only directory searched.
+            let handle = unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+            if handle.is_null() {
+                Err(unsafe { GetLastError() })
+            } else {
+                Ok(())
+            }
+        })
+        .map_err(|code| std::io::Error::from_raw_os_error(code as i32))
+        .context("loading system XInput for the native plugin loader")?;
+        tracing::info!(path = %proxy.display(), "using system XInput and deferring plugin host to the native mod loader");
+    } else if let Err(code) = load_library(&proxy) {
+        tracing::warn!(path = %proxy.display(), error = code, "XInput proxy failed to load");
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn load_xinput() -> anyhow::Result<()> {
+    Ok(())
 }
 
 /// Whether an external MFG Unlocker DLL was loaded.
@@ -50,44 +153,31 @@ pub fn mfg_loaded() -> bool {
 }
 
 /// Whether MFG Unlocker is asked for: `VCRR_MFG_UNLOCKER=1`/`true`/`on` (the
-/// environment's, or the settings menu's start option),
-/// `VCRR_MFG_UNLOCKER_DLL`, or the unlocker itself in vcrr's folder
-/// ([`mfg_installed`]).
+/// environment's, or the settings menu's start option) or
+/// `VCRR_MFG_UNLOCKER_DLL`.
 fn mfg_asked() -> bool {
-    vcrr_core::config::env_path("VCRR_MFG_UNLOCKER_DLL").is_some()
-        || vcrr_hle::mfg::enabled()
-        || mfg_installed().is_some()
-}
-
-/// MFG Unlocker in vcrr's own folder (`bin\mfg`, `mfg`, or as `winmm.dll`
-/// beside `vcrr.exe`), known by its version resource
-/// (`fgtools::identify`), when nobody asked for it or against it. It is
-/// then used as if `VCRR_MFG_UNLOCKER=1` were set: a `winmm.dll` beside
-/// `vcrr.exe` is loaded in any case ([`load_winmm`]), and an unlocker
-/// loaded without the Streamline backend refuses DLSS frame generation
-/// (`0xBAD00001`) and holds the menu at 2x. `VCRR_MFG_UNLOCKER=0` (or
-/// `false`, `off`, `no`) keeps this out.
-fn mfg_installed() -> Option<PathBuf> {
-    let found = crate::fgtools::found().unlocker.clone();
-    installed_unlocker(
-        found,
-        vcrr_hle::mfg::explicitly_off(),
-        vcrr_hle::mfg::enabled() || vcrr_core::config::env_path("VCRR_MFG_UNLOCKER_DLL").is_some(),
+    mfg_asked_with(
+        std::env::var_os("VCRR_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty()),
+        vcrr_hle::mfg::mode(),
     )
 }
 
-/// [`mfg_installed`]'s rule: the unlocker `found` in vcrr's folder, unless
-/// the user said off (`off`), or asked for an unlocker themselves (`asked`:
-/// the search of [`mfg_candidates`] is theirs then, as before).
-fn installed_unlocker(found: Option<PathBuf>, off: bool, asked: bool) -> Option<PathBuf> {
-    found.filter(|_| !off && !asked)
+fn mfg_asked_with(explicit_dll: bool, mode: vcrr_hle::mfg::Mode) -> bool {
+    explicit_dll || mode == vcrr_hle::mfg::Mode::On
+}
+
+fn proxy_stands_down_builtin(is_system: bool, external_loaded: bool) -> bool {
+    !is_system && !external_loaded
 }
 
 /// Where an external MFG Unlocker DLL (`winmm.dll` or `MFGUnlocker.dll`) is
 /// looked for, in order: `VCRR_MFG_UNLOCKER_DLL` alone when set, else the
 /// `mfg` folders, falling back to a `winmm.dll` proxy beside `vcrr.exe`.
 fn mfg_candidates() -> Vec<PathBuf> {
-    if let Some(explicit) = vcrr_core::config::env_path("VCRR_MFG_UNLOCKER_DLL") {
+    if let Some(explicit) = std::env::var_os("VCRR_MFG_UNLOCKER_DLL")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+    {
         return vec![explicit];
     }
     let mut dirs = Vec::new();
@@ -104,11 +194,6 @@ fn mfg_candidates() -> Vec<PathBuf> {
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
         dirs.push(local.join("vcrr").join("mfg"));
         dirs.push(local.join("vcrr").join("mfg-unlocker"));
-        dirs.push(local.join("larp").join("mfg"));
-        dirs.push(local.join("larp").join("mfg-unlocker"));
-        dirs.push(local.join("darner").join("mfg"));
-        // Darner's packaged layout uses `mfg-unlocker\` (not only `mfg\`).
-        dirs.push(local.join("darner").join("mfg-unlocker"));
     }
     let mut candidates: Vec<PathBuf> = dirs
         .into_iter()
@@ -211,20 +296,23 @@ pub fn load_mfg() {
     if !mfg_asked() {
         return;
     }
-    let explicit_dll = vcrr_core::config::env_path("VCRR_MFG_UNLOCKER_DLL").is_some();
-    let installed = mfg_installed();
-    if let Some(dll) = &installed {
-        tracing::info!(
-            path = %dll.display(),
-            "MFG Unlocker found in vcrr's folder: used as with VCRR_MFG_UNLOCKER=1 (VCRR_MFG_UNLOCKER=0 keeps it out)"
-        );
-    }
-    // Found without being asked for: that file alone, not another install's.
-    let searched = installed.map_or_else(mfg_candidates, |dll| vec![dll]);
+    let explicit_dll = std::env::var_os("VCRR_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty());
+    let searched = mfg_candidates();
     let dll = searched.iter().find(|p| p.is_file()).cloned();
     let beside_proxy = (!explicit_dll).then(|| WINMM_PROXY.get().cloned()).flatten();
     let arch = vcrr_hle::mfg::arch();
     if should_use_builtin_unlocker(dll.is_some() || beside_proxy.is_some(), explicit_dll, arch) {
+        let backend_named = std::env::var_os("VCRR_FG_BACKEND")
+            .is_some_and(|v| !v.to_string_lossy().trim().is_empty());
+        if !backend_named
+            && let Ok(dir) = vcrr_hle::slfg::find_runtime()
+        {
+            vcrr_hle::slfg::prefer();
+            tracing::info!(
+                streamline = %dir.display(),
+                "frame generation: Streamline backend picked for built-in MFG unlocker (VCRR_FG_BACKEND is not set)"
+            );
+        }
         tracing::info!(
             ?arch,
             "VCRR_MFG_UNLOCKER=1: built-in native MFG unlocker active (no external mfg\\winmm.dll needed on RTX 40/50)"
@@ -296,46 +384,6 @@ pub fn load_mfg() {
     }
 }
 
-/// OptiScaler beside `vcrr.exe`, and an unlocker on a card it does not start
-/// on by itself: what `fgtools::plan` says is logged, the Streamline backend
-/// picked where OptiScaler answers for DLSS-G, and the menu's frame
-/// generation status given OptiScaler's sentence. Call after [`load_mfg`]
-/// and before the host device is made. Without OptiScaler and without an
-/// external unlocker nothing is done.
-fn note_fg_tools() {
-    let found = crate::fgtools::found();
-    let unlocker = vcrr_hle::mfg::external_loaded();
-    if found.optiscaler.is_none() && !unlocker {
-        return;
-    }
-    if let Some((dll, ini)) = &found.optiscaler {
-        tracing::info!(path = %dll.display(), ini = ini.is_some(), "OptiScaler found beside vcrr.exe (not part of vcrr; docs/frame-generation.md)");
-    }
-    let backend = std::env::var("VCRR_FG_BACKEND").ok().filter(|v| !v.trim().is_empty());
-    let streamline = vcrr_hle::slfg::find_runtime();
-    let plan = crate::fgtools::plan(
-        found.optiscaler.as_ref().map(|(_, ini)| ini.as_ref()),
-        crate::fgtools::Run {
-            unlocker,
-            arch: vcrr_hle::mfg::arch(),
-            backend: backend.as_deref(),
-            streamline: streamline.as_ref().map(|_| ()),
-        },
-    );
-    for (level, line) in &plan.lines {
-        match level {
-            crate::fgtools::Level::Info => tracing::info!("{line}"),
-            crate::fgtools::Level::Warn => tracing::warn!("{line}"),
-        }
-    }
-    if plan.streamline {
-        vcrr_hle::slfg::prefer();
-    }
-    if let Some(note) = plan.note {
-        vcrr_hle::mfg::set_optiscaler(note);
-    }
-}
-
 /// External MFG Unlocker detours NGX; on Ampere/Turing that often breaks vcrr's
 /// direct DLSS SuperSampling init (`0xBAD00004`) while Streamline FG still works
 /// (#818, #1080). Ada/Blackwell use the built-in unlocker path above and skip this.
@@ -351,166 +399,257 @@ fn warn_ampere_external_unlocker_dlss() {
     );
 }
 
-/// Plugin hosts that load every `.asi` in their own folder themselves (lowercase
-/// file names). ViceHook's `loadPlugins` loads each `*.asi` beside `ViceHook.dll`
-/// from a copy in `%TEMP%`, so that Insert can reload them.
-const ASI_HOSTS: &[&str] = &["vicehook.dll"];
+/// Installed mods in load order after global filename deduplication.
+#[derive(Default)]
+struct ModPlan {
+    early: Vec<PathBuf>,
+    late: DeferredMods,
+    skipped: Vec<PathBuf>,
+}
 
-/// What happened to one mod file in [`load_folders`].
-#[derive(Debug, PartialEq, Eq)]
-enum ModEvent {
-    /// vcrr loaded it.
-    Loaded(PathBuf),
-    /// vcrr's `LoadLibraryW` failed with this Windows error.
-    Failed(PathBuf, u32),
-    /// An `.asi` beside a plugin host ([`ASI_HOSTS`]) that vcrr loaded: the
-    /// host loads it. Loaded by vcrr as well, it would run twice (once from the
-    /// mods folder, once from the host's copy), or fail with error 126 when it
-    /// sorts before the host DLL it imports.
-    LeftToHost { asi: PathBuf, host: PathBuf },
+#[derive(Default)]
+pub(crate) struct DeferredMods(Vec<DeferredMod>);
+
+enum DeferredMod {
+    Library(PathBuf),
+    PluginHost { dll: PathBuf, plugins: Vec<PathBuf> },
 }
 
 fn has_ext(path: &Path, ext: &str) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))
+    path.extension().is_some_and(|value| value.eq_ignore_ascii_case(ext))
 }
 
-fn file_stem(path: &Path) -> String {
-    path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+const XINPUT_PROXIES: [&str; 6] = [
+    "xinput1_1.dll",
+    "xinput1_2.dll",
+    "xinput1_3.dll",
+    "xinput1_4.dll",
+    "xinput9_1_0.dll",
+    "xinputuap.dll",
+];
+
+const OTHER_PROXIES: [&str; 14] = [
+    "dxgi.dll",
+    "d3d9.dll",
+    "d3d11.dll",
+    "d3d12.dll",
+    "dinput8.dll",
+    "winmm.dll",
+    "version.dll",
+    "winhttp.dll",
+    "dsound.dll",
+    "mfgunlocker.dll",
+    "nvngx.dll",
+    "nvngx_dlss.dll",
+    "nvngx_dlssd.dll",
+    "nvngx_dlssg.dll",
+];
+
+fn is_xinput_proxy(name: &str) -> bool {
+    XINPUT_PROXIES.contains(&name)
 }
 
-/// Loads the mods of `folders` (each one's `.dll` and `.asi` files, the
-/// folders in search order) with `load`, by file name within a folder, a file
-/// name already seen in an earlier folder skipped, and tells `event` what
-/// happened to each. In a folder with a plugin host vcrr loads (one that is
-/// not a duplicate of a host in an earlier folder), the `.asi` files wait for
-/// the host's result: left to the host once it has loaded, else loaded by
-/// vcrr after it, as without a host.
-fn load_folders(
-    folders: Vec<Vec<PathBuf>>,
-    mut load: impl FnMut(&Path) -> Result<(), u32>,
-    mut event: impl FnMut(ModEvent),
-) {
-    let lower = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase());
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut load_one = |path: PathBuf, event: &mut dyn FnMut(ModEvent)| -> bool {
-        match load(&path) {
-            Ok(()) => {
-                event(ModEvent::Loaded(path));
-                true
-            }
-            Err(code) => {
-                event(ModEvent::Failed(path, code));
-                false
-            }
-        }
-    };
+fn is_proxy_dll(name: &str) -> bool {
+    is_xinput_proxy(name) || OTHER_PROXIES.contains(&name)
+}
+
+fn is_plugin_host_forwarder(path: &Path, host_dll: Option<&str>) -> bool {
+    let Some(host) = host_dll else { return false };
+    let stem = Path::new(host).file_stem().and_then(|s| s.to_str()).unwrap_or(host);
+    let log = format!("{stem}Loader.log");
+    std::fs::read(path).is_ok_and(|bytes| is_plugin_host_xinput_proxy(&bytes, host, &log))
+}
+
+fn plan_mods(folders: impl IntoIterator<Item = Vec<PathBuf>>) -> ModPlan {
+    let host = configured_plugin_host();
+    plan_mods_with(folders, host.as_deref(), |p| is_plugin_host_forwarder(p, host.as_deref()))
+}
+
+fn plan_mods_with(
+    folders: impl IntoIterator<Item = Vec<PathBuf>>,
+    plugin_host: Option<&str>,
+    forwards_host: impl Fn(&Path) -> bool,
+) -> ModPlan {
+    let mut plan = ModPlan::default();
+    let mut seen = HashSet::new();
     for mut files in folders {
         files.sort();
-        let host = files
-            .iter()
-            .find(|p| lower(p).is_some_and(|n| ASI_HOSTS.contains(&n.as_str()) && !seen.contains(&n)))
-            .cloned();
-        let mut waiting: Vec<PathBuf> = Vec::new();
-        let mut host_loaded = false;
-        for path in files {
-            let Some(name) = lower(&path) else { continue };
-            if !seen.insert(name) {
-                continue;
-            }
-            if host.is_some() && has_ext(&path, "asi") {
-                waiting.push(path);
-            } else if host.as_ref() == Some(&path) {
-                host_loaded = load_one(path, &mut event);
+        let unique: Vec<_> = files
+            .into_iter()
+            .filter_map(|path| {
+                let name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
+                if is_xinput_proxy(&name) && forwards_host(&path) {
+                    plan.skipped.push(path);
+                    return None;
+                }
+                seen.insert(name.clone()).then_some((path, name))
+            })
+            .collect();
+        let has_host = plugin_host.is_some_and(|h| unique.iter().any(|(_, name)| name == h));
+        let mut plugins: Vec<_> = if has_host {
+            unique
+                .iter()
+                .filter(|(path, _)| has_ext(path, "asi"))
+                .map(|(path, _)| path.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for (path, name) in unique {
+            if plugin_host.is_some_and(|h| name == h) {
+                plan.late.0.push(DeferredMod::PluginHost {
+                    dll: path,
+                    plugins: std::mem::take(&mut plugins),
+                });
+            } else if has_host && has_ext(&path, "asi") {
+                // Delegated to the sibling plugin host DLL.
+            } else if is_proxy_dll(&name) {
+                plan.early.push(path);
             } else {
-                load_one(path, &mut event);
+                plan.late.0.push(DeferredMod::Library(path));
             }
         }
-        for asi in waiting {
-            match &host {
-                Some(host) if host_loaded => event(ModEvent::LeftToHost { asi, host: host.clone() }),
-                _ => {
-                    load_one(asi, &mut event);
+    }
+    plan
+}
+
+/// Skip macOS AppleDouble sidecars before looking at the extension.
+fn is_mod_file(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| !name.as_encoded_bytes().starts_with(b"._")) && path.is_file()
+}
+
+/// Only include the native plugins that the mod loader can load.
+fn read_dir_mods(dir: PathBuf) -> Option<Vec<PathBuf>> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    Some(
+        entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|p| is_mod_file(p) && (has_ext(p, "dll") || has_ext(p, "asi")))
+            .collect(),
+    )
+}
+
+/// If the exe folder itself holds a configured plugin host, only scan it and adjacent ASIs.
+fn bin_plugin_host_files(bin_dir: &Path, host_dll: &str) -> Option<Vec<PathBuf>> {
+    let entries: Vec<PathBuf> = std::fs::read_dir(bin_dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|p| is_mod_file(p))
+        .collect();
+    let has_host = entries
+        .iter()
+        .any(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(host_dll)));
+    if !has_host {
+        return None;
+    }
+    Some(
+        entries
+            .into_iter()
+            .filter(|p| {
+                p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(host_dll))
+                    || has_ext(p, "asi")
+            })
+            .collect(),
+    )
+}
+
+fn load_mod(path: &Path) -> bool {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    match load_library(path) {
+        Ok(()) => {
+            tracing::info!(mod_name = %name, path = %path.display(), "mod loaded");
+            eprintln!("Mod {name} loaded ({}).", path.display());
+            true
+        }
+        Err(code) => {
+            tracing::warn!(mod_name = %name, path = %path.display(), error = code, "mod failed to load");
+            eprintln!("Mod {name} did not load (Windows error {code}): running without it.");
+            false
+        }
+    }
+}
+
+impl DeferredMods {
+    fn load_with(self, mut load: impl FnMut(&Path) -> bool) {
+        for module in self.0 {
+            match module {
+                DeferredMod::Library(path) => {
+                    load(&path);
+                }
+                DeferredMod::PluginHost { dll, plugins } => {
+                    let loaded = load(&dll);
+                    for plugin in plugins {
+                        if loaded {
+                            tracing::info!(path = %plugin.display(), host = %dll.display(), "plugin left to delegated host");
+                        } else {
+                            load(&plugin);
+                        }
+                    }
                 }
             }
         }
     }
+
+    /// Load title patching mods after image writes, while preserving the optional host alias.
+    pub(crate) fn load(self) {
+        if !self.0.is_empty() {
+            let _host = crate::host_name::apply();
+            self.load_with(load_mod);
+        }
+    }
 }
 
-/// Loads `.dll` and `.asi` mods from `<vcrr-root>\mods`, `<exe-dir>\mods`, and
-/// `%LOCALAPPDATA%\vcrr\mods` ([`load_folders`]).
-pub fn load_mods() {
+fn plan_installed_mods() -> ModPlan {
     if std::env::var("VCRR_NO_MODS").is_ok_and(|v| v.trim() == "1") {
-        return;
+        return ModPlan::default();
     }
-    let mut dirs = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(bin_dir) = exe.parent() {
-            if let Some(root) = bin_dir.parent() {
-                dirs.push(root.join("mods"));
+    let mut folders: Vec<Vec<PathBuf>> = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(bin_dir) = exe.parent()
+    {
+        if let Some(root) = bin_dir.parent()
+            && let Some(files) = read_dir_mods(root.join("mods"))
+        {
+            folders.push(files);
+        }
+        if let Some(files) = read_dir_mods(bin_dir.join("mods")) {
+            folders.push(files);
+        }
+        if let Some(host_dll) = configured_plugin_host() {
+            let already_has_host = folders.iter().flatten().any(|p| {
+                p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(&host_dll))
+            });
+            if !already_has_host
+                && let Some(beside) = bin_plugin_host_files(bin_dir, &host_dll)
+            {
+                folders.push(beside);
             }
-            dirs.push(bin_dir.join("mods"));
         }
     }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-        dirs.push(local.join("vcrr").join("mods"));
-        // The folder before the rename.
-        dirs.push(local.join("larp").join("mods"));
+    if let Some(local) = std::env::var_os("LOCALAPPDATA")
+        && let Some(files) = read_dir_mods(PathBuf::from(local).join("vcrr").join("mods"))
+    {
+        folders.push(files);
     }
-
-    let folders: Vec<Vec<PathBuf>> = dirs
-        .iter()
-        .filter_map(|dir| std::fs::read_dir(dir).ok())
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.is_file() && (has_ext(p, "dll") || has_ext(p, "asi")))
-                .collect()
-        })
-        .collect();
-
-    load_folders(folders, load_library, |event| match event {
-        ModEvent::Loaded(dll) => {
-            let name = file_stem(&dll);
-            tracing::info!(mod_name = %name, path = %dll.display(), "mod loaded");
-            eprintln!("Mod {name} loaded ({}).", dll.display());
-        }
-        ModEvent::Failed(dll, code) => {
-            let name = file_stem(&dll);
-            tracing::warn!(mod_name = %name, path = %dll.display(), error = code, "mod failed to load");
-            eprintln!("Mod {name} did not load (Windows error {code}): running without it.");
-        }
-        ModEvent::LeftToHost { asi, host } => {
-            let name = file_stem(&asi);
-            let host_file = host.file_name().unwrap_or_default().to_string_lossy();
-            tracing::info!(
-                mod_name = %name,
-                path = %asi.display(),
-                host = %host.display(),
-                "mod left to its plugin host"
-            );
-            eprintln!("Mod {name}: left to {host_file}, which loads the .asi files beside it.");
-        }
-    });
+    plan_mods(folders)
 }
 
-/// Loads MFG Unlocker, `winmm.dll` (a proxy beside `vcrr.exe`, else Windows'
-/// own), and `mods\`, in that order. `host` (from `host_name::apply`,
-/// called before anything else that can load a mod) is dropped, and the main
-/// module's real name back, when they are loaded.
-pub fn load_all(host: crate::host_name::Guard) {
+/// Load early proxies and mods under the host alias. Return title patching mods
+/// for the post-map phase, then restore the real host name.
+pub(crate) fn load_early(host: crate::host_name::Guard) -> DeferredMods {
     load_mfg();
-    note_fg_tools();
     load_winmm(host.shown_as());
-    load_mods();
+    let plan = plan_installed_mods();
+    for path in &plan.skipped {
+        tracing::info!(path = %path.display(), "skipping the plugin-host XInput forwarder; the native plugin loader starts it");
+    }
+    for path in &plan.early {
+        load_mod(path);
+    }
     drop(host);
-}
-
-/// Whether `path` lives under the system directory `system`. An empty
-/// `system` (e.g. `GetSystemDirectoryW` failed) is unknown, so nothing
-/// is classified as a system path.
-fn is_system_path(path: &str, system: &str) -> bool {
-    !system.is_empty() && path.to_ascii_lowercase().starts_with(&system.to_ascii_lowercase())
+    plan.late
 }
 
 /// Loads (or finds) `winmm.dll` and says which one it is: the proxy beside
@@ -519,7 +658,7 @@ fn is_system_path(path: &str, system: &str) -> bool {
 #[cfg(windows)]
 fn load_winmm(host_name: Option<&str>) {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW, LoadLibraryW};
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
     use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 
     if vcrr_hle::mfg::external_loaded() {
@@ -553,8 +692,7 @@ fn load_winmm(host_name: Option<&str>) {
     let already = !module.is_null();
     if module.is_null() {
         let target = beside.as_ref().map_or(name.clone(), |p| wide(p.as_os_str()));
-        // SAFETY: NUL-terminated path or name.
-        module = unsafe { LoadLibraryW(target.as_ptr()) };
+        module = load_library_wide(&target).unwrap_or(std::ptr::null_mut());
     }
     if module.is_null() {
         tracing::warn!("winmm.dll did not load");
@@ -568,10 +706,13 @@ fn load_winmm(host_name: Option<&str>) {
     let mut system = [0u16; 260];
     // SAFETY: our own buffer and its length.
     let n = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) };
-    let system = String::from_utf16_lossy(&system[..n as usize]);
-    let is_system = is_system_path(&path, &system);
+    let system = String::from_utf16_lossy(&system[..n as usize]).to_ascii_lowercase();
+    let is_system = path.to_ascii_lowercase().starts_with(&system);
     if !is_system {
         let _ = WINMM_PROXY.set(PathBuf::from(&path));
+    }
+    if proxy_stands_down_builtin(is_system, vcrr_hle::mfg::external_loaded()) {
+        vcrr_hle::mfg::set_winmm_proxy_loaded(true);
     }
     let kind = if is_system { "Windows' own" } else { "proxy beside vcrr" };
     let when = if already { "already loaded at startup" } else { "loaded now" };
@@ -580,7 +721,7 @@ fn load_winmm(host_name: Option<&str>) {
     println!("mods           winmm.dll: {path} ({kind}, {when}); program {host} while it loaded");
     if !is_system && !mfg_asked() {
         tracing::info!(
-            "if this winmm.dll is MFG Unlocker, enable F10 -> Frames -> MFG Unlocker, under Compatibility mods (or VCRR_MFG_UNLOCKER=1) and place Streamline DLLs in bin\\streamline\\"
+            "if this winmm.dll is MFG Unlocker, enable F10 -> Start -> MFG Unlocker (or VCRR_MFG_UNLOCKER=1) and place Streamline DLLs in bin\\streamline\\; under auto the built-in RTX 40 unlocker stays off beside it"
         );
     }
     if is_system && beside.is_some() {
@@ -593,152 +734,181 @@ fn load_winmm(host_name: Option<&str>) {
 fn load_winmm(_host_name: Option<&str>) {}
 
 #[cfg(test)]
-mod load_folders_tests {
+mod mod_phase_tests {
     use super::*;
 
     fn folder(dir: &str, files: &[&str]) -> Vec<PathBuf> {
-        files.iter().map(|f| Path::new(dir).join(f)).collect()
-    }
-
-    /// Runs [`load_folders`] with a stand-in loader that fails with error 126
-    /// for the file names in `failing`: the paths it was asked to load, in
-    /// order, and the events.
-    fn run(folders: Vec<Vec<PathBuf>>, failing: &[&str]) -> (Vec<PathBuf>, Vec<ModEvent>) {
-        let mut asked = Vec::new();
-        let mut events = Vec::new();
-        load_folders(
-            folders,
-            |path| {
-                asked.push(path.to_path_buf());
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                if failing.iter().any(|f| f.eq_ignore_ascii_case(&name)) { Err(126) } else { Ok(()) }
-            },
-            |event| events.push(event),
-        );
-        (asked, events)
-    }
-
-    fn loaded(path: &str) -> ModEvent {
-        ModEvent::Loaded(PathBuf::from(path))
-    }
-
-    fn left(asi: &str, host: &str) -> ModEvent {
-        ModEvent::LeftToHost { asi: PathBuf::from(asi), host: PathBuf::from(host) }
-    }
-
-    fn paths(list: &[&str]) -> Vec<PathBuf> {
-        list.iter().map(PathBuf::from).collect()
+        files.iter().map(|name| Path::new(dir).join(name)).collect()
     }
 
     #[test]
-    fn asi_beside_a_loaded_vicehook_are_left_to_it_whatever_their_name_sorts_as() {
-        // Kerosene.asi sorts before ViceHook.dll (it failed with 126); ViceMenu.asi,
-        // which ships with ViceHook, sorts after it (it was loaded twice).
-        let mods = folder(r"C:\Vcrr\mods", &["ViceMenu.asi", "ViceHook.dll", "Kerosene.asi"]);
-        let (asked, events) = run(vec![mods], &[]);
-        assert_eq!(asked, paths(&[r"C:\Vcrr\mods\ViceHook.dll"]));
+    fn only_the_plugin_host_xinput_proxy_is_recognised() {
+        let wide = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+        assert!(!is_plugin_host_xinput_proxy(&wide("other-proxy"), "PluginHost.dll", "PluginHostLoader.log"));
+        assert!(!is_plugin_host_xinput_proxy(&wide("PluginHost.dll"), "PluginHost.dll", "PluginHostLoader.log"));
+        assert!(!is_plugin_host_xinput_proxy(&wide("PluginHostLoader.log"), "PluginHost.dll", "PluginHostLoader.log"));
+        assert!(is_plugin_host_xinput_proxy(
+            &wide("PluginHost.dll\0path\\PluginHostLoader.log\0"),
+            "PluginHost.dll",
+            "PluginHostLoader.log",
+        ));
+    }
+
+    #[test]
+    fn plugin_host_owns_neighboring_asi_after_the_title_is_ready() {
+        let plan = plan_mods_with(
+            [folder("mods", &["SampleMenu.asi", "pluginhost.DLL", "SampleMod.asi", "helper.dll"])],
+            Some("pluginhost.dll"),
+            |_| false,
+        );
+        assert!(plan.early.is_empty());
+        let mut called = Vec::new();
+        plan.late.load_with(|path| {
+            called.push(path.to_owned());
+            true
+        });
+        assert_eq!(called, folder("mods", &["helper.dll", "pluginhost.DLL"]));
+    }
+
+    #[test]
+    fn standalone_mods_wait_for_the_title_and_only_proxies_load_early() {
+        let plan = plan_mods([folder(
+            "mods",
+            &["Trainer.asi", "dinput8.dll", "ModMee.dll", "XInput1_3.dll", "nvngx_dlss.dll", "winmm.dll.bak.asi"],
+        )]);
+        assert_eq!(plan.early, folder("mods", &["XInput1_3.dll", "dinput8.dll", "nvngx_dlss.dll"]));
+        let mut called = Vec::new();
+        plan.late.load_with(|path| {
+            called.push(path.to_owned());
+            true
+        });
+        assert_eq!(called, folder("mods", &["ModMee.dll", "Trainer.asi", "winmm.dll.bak.asi"]));
+    }
+
+    fn late_paths(plan: ModPlan) -> Vec<PathBuf> {
+        let mut called = Vec::new();
+        plan.late.load_with(|path| {
+            called.push(path.to_owned());
+            true
+        });
+        called
+    }
+
+    #[test]
+    fn only_exact_proxy_names_load_early_and_lookalike_plugins_wait_for_the_title() {
+        let plan = plan_mods([folder(
+            "mods",
+            &[
+                "XInputMapper.dll",
+                "xinput1_4.dll",
+                "XInput9_1_0.dll",
+                "xinputplus.dll",
+                "nvngx_dlss.dll",
+                "nvngx_helper.dll",
+                "dxgi.dll",
+                "dxgi_wrapper.dll",
+            ],
+        )]);
         assert_eq!(
-            events,
+            plan.early,
+            folder("mods", &["XInput9_1_0.dll", "dxgi.dll", "nvngx_dlss.dll", "xinput1_4.dll"])
+        );
+        assert!(plan.skipped.is_empty());
+        assert_eq!(
+            late_paths(plan),
+            folder("mods", &["XInputMapper.dll", "dxgi_wrapper.dll", "nvngx_helper.dll", "xinputplus.dll"])
+        );
+        for name in XINPUT_PROXIES.iter().chain(&OTHER_PROXIES) {
+            assert!(is_proxy_dll(name), "{name}");
+            assert!(!is_proxy_dll(&name.replace(".dll", "x.dll")), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_plugin_host_xinput_forwarder_in_mods_is_skipped_and_other_proxies_still_load_early() {
+        let forwarder = Path::new("mods").join("xinput1_4.dll");
+        let plan = plan_mods_with(
+            [folder("mods", &["xinput1_4.dll", "dinput8.dll", "PluginHost.dll", "SampleMod.asi"])],
+            Some("pluginhost.dll"),
+            |path| path == forwarder,
+        );
+        assert_eq!(plan.skipped, vec![forwarder.clone()]);
+        assert_eq!(plan.early, folder("mods", &["dinput8.dll"]));
+        assert_eq!(late_paths(plan), folder("mods", &["PluginHost.dll"]));
+
+        let dinput_lookalike = plan_mods_with([folder("mods", &["dinput8.dll"])], Some("pluginhost.dll"), |_| true);
+        assert!(dinput_lookalike.skipped.is_empty(), "only an XInput name can be the forwarder");
+        assert_eq!(dinput_lookalike.early, folder("mods", &["dinput8.dll"]));
+    }
+
+    #[test]
+    fn a_skipped_forwarder_leaves_its_name_free_for_a_real_proxy_in_a_later_folder() {
+        let forwarder = Path::new("mods").join("xinput1_4.dll");
+        let real = Path::new("bin").join("mods").join("XInput1_4.dll");
+        let plan = plan_mods_with(
+            [folder("mods", &["xinput1_4.dll", "PluginHost.dll"]), vec![real.clone()]],
+            Some("pluginhost.dll"),
+            |path| path == forwarder,
+        );
+        assert_eq!(plan.skipped, vec![forwarder]);
+        assert_eq!(plan.early, vec![real]);
+        assert_eq!(late_paths(plan), folder("mods", &["PluginHost.dll"]));
+    }
+
+    #[test]
+    fn the_forwarder_check_reads_the_dll_on_disk() {
+        let dir = std::env::temp_dir().join(format!("vcrr-mods-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wide = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+        let forwarder = dir.join("xinput1_3.dll");
+        let plain = dir.join("xinput1_4.dll");
+        std::fs::write(&forwarder, [wide("PluginHost.dll"), wide("PluginHostLoader.log")].concat()).unwrap();
+        std::fs::write(&plain, wide("XInputGetState")).unwrap();
+        let plan = plan_mods_with(
+            [vec![forwarder.clone(), plain.clone()]],
+            Some("PluginHost.dll"),
+            |p| is_plugin_host_forwarder(p, Some("PluginHost.dll")),
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(plan.skipped, vec![forwarder]);
+        assert_eq!(plan.early, vec![plain]);
+    }
+
+    #[test]
+    fn failed_plugin_host_falls_back_to_vcrr_for_its_plugins() {
+        let plan = plan_mods_with(
+            [folder("mods", &["SampleMenu.asi", "PluginHost.dll", "SampleMod.ASI"])],
+            Some("pluginhost.dll"),
+            |_| false,
+        );
+        assert!(plan.early.is_empty());
+        let mut called = Vec::new();
+        plan.late.load_with(|path| {
+            called.push(path.to_owned());
+            !path.ends_with("PluginHost.dll")
+        });
+        assert_eq!(called, folder("mods", &["PluginHost.dll", "SampleMenu.asi", "SampleMod.ASI"]));
+    }
+
+    #[test]
+    fn earliest_folder_wins_and_its_plugin_host_only_owns_that_folders_plugins() {
+        let plan = plan_mods_with(
             [
-                loaded(r"C:\Vcrr\mods\ViceHook.dll"),
-                left(r"C:\Vcrr\mods\Kerosene.asi", r"C:\Vcrr\mods\ViceHook.dll"),
-                left(r"C:\Vcrr\mods\ViceMenu.asi", r"C:\Vcrr\mods\ViceHook.dll"),
-            ]
+                folder("root", &["PluginHost.dll", "SampleMod.asi", "script_loader.dll"]),
+                folder("bin", &["pluginhost.DLL", "SAMPLEMOD.ASI", "script_loader.dll", "Standalone.asi"]),
+            ],
+            Some("pluginhost.dll"),
+            |_| false,
         );
-    }
-
-    #[test]
-    fn when_vicehook_fails_to_load_vcrr_loads_the_asi_itself_as_before() {
-        // ViceHook.dll missing a dependency (126): nothing will load its folder's
-        // .asi, so vcrr tries each, after the host, as it did without a host.
-        let mods = folder(r"C:\Vcrr\mods", &["ViceMenu.asi", "ViceHook.dll", "Trainer.asi"]);
-        let (asked, events) = run(vec![mods], &["ViceHook.dll"]);
-        assert_eq!(
-            asked,
-            paths(&[r"C:\Vcrr\mods\ViceHook.dll", r"C:\Vcrr\mods\Trainer.asi", r"C:\Vcrr\mods\ViceMenu.asi"])
-        );
-        assert_eq!(
-            events,
-            [
-                ModEvent::Failed(PathBuf::from(r"C:\Vcrr\mods\ViceHook.dll"), 126),
-                loaded(r"C:\Vcrr\mods\Trainer.asi"),
-                loaded(r"C:\Vcrr\mods\ViceMenu.asi"),
-            ]
-        );
-    }
-
-    #[test]
-    fn the_dlls_of_a_host_folder_still_load_in_name_order() {
-        let mods = folder(r"C:\Vcrr\mods", &["zeta.dll", "Kerosene.asi", "ViceHook.dll", "alpha.dll"]);
-        let (asked, _) = run(vec![mods], &[]);
-        // Byte order, as before: upper case sorts before lower case.
-        assert_eq!(
-            asked,
-            paths(&[r"C:\Vcrr\mods\ViceHook.dll", r"C:\Vcrr\mods\alpha.dll", r"C:\Vcrr\mods\zeta.dll"])
-        );
-    }
-
-    #[test]
-    fn the_host_is_found_whatever_its_case() {
-        let mods = folder(r"C:\Vcrr\mods", &["vicehook.DLL", "Kerosene.ASI"]);
-        let (_, events) = run(vec![mods], &[]);
-        assert_eq!(
-            events,
-            [loaded(r"C:\Vcrr\mods\vicehook.DLL"), left(r"C:\Vcrr\mods\Kerosene.ASI", r"C:\Vcrr\mods\vicehook.DLL")]
-        );
-    }
-
-    #[test]
-    fn without_a_host_every_dll_and_asi_is_loaded_as_before() {
-        let mods = folder(r"C:\Vcrr\mods", &["worldsmith.dll", "Trainer.asi"]);
-        let (asked, events) = run(vec![mods], &["worldsmith.dll"]);
-        assert_eq!(asked, paths(&[r"C:\Vcrr\mods\Trainer.asi", r"C:\Vcrr\mods\worldsmith.dll"]));
-        assert_eq!(
-            events,
-            [loaded(r"C:\Vcrr\mods\Trainer.asi"), ModEvent::Failed(PathBuf::from(r"C:\Vcrr\mods\worldsmith.dll"), 126)]
-        );
-    }
-
-    #[test]
-    fn a_host_leaves_only_the_asi_of_its_own_folder() {
-        // ViceHook loads the .asi beside it, not those of the other mods folders.
-        let root = folder(r"C:\Vcrr\mods", &["ViceHook.dll", "Kerosene.asi", "helper.dll"]);
-        let local = folder(r"C:\Users\me\AppData\Local\vcrr\mods", &["Other.asi"]);
-        let (_, events) = run(vec![root, local], &[]);
-        assert_eq!(
-            events,
-            [
-                loaded(r"C:\Vcrr\mods\ViceHook.dll"),
-                loaded(r"C:\Vcrr\mods\helper.dll"),
-                left(r"C:\Vcrr\mods\Kerosene.asi", r"C:\Vcrr\mods\ViceHook.dll"),
-                loaded(r"C:\Users\me\AppData\Local\vcrr\mods\Other.asi"),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_duplicate_host_vcrr_skips_does_not_leave_its_folders_asi() {
-        // The second ViceHook.dll is skipped as a duplicate, so it loads nothing:
-        // the .asi beside it is loaded by vcrr.
-        let root = folder(r"C:\Vcrr\mods", &["ViceHook.dll"]);
-        let bin = folder(r"C:\Vcrr\bin\mods", &["ViceHook.dll", "Plugin.asi"]);
-        let (_, events) = run(vec![root, bin], &[]);
-        assert_eq!(events, [loaded(r"C:\Vcrr\mods\ViceHook.dll"), loaded(r"C:\Vcrr\bin\mods\Plugin.asi")]);
-    }
-
-    #[test]
-    fn a_file_name_seen_in_an_earlier_folder_is_skipped() {
-        let root = folder(r"C:\Vcrr\mods", &["ViceHook.dll", "Kerosene.asi"]);
-        let local = folder(r"C:\Users\me\AppData\Local\vcrr\mods", &["kerosene.asi", "worldsmith.dll"]);
-        let (_, events) = run(vec![root, local], &[]);
-        assert_eq!(
-            events,
-            [
-                loaded(r"C:\Vcrr\mods\ViceHook.dll"),
-                left(r"C:\Vcrr\mods\Kerosene.asi", r"C:\Vcrr\mods\ViceHook.dll"),
-                loaded(r"C:\Users\me\AppData\Local\vcrr\mods\worldsmith.dll"),
-            ]
-        );
+        assert!(plan.early.is_empty());
+        let mut called = Vec::new();
+        plan.late.load_with(|path| {
+            called.push(path.to_owned());
+            true
+        });
+        let mut expected = folder("root", &["PluginHost.dll", "script_loader.dll"]);
+        expected.extend(folder("bin", &["Standalone.asi"]));
+        assert_eq!(called, expected);
     }
 }
 
@@ -843,16 +1013,22 @@ mod fg_choice_tests {
         assert!(!lines[0].starts_with(' ') && lines[1..].iter().all(|l| l.starts_with("  ")), "{text}");
     }
 
-    /// The pack's `winmm.dll` dropped into `bin` with the menu's MFG
-    /// Unlocker option off: loaded by `load_winmm` all the same, and then
-    /// frame generation stood at 2x on the NGX path.
     #[test]
-    fn an_unlocker_in_vcrrs_folder_is_used_unless_said_off_or_asked_for_otherwise() {
-        let dll = || Some(PathBuf::from("winmm.dll"));
-        assert_eq!(installed_unlocker(dll(), false, false), dll());
-        assert_eq!(installed_unlocker(dll(), true, false), None, "VCRR_MFG_UNLOCKER=0");
-        assert_eq!(installed_unlocker(dll(), false, true), None, "asked for: the usual search");
-        assert_eq!(installed_unlocker(None, false, false), None, "a stock folder");
+    fn only_an_explicit_request_loads_an_external_unlocker() {
+        use vcrr_hle::mfg::Mode;
+        assert!(!mfg_asked_with(false, Mode::Auto));
+        assert!(!mfg_asked_with(false, Mode::Off));
+        assert!(mfg_asked_with(false, Mode::On));
+        assert!(mfg_asked_with(true, Mode::Auto));
+        assert!(mfg_asked_with(true, Mode::Off));
+    }
+
+    #[test]
+    fn a_proxy_beside_vcrr_stands_the_builtin_down_unless_an_external_unlocker_loaded() {
+        assert!(proxy_stands_down_builtin(false, false));
+        assert!(!proxy_stands_down_builtin(false, true));
+        assert!(!proxy_stands_down_builtin(true, false));
+        assert!(!proxy_stands_down_builtin(true, true));
     }
 
     #[test]
@@ -867,25 +1043,69 @@ mod fg_choice_tests {
     }
 
     #[test]
-    fn is_system_path_classifies_the_system_dir_and_rejects_other_paths() {
-        assert!(is_system_path(
-            r"c:\windows\system32\winmm.dll",
-            r"c:\windows\system32"
-        ));
-        assert!(!is_system_path(
-            r"c:\games\vcrr\bin\winmm.dll",
-            r"c:\windows\system32"
-        ));
+    fn bin_plugin_host_files_picks_only_host_and_asi_plugins() {
+        let dir = std::env::temp_dir().join(format!("vcrr-bin-ph-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["SDL3.dll", "PluginHost.dll", "SampleMod.asi", "._foo.dll", "._foo.asi", "vcrr.exe"] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        let mut got = bin_plugin_host_files(&dir, "pluginhost.dll").expect("should detect beside-exe plugin host");
+        got.sort();
+        let names: Vec<String> = got.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, vec!["PluginHost.dll", "SampleMod.asi"]);
+        let mut all = read_dir_mods(dir.clone()).unwrap();
+        all.sort();
+        let names: Vec<_> = all.iter().map(|p| p.file_name().unwrap().to_str().unwrap()).collect();
+        assert_eq!(names, ["PluginHost.dll", "SDL3.dll", "SampleMod.asi"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn invalid_dll_load_restores_thread_error_mode() {
+        use windows_sys::Win32::System::Diagnostics::Debug::{
+            GetThreadErrorMode, SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX,
+        };
+
+        let dir = std::env::temp_dir().join(format!("vcrr-invalid-dll-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("invalid.dll");
+        std::fs::write(&path, b"not a PE image").unwrap();
+
+        let mode = unsafe { GetThreadErrorMode() };
+        let during = without_load_dialogs(|| Ok(unsafe { GetThreadErrorMode() })).unwrap();
+        assert_eq!(during, mode | SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
+        assert!(load_library(&path).is_err());
+        assert_eq!(unsafe { GetThreadErrorMode() }, mode);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn an_empty_system_directory_classifies_nothing_as_a_system_path() {
-        assert!(!is_system_path(r"c:\games\vcrr\bin\winmm.dll", ""));
+    fn beside_exe_plugin_host_defers_host_and_delegates_adjacent_asi() {
+        let plan = plan_mods_with(
+            [
+                vec![PathBuf::from(r"bin\mods\script_loader.dll")],
+                vec![PathBuf::from(r"bin\PluginHost.dll"), PathBuf::from(r"bin\SampleMod.asi")],
+            ],
+            Some("pluginhost.dll"),
+            |_| false,
+        );
+        assert!(plan.early.is_empty(), "beside-exe SampleMod.asi must not load early: {:?}", plan.early);
+        let mut loaded = Vec::new();
+        plan.late.load_with(|p| {
+            loaded.push(p.to_path_buf());
+            true
+        });
+        assert_eq!(
+            loaded,
+            vec![PathBuf::from(r"bin\mods\script_loader.dll"), PathBuf::from(r"bin\PluginHost.dll")]
+        );
     }
 
     #[test]
     fn mfg_candidates_falls_back_to_winmm_beside_exe() {
-        if vcrr_core::config::env_path("VCRR_MFG_UNLOCKER_DLL").is_some() {
+        if std::env::var_os("VCRR_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty()) {
             return;
         }
         let cands = mfg_candidates();

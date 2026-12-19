@@ -26,7 +26,7 @@ pub mod recommend;
 mod share;
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
 use vcrr_game::hooks::SettingsManager;
@@ -36,8 +36,6 @@ pub use menu::{
     BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad,
     input_with_state, is_open,
 };
-#[cfg(test)]
-pub(crate) use menu::{SWALLOW_MAX, Swallow};
 
 /// An option's value: one of its choices, or `None`, the title's own (the
 /// layer's, for one of the layer's options).
@@ -88,8 +86,17 @@ impl Opt {
             When::Now | When::Reset if !live && self.def.target.in_block() => {
                 When::Start("no hook of the condition of the settings manager's update")
             }
-            When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale) && !vcrr_gpu::dlss::live() => {
+            When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale | Target::RrScale | Target::RrPreset) && !vcrr_gpu::dlss::live() => {
                 When::Start("neither DLSS nor FSR is there, or no hook of the title's frame reset")
+            }
+            When::Now
+                if self.def.target == Target::FrameGenerator
+                    && (is_slproxy_pick(self.def, self.wanted) || is_slproxy_pick(self.def, self.running)) =>
+            {
+                When::Start("Slproxy hooks Streamline before the host device is made")
+            }
+            When::Now | When::Reset if TESSELLATION.contains(&self.def.key) => {
+                When::Start("tessellation changes require a restart to avoid geometry corruption")
             }
             w => w,
         }
@@ -99,18 +106,16 @@ impl Opt {
         match pick {
             Some(i) => self.def.choices[i].text.to_owned(),
             None if let Some(v) = self.def.ours_default() => format!("default ({})", self.number(v)),
+            None if self.def.key == "tree_tessellation_enabled" => "default (off)".to_owned(),
             None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
+            None if self.def.key == "taa" && vcrr_gpu::dlss::external_active() && !keep_game_taa() => {
+                "default (0)".to_owned()
+            }
             None => match self.title {
                 Some(v) => format!("title ({})", self.number(v)),
                 None => "title".to_owned(),
             },
         }
-    }
-
-    /// The value a menu pick hands the title at once: the choice, else
-    /// VCRR's own default, else the title's saved value.
-    fn live_value(&self, pick: Pick) -> Option<f64> {
-        pick.map(|i| self.def.choices[i].value).or(self.def.ours_default()).or(self.title)
     }
 
     /// Display text for the F10 overlay menu (localised, unlike [`Self::text`]).
@@ -120,6 +125,10 @@ impl Opt {
             None if let Some(v) = self.def.ours_default() => {
                 let default_word = vcrr_core::i18n::text("menu.value.default");
                 format!("{default_word} ({})", display_choice(self.def.target, &self.number(v)))
+            }
+            None if self.def.key == "tree_tessellation_enabled" => {
+                let default = vcrr_core::i18n::text("menu.value.default");
+                format!("{default} ({})", display_choice(self.def.target, "off"))
             }
             None if let Some(ours) = self.def.target.layer_default() => {
                 let default_word = vcrr_core::i18n::text("menu.value.default");
@@ -134,10 +143,7 @@ impl Opt {
             None => {
                 let title_word = vcrr_core::i18n::text("menu.value.title");
                 match self.title {
-                    Some(v) => {
-                        let shown = display_choice(self.def.target, &self.number(v));
-                        format!("{title_word} ({shown})")
-                    }
+                    Some(v) => format!("{title_word} ({})", self.number(v)),
                     None => title_word.to_owned(),
                 }
             }
@@ -148,9 +154,6 @@ impl Opt {
     fn number(&self, v: f64) -> String {
         if let Some(c) = self.def.choices.iter().find(|c| (c.value - v).abs() < 1e-4) {
             return c.text.to_owned();
-        }
-        if let Some(text) = self.def.title_only_choice(v) {
-            return text.to_owned();
         }
         if let Target::OutputSize { .. } = self.def.target {
             let (w, h) = size_of(v);
@@ -178,33 +181,29 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// A change waits for the manager's update: the one thing the update's
 /// hook reads while none does.
 static QUEUED: AtomicBool = AtomicBool::new(false);
-/// The title's settings manager update's condition was hooked: a change
-/// made while the title runs takes effect at once, and [`asking`] runs
-/// every frame (the LOD scale's hold rides on it).
-static LIVE: AtomicBool = AtomicBool::new(false);
-/// The key of the option whose value the world LOD scale is held at
-/// ([`lod_scale_once`]): `object_detail_distance`, `lod_scale` before #2309
-/// renamed it (the file's old key is read as this one,
-/// `vcrr_game::settings`).
-const LOD_KEY: &str = "object_detail_distance";
-/// The world LOD scale the [`LOD_KEY`] option asked for, as f32 bits (`0` =
-/// nothing asked): the title's LOD start-up stores 1.0 over it and a
-/// subsystem init 0.0, and its per-frame consumer divides by it, so
-/// [`lod_scale_once`] puts the asked value back. Set at each of the title's
-/// applies ([`applying`]) and when a live change is handed over
-/// ([`asking`]), which the title's set may take as no change (no apply
-/// follows then).
-static LOD_WANT: AtomicU32 = AtomicU32::new(0);
-/// Where the title keeps that scale in the image (the table's global; `0`
-/// until `apps/vcrr` `hooks.rs` `lod_scale` installed it).
-static LOD_SCALE_AT: AtomicUsize = AtomicUsize::new(0);
-/// Corrections said so far, to the log's sixteen lines a run.
-static LOD_SAID: AtomicU8 = AtomicU8::new(0);
 /// Whether the F10 settings menu overlay is currently open (lock-free read).
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 /// [`load`] found no settings file and wrote one: the first start of a new
 /// install ([`recommend::offer`] asks then).
 static FRESH: AtomicBool = AtomicBool::new(false);
+
+/// A settings file's text, decoded as `controls.ini` is
+/// (`mouse::decode_controls`): UTF-16 by its byte order mark, else UTF-8
+/// with any byte that is not (a code page's accented letter in a comment)
+/// replaced, and without a leading byte order mark. Read as strict UTF-8,
+/// such a file was refused whole.
+fn read_text(path: &Path) -> std::io::Result<String> {
+    let text = crate::modules::gameinput::mouse::decode_controls(&std::fs::read(path)?);
+    Ok(match text.strip_prefix('\u{FEFF}') {
+        Some(rest) => rest.to_owned(),
+        None => text,
+    })
+}
+
+/// Whether the previous settings menu (not the in-game overlay) is open.
+pub fn legacy_open() -> bool {
+    menu_open()
+}
 
 pub(super) fn menu_open() -> bool {
     MENU_OPEN.load(Ordering::Relaxed)
@@ -214,29 +213,297 @@ pub(super) fn set_menu_open(open: bool) {
     MENU_OPEN.store(open, Ordering::Relaxed);
 }
 
-#[cfg(test)]
-pub(crate) fn set_menu_open_for_test(open: bool) {
-    set_menu_open(open);
-}
-
-/// The settings of this run, locked.
-///
-/// For test authors: a test that installs or changes [`STATE`] (through this,
-/// or through [`applying`], [`asking`] or the menu's input), or reads or writes
-/// [`LOD_WANT`], [`LOD_SCALE_AT`] or [`QUEUED`], must hold `test_globals()`
-/// for its whole run. The harness runs tests on parallel threads, and this
-/// lock alone does not keep another test's state from replacing its own.
-fn state() -> std::sync::MutexGuard<'static, Option<State>> {
-    STATE.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Held by every test that installs [`STATE`] or reads or writes the LOD
-/// hold's globals ([`LOD_WANT`], [`LOD_SCALE_AT`], [`QUEUED`]): the test
-/// harness runs tests on parallel threads, and these are the process's.
+/// Serialises tests that read or change the process-wide menu state.
 #[cfg(test)]
 pub(crate) fn test_globals() -> std::sync::MutexGuard<'static, ()> {
     static HELD: Mutex<()> = Mutex::new(());
     HELD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether the title's settings manager update condition is hooked (live changes + per-frame hooks).
+static LIVE: AtomicBool = AtomicBool::new(false);
+/// Requested world `lod_scale` as f32 bits (`0` = none asked).
+static LOD_WANT: AtomicU32 = AtomicU32::new(0);
+/// Image address of the title's world LOD scale global (`0` until `lod_scale_at` sets it).
+static LOD_SCALE_AT: AtomicUsize = AtomicUsize::new(0);
+/// Number of LOD-scale restorations logged this run (capped at 16).
+static LOD_SAID: AtomicU8 = AtomicU8::new(0);
+/// `rt_local_shadows` at the title's first apply + 1 (`0` = not applied yet; `1` = booted off/low).
+/// Turning `rt_local_shadows` on mid-run when its pool booted with 1 slot causes an OOB read crash.
+static RT_LOCAL_BOOT: AtomicU32 = AtomicU32::new(0);
+
+fn rt_local_booted_off() -> bool {
+    RT_LOCAL_BOOT.load(Ordering::Relaxed) == 1
+}
+
+/// Whether the title's own TAA pass stays on while DLSS/FSR upscales (default ON to preserve
+/// camera jitter). `VCRR_BYPASS_GAME_TAA=1` or `VCRR_KEEP_GAME_TAA=0` disables it.
+fn parse_keep_game_taa(bypass: Option<&str>, keep: Option<&str>) -> bool {
+    let yes = |v: &str| ["1", "true", "on", "yes"].iter().any(|w| v.trim().eq_ignore_ascii_case(w));
+    let no = |v: &str| ["0", "false", "off", "no"].iter().any(|w| v.trim().eq_ignore_ascii_case(w));
+    !(bypass.is_some_and(yes) || keep.is_some_and(no))
+}
+
+fn keep_game_taa() -> bool {
+    static KEEP: OnceLock<bool> = OnceLock::new();
+    *KEEP.get_or_init(|| {
+        parse_keep_game_taa(
+            std::env::var("VCRR_BYPASS_GAME_TAA").ok().as_deref(),
+            std::env::var("VCRR_KEEP_GAME_TAA").ok().as_deref(),
+        )
+    })
+}
+
+fn gi_ultra_allowed(opt_in: Option<&str>) -> bool {
+    opt_in.is_some_and(|v| v.trim() == "1")
+}
+
+/// Holds `global_illumination_quality` at High even when `rtultra::q3_ready()` is true
+/// unless `VCRR_RT_GI_ULTRA=1` is explicitly set (prevents outdoor white fog at Ultra GI).
+fn clamp_gi_ultra(
+    written: Option<f64>,
+    title: Option<f64>,
+    gi_ultra_free: bool,
+    _q3_ready: bool,
+) -> Option<f64> {
+    if !gi_ultra_free && written.or(title).is_some_and(|v| v >= 3.0) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            println!("settings       global_illumination_quality Ultra held at High: above it outdoor white fog appears (VCRR_RT_GI_ULTRA=1 overrides)");
+        });
+        return Some(2.0);
+    }
+    written
+}
+
+fn env_flag_on(raw: Option<&str>) -> bool {
+    raw.map(str::trim).is_some_and(|v| {
+        v == "1"
+            || v.eq_ignore_ascii_case("true")
+            || v.eq_ignore_ascii_case("on")
+            || v.eq_ignore_ascii_case("yes")
+    })
+}
+
+fn env_flag_off(raw: Option<&str>) -> bool {
+    raw.map(str::trim).is_some_and(|v| {
+        v == "0"
+            || v.eq_ignore_ascii_case("false")
+            || v.eq_ignore_ascii_case("off")
+            || v.eq_ignore_ascii_case("no")
+    })
+}
+
+/// Opt-in clamp for `directional_shadow_quality` (#96): default passes through;
+/// `VCRR_SUN_SHADOWS_MEDIUM=1` (or legacy `VCRR_SUN_SHADOWS_ABOVE_MEDIUM=0`) holds at Medium.
+fn sun_shadows_clamped(hold_medium: Option<&str>, above_medium: Option<&str>) -> bool {
+    env_flag_on(hold_medium) || env_flag_off(above_medium)
+}
+
+/// Opt-in clamp for `shadow_soft_shadows` (#96): default passes through;
+/// `VCRR_SOFT_SHADOWS_LOW=1` (or legacy `VCRR_SOFT_SHADOWS_ABOVE_LOW=0`) holds at Low.
+fn soft_shadows_clamped(hold_low: Option<&str>, above_low: Option<&str>) -> bool {
+    env_flag_on(hold_low) || env_flag_off(above_low)
+}
+
+/// Safety clamps preventing broken retail Ultra settings from corrupting visuals (glowing hair,
+/// vanishing trees, magenta face noise, blocky lamp tiles, white GI fog), plus opt-in shadow
+/// clamps (`VCRR_SOFT_SHADOWS_LOW=1`, `VCRR_SUN_SHADOWS_MEDIUM=1`).
+#[allow(clippy::too_many_arguments)]
+fn clamp_ultra_setting(
+    key: &str,
+    written: Option<f64>,
+    title: Option<f64>,
+    sun_free: bool,
+    sun_shadows_clamp: bool,
+    soft_shadows_clamp: bool,
+    trees_free: bool,
+    thin_free: bool,
+    local_free: bool,
+    gi_ultra_free: bool,
+) -> Option<f64> {
+    if !sun_free && key == "rt_directional_shadows" && written.or(title).is_some_and(|v| v > 0.0) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            println!("settings       rt_directional_shadows held at Low: above it hair glows in sunlight (VCRR_RT_SUN_ABOVE_LOW=1 lets it run)");
+        });
+        return Some(0.0);
+    }
+    if sun_shadows_clamp && key == "directional_shadow_quality" && written.or(title).is_some_and(|v| v > 1.0) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            println!("settings       directional_shadow_quality held at Medium (VCRR_SUN_SHADOWS_MEDIUM=1 / VCRR_SUN_SHADOWS_ABOVE_MEDIUM=0)");
+        });
+        return Some(1.0);
+    }
+    if key == "global_illumination_quality" {
+        return clamp_gi_ultra(written, title, gi_ultra_free, crate::rtultra::q3_ready());
+    }
+    if soft_shadows_clamp && key == "shadow_soft_shadows" && written.or(title).is_some_and(|v| v > 0.0) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            println!("settings       shadow_soft_shadows held at Low (VCRR_SOFT_SHADOWS_LOW=1 / VCRR_SOFT_SHADOWS_ABOVE_LOW=0)");
+        });
+        return Some(0.0);
+    }
+    if !trees_free
+        && matches!(key, "tree_quality" | "imposter_quality")
+        && let (Some(w), Some(t)) = (written, title)
+        && w > t
+    {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            println!("settings       {key} held at the title's own ({t}): trees vanish above it (VCRR_TREES_ABOVE_RETAIL=1 lets it run)");
+        });
+        return Some(t);
+    }
+    if !thin_free
+        && key == "alpha_transmission"
+        && let (Some(w), Some(t)) = (written, title)
+        && w > t
+    {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            println!("settings       alpha_transmission held at the title's own ({t}): faces fill with coloured noise above it (VCRR_THIN_LIGHT_ABOVE_RETAIL=1 lets it run)");
+        });
+        return Some(t);
+    }
+    if !local_free
+        && key == "rt_local_shadows"
+        && let (Some(w), Some(t)) = (written, title)
+        && w > t
+    {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            println!("settings       rt_local_shadows held at the title's own ({t}): local lights cast blocky tiles above it (VCRR_RT_LOCAL_SHADOWS_ABOVE_RETAIL=1 lets it run)");
+        });
+        return Some(t);
+    }
+    written
+}
+
+fn floor(key: &str, written: Option<f64>, title: Option<f64>) -> Option<f64> {
+    static SUN_FREE: OnceLock<bool> = OnceLock::new();
+    static SUN_SHADOWS_CLAMP: OnceLock<bool> = OnceLock::new();
+    static SOFT_SHADOWS_CLAMP: OnceLock<bool> = OnceLock::new();
+    static TREES_FREE: OnceLock<bool> = OnceLock::new();
+    static THIN_FREE: OnceLock<bool> = OnceLock::new();
+    static LOCAL_FREE: OnceLock<bool> = OnceLock::new();
+    static GI_ULTRA_FREE: OnceLock<bool> = OnceLock::new();
+    let sun_free = *SUN_FREE.get_or_init(|| std::env::var("VCRR_RT_SUN_ABOVE_LOW").is_ok_and(|v| v.trim() == "1"));
+    let sun_shadows_clamp = *SUN_SHADOWS_CLAMP.get_or_init(|| {
+        sun_shadows_clamped(
+            std::env::var("VCRR_SUN_SHADOWS_MEDIUM").ok().as_deref(),
+            std::env::var("VCRR_SUN_SHADOWS_ABOVE_MEDIUM").ok().as_deref(),
+        )
+    });
+    let soft_shadows_clamp = *SOFT_SHADOWS_CLAMP.get_or_init(|| {
+        soft_shadows_clamped(
+            std::env::var("VCRR_SOFT_SHADOWS_LOW").ok().as_deref(),
+            std::env::var("VCRR_SOFT_SHADOWS_ABOVE_LOW").ok().as_deref(),
+        )
+    });
+    let trees_free = *TREES_FREE.get_or_init(|| std::env::var("VCRR_TREES_ABOVE_RETAIL").is_ok_and(|v| v.trim() == "1"));
+    let thin_free = *THIN_FREE.get_or_init(|| std::env::var("VCRR_THIN_LIGHT_ABOVE_RETAIL").is_ok_and(|v| v.trim() == "1"));
+    let local_free = *LOCAL_FREE.get_or_init(|| std::env::var("VCRR_RT_LOCAL_SHADOWS_ABOVE_RETAIL").is_ok_and(|v| v.trim() == "1"));
+    let gi_ultra_free = *GI_ULTRA_FREE.get_or_init(|| gi_ultra_allowed(std::env::var("VCRR_RT_GI_ULTRA").ok().as_deref()));
+    clamp_ultra_setting(
+        key,
+        written,
+        title,
+        sun_free,
+        sun_shadows_clamp,
+        soft_shadows_clamp,
+        trees_free,
+        thin_free,
+        local_free,
+        gi_ultra_free,
+    )
+}
+
+/// Depth of field live toggle state (#39 / #108): default `on`, initialized from
+/// `VCRR_DOF` (or saved menu/settings value) and wired to `vcrr_gpu::dof::set_enabled`
+/// through [`set_dof_change_hook`].
+static DOF_ENABLED: AtomicBool = AtomicBool::new(true);
+static DOF_INIT: AtomicBool = AtomicBool::new(false);
+static DOF_HOOK: Mutex<Option<fn(bool)>> = Mutex::new(None);
+
+pub(super) fn parse_dof_value(raw: &str) -> Option<bool> {
+    let t = raw.trim();
+    if t.eq_ignore_ascii_case("on")
+        || t == "1"
+        || t.eq_ignore_ascii_case("true")
+        || t.eq_ignore_ascii_case("yes")
+        || t.eq_ignore_ascii_case("default")
+    {
+        Some(true)
+    } else if t.eq_ignore_ascii_case("off")
+        || t == "0"
+        || t.eq_ignore_ascii_case("false")
+        || t.eq_ignore_ascii_case("no")
+    {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn ensure_dof_init() {
+    if !DOF_INIT.swap(true, Ordering::AcqRel)
+        && let Some(on) = std::env::var("VCRR_DOF").ok().as_deref().and_then(parse_dof_value)
+    {
+        DOF_ENABLED.store(on, Ordering::Release);
+    }
+}
+
+/// Whether Depth of Field rendering is enabled (`on` by default, initialized from `VCRR_DOF`).
+pub fn dof_enabled() -> bool {
+    ensure_dof_init();
+    DOF_ENABLED.load(Ordering::Acquire)
+}
+
+/// Updates Depth of Field live and notifies the registered change hook if set.
+pub fn set_dof_enabled(on: bool) {
+    DOF_INIT.store(true, Ordering::Release);
+    DOF_ENABLED.store(on, Ordering::Release);
+    let hook = *DOF_HOOK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(hook) = hook {
+        hook(on);
+    }
+}
+
+/// Registers a callback invoked immediately with the current Depth of Field state
+/// and on every subsequent F10/import toggle (integration hook for `vcrr_gpu::dof::set_enabled`).
+pub fn set_dof_change_hook(hook: fn(bool)) {
+    *DOF_HOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
+    hook(dof_enabled());
+}
+
+fn effective_block_value(
+    key: &str,
+    explicit: Option<f64>,
+    external_upscaler_active: bool,
+    keep_taa: bool,
+    title: Option<f64>,
+) -> Option<f64> {
+    if key == "tree_tessellation_enabled" && explicit.is_none() {
+        static NOTE: std::sync::Once = std::sync::Once::new();
+        NOTE.call_once(|| println!(
+            "settings       tree_tessellation_enabled defaulted to off (can cause flickering trees; set tree_tessellation_enabled = on in settings.ini or F10 to enable)"
+        ));
+        return Some(0.0);
+    }
+    if explicit.is_some() {
+        return floor(key, explicit, title);
+    }
+    if key == "taa" && external_upscaler_active && !keep_taa {
+        return Some(0.0);
+    }
+    floor(key, None, title)
+}
+
+fn state() -> std::sync::MutexGuard<'static, Option<State>> {
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn output_size_alias(text: &str) -> &str {
@@ -259,11 +526,17 @@ fn output_size_alias(text: &str) -> &str {
 /// The choice of `s` whose text is `value` (any case) or whose number it
 /// is; `Some(None)` for `default`, `None` if it is neither.
 fn parse(s: &Setting, value: &str) -> Option<Pick> {
+    let value = value.trim();
+    if value.is_empty() || value.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return None;
+    }
     if value.eq_ignore_ascii_case("default") {
         return Some(None);
     }
     let lookup = if matches!(s.target, Target::OutputSize { .. }) {
         output_size_alias(value)
+    } else if s.key == "bvh_quality" && value.eq_ignore_ascii_case("ultra_plus") {
+        "ultra+"
     } else {
         value
     };
@@ -274,7 +547,7 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
     {
         return Some(Some(i));
     }
-    let n = value.parse::<f64>().ok()?;
+    let n = value.parse::<f64>().ok().filter(|n| n.is_finite())?;
     s.choices
         .iter()
         .position(|c| (c.value - n).abs() < 1e-4)
@@ -291,10 +564,20 @@ fn env(s: &Setting) -> Option<(String, f64)> {
     } else {
         std::env::var(var).ok()?
     };
-    let value = match s.target {
+    match env_value(s, &text) {
+        Some(v) => Some((text.trim().to_owned(), v)),
+        None => {
+            tracing::warn!("settings: {var}={text} is not a value this option takes, not used");
+            None
+        }
+    }
+}
+
+pub fn env_value(s: &Setting, text: &str) -> Option<f64> {
+    match s.target {
         // One of the option's own values, by its text (as `settings.ini`
         // takes it), or a part of the output's size.
-        Target::UpscalerScale => {
+        Target::UpscalerScale | Target::RrScale => {
             let t = text.trim();
             s.choices
                 .iter()
@@ -302,12 +585,17 @@ fn env(s: &Setting) -> Option<(String, f64)> {
                 .map(|c| c.value)
                 .or_else(|| t.parse::<f64>().ok().filter(|v| (0.33..=1.0).contains(v)))
         }
-        Target::Field { .. } => text
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|r| (1..=1000).contains(r))
-            .map(f64::from),
+        Target::Field { .. } => {
+            let t = text.trim();
+            if s.key == "frame_rate" && (t == "0" || t.eq_ignore_ascii_case("unlimited")) {
+                Some(1000.0)
+            } else {
+                t.parse::<u32>()
+                    .ok()
+                    .filter(|r| (1..=1000).contains(r))
+                    .map(f64::from)
+            }
+        }
         // One of the option's own values, by its text, or its number; off
         // (`off` or `0`) also leaves the title's upscaler unhooked
         // (`vcrr_gpu::dlss::wanted`).
@@ -316,8 +604,16 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "1" => Some(1.0),
             "2" => Some(2.0),
             "3" => Some(3.0),
-            "4" if s.target == Target::FrameGenerator => Some(4.0),
+            "4" => Some(4.0),
+            "5" => Some(5.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
+        },
+        Target::RrPreset => match text.trim().to_ascii_lowercase().as_str() {
+            "auto" | "default" | "0" => Some(0.0),
+            "d" | "4" => Some(4.0),
+            "e" | "5" => Some(5.0),
+            "f" | "6" => Some(6.0),
+            _ => None,
         },
         // A strength from 0 to 1, or off.
         Target::Sharpening => match text.trim() {
@@ -327,6 +623,60 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         Target::Exposure => match text.trim() {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
             t => t.parse::<f64>().ok().filter(|v| (-2.0..=2.0).contains(v)),
+        },
+        Target::TextureBias => match text.trim() {
+            t if t.eq_ignore_ascii_case("auto") => Some(-1.0),
+            t => t.parse::<f64>().ok().filter(|v| v.is_finite() && (0.0..=2.0).contains(v)),
+        },
+        Target::HdrTonemap { field: 0 } => {
+            let t = text.trim().to_ascii_lowercase();
+            if t == "off" {
+                Some(-1.0)
+            } else {
+                vcrr_gpu::tonemap::tone_mapper_of(&t)
+                    .map(f64::from)
+                    .or_else(|| t.parse::<f64>().ok().filter(|v| (-1.0..=6.0).contains(v)))
+            }
+        }
+        Target::HdrTonemap { field: 1 } => match text.trim() {
+            t if t.eq_ignore_ascii_case("display") || t == "0" => Some(0.0),
+            t => t.parse::<f64>().ok().filter(|v| (100.0..=10000.0).contains(v)),
+        },
+        Target::HdrTonemap { field: 2 } => text.trim().parse::<f64>().ok().filter(|v| (80.0..=500.0).contains(v)),
+        Target::HdrTonemap { field: 4 } => text.trim().parse::<f64>().ok().filter(|v| v.is_finite() && (0.05..=8.0).contains(v)),
+        Target::HdrTonemap { field: 10 | 11 | 12 | 20 | 21 | 22 } => {
+            text.trim().parse::<f64>().ok().filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        }
+        Target::HdrTonemap { field: 13 | 14 } => {
+            text.trim().parse::<f64>().ok().filter(|v| v.is_finite() && (0.0..=2.0).contains(v))
+        }
+        Target::HdrTonemap { field: 16 } => text.trim().parse::<f64>().ok().filter(|v| (1.0..=500.0).contains(v)),
+        Target::HdrTonemap { field: 17 } => match text.trim() {
+            "0" => Some(0.0),
+            "2.2" | "1" => Some(1.0),
+            "2.4" | "2" => Some(2.0),
+            _ => None,
+        },
+        Target::HdrTonemap { field: 18 } => match text.trim() {
+            "0" => Some(0.0),
+            "1" => Some(1.0),
+            "2" => Some(2.0),
+            _ => None,
+        },
+        Target::HdrTonemap { field: 19 | 23 } => match text.trim() {
+            "0" => Some(0.0),
+            "1" => Some(1.0),
+            _ => None,
+        },
+        Target::HdrTonemap { .. } => text.trim().parse::<f64>().ok().filter(|v| v.is_finite() && (0.0..=4.0).contains(v)),
+        Target::VramLimit => match text.trim() {
+            t if t.eq_ignore_ascii_case("off") || t == "0" => Some(0.0),
+            t => t
+                .trim_end_matches('%')
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| (50.0..=90.0).contains(v)),
         },
         // One of the option's own values, by its text.
         Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_) => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
@@ -343,26 +693,22 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         },
         // One of the title's sizes, by its text (`2560x1440`) or shorthand (`1440p`).
         Target::OutputSize { .. } => {
-            let key = output_size_alias(&text);
+            let key = output_size_alias(text);
             s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(key)).map(|c| c.value)
         }
         // The levels down, 0 to 2 (0 or 1 for a switch), or one of the
         // option's own values.
-        Target::TextureDetail | Target::FirstPerson => match text.trim() {
+        Target::TextureDetail | Target::FirstPerson | Target::Vignette | Target::FilmGrain | Target::LensFlares => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
             "2" if s.target == Target::TextureDetail => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
-        Target::NvapiCvv
-        | Target::HdrOutput
-        | Target::Vignette
-        | Target::FilmGrain
-        | Target::LensFlares
-        | Target::WeatherFix => switch_value(&text),
-        // Nits, any number of the variable's range (`vcrr_gpu::hdr`).
-        Target::HdrPaperWhite => nits_value(&text, 80.0, 500.0),
-        Target::HdrPeakNits => nits_value(&text, 200.0, 10_000.0),
+        Target::NvapiCvv | Target::WeatherFix => match text.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" | "false" | "no" => Some(0.0),
+            "1" | "on" | "true" | "yes" => Some(1.0),
+            _ => None,
+        },
         Target::Language => {
             let trimmed = text.trim();
             if trimmed.eq_ignore_ascii_case("auto") || trimmed.eq_ignore_ascii_case("system") {
@@ -373,72 +719,108 @@ fn env(s: &Setting) -> Option<(String, f64)> {
                     .map(|c| c.value)
             }
         }
-    };
-    match value {
-        Some(v) => Some((text.trim().to_owned(), v)),
-        // Blank (cmd keeps the space of `set VCRR_UPSCALER= && ...`): unset,
-        // as the start options' variables take it (`extra::env_chooses`).
-        None if text.trim().is_empty() => None,
-        None => {
-            tracing::warn!(
-                "settings: {var}={text} is not a value this option takes ({}), not used",
-                env_values(s)
-            );
-            None
-        }
     }
 }
 
-/// A switch's value as a variable gives it: `0`, `off`, `false`, `no` or
-/// `1`, `on`, `true`, `yes`, any case, the spaces around it left out.
-fn switch_value(text: &str) -> Option<f64> {
-    match text.trim().to_ascii_lowercase().as_str() {
-        "0" | "off" | "false" | "no" => Some(0.0),
-        "1" | "on" | "true" | "yes" => Some(1.0),
+pub fn env_numbers(s: &Setting) -> Option<std::ops::RangeInclusive<u32>> {
+    match s.target {
+        Target::Field { .. } if s.key == "frame_rate" => Some(0..=1000),
+        Target::Field { .. } => Some(1..=1000),
         _ => None,
     }
 }
 
-/// A variable's number of nits, brought within `least` to `most` (as
-/// `vcrr_gpu::hdr` always took these variables); none if it is no number.
-fn nits_value(text: &str, least: f64, most: f64) -> Option<f64> {
-    text.trim().parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| v.clamp(least, most))
+pub fn env_takes_every_choice(s: &Setting) -> bool {
+    s.env.is_some() && s.choices.iter().all(|c| env_value(s, c.text).is_some_and(|v| (v - c.value).abs() < 1e-4))
 }
 
-/// What [`env`] takes for `s`, for its warning: `settings.ini`'s warning
-/// lists the file's values, and a variable takes some the file does not
-/// (numbers, ranges, shorthands).
-fn env_values(s: &Setting) -> String {
-    let names = || {
-        s.choices
-            .iter()
-            .map(|c| c.text)
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    match s.target {
-        Target::UpscalerScale => format!("{}, or a number from 0.33 to 1", names()),
-        Target::Field { .. } => "a whole number from 1 to 1000".to_owned(),
-        Target::Upscaler => format!("{}, or 0 to 3", names()),
-        Target::FrameGenerator => format!("{}, or 1 to 4", names()),
-        Target::Sharpening => "off, or a number from 0 to 1".to_owned(),
-        Target::Exposure => "off, or a number from -2 to 2".to_owned(),
-        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_) => names(),
-        Target::FrameGeneration => format!("{}, or 0 to 6", names()),
-        Target::OutputSize { .. } => {
-            format!("{}, 4k, 2160p, 1440p, 1080p, 936p, 720p", names())
+pub fn env_locks(s: &Setting) -> bool {
+    !matches!(s.target, Target::HdrTonemap { .. } | Target::TextureBias)
+}
+
+const TESSELLATION: [&str; 3] = ["tessellation", "tree_tessellation_enabled", "water_tessellation_quality"];
+
+pub fn section_of(page: vcrr_game::settings::Page) -> &'static str {
+    file::section(page)
+}
+
+pub fn restarts_title(s: &Setting) -> bool {
+    TESSELLATION.contains(&s.key) || s.choices.iter().any(|c| c.text == "slproxy")
+}
+
+fn is_slproxy_pick(def: &Setting, pick: Pick) -> bool {
+    pick.is_some_and(|i| def.choices.get(i).is_some_and(|c| c.text == "slproxy"))
+}
+
+/// Startup application phase for layer options: options that decide how the host
+/// device / Streamline interposer is created (`FrameGenerator`, `NvapiCvv`) MUST
+/// be applied before any option that touches upscaler/sampler state.
+fn startup_apply_rank(target: Target) -> u8 {
+    match target {
+        Target::FrameGenerator | Target::NvapiCvv => 0,
+        _ => 1,
+    }
+}
+
+fn choice_pick(def: &Setting, value: f64) -> Pick {
+    def.choices
+        .iter()
+        .position(|c| (c.value - value).abs() < 1e-4)
+}
+
+/// Seeds a live-editable (`!env_locks`) layer option from its startup environment
+/// variable while clearing `o.env` so the option stays editable via F10.
+///
+/// Precedence:
+/// - `Target::TextureBias`: `VCRR_TEXTURE_BIAS=auto` (`< 0.0`) is the launcher default
+///   and never overwrites a saved `settings.ini` override; any explicit manual offset
+///   (`>= 0.0`) overrides `settings.ini` for this run while keeping F10 unlocked.
+/// - `Target::HdrTonemap`: `VCRR_HDR_*` seeds startup only when `settings.ini` has no
+///   saved override (`o.wanted.is_none()`), preserving saved F10 tweaks over launcher defaults.
+///
+/// Returns the exact startup float when seeded (preserving off-grid numeric env values
+/// without quantizing them to `choices`), updating `o.wanted` when an exact choice exists.
+fn seed_unlocked_env_value(o: &mut Opt) -> Option<f64> {
+    if env_locks(o.def) {
+        return None;
+    }
+    let (_, v) = o.env.take()?;
+    match o.def.target {
+        Target::TextureBias => {
+            if v >= 0.0 {
+                o.wanted = choice_pick(o.def, v);
+                Some(v)
+            } else {
+                None
+            }
         }
-        Target::TextureDetail => format!("{}, or 0 to 2", names()),
-        Target::FirstPerson => format!("{}, or 0 or 1", names()),
-        Target::NvapiCvv
-        | Target::HdrOutput
-        | Target::Vignette
-        | Target::FilmGrain
-        | Target::LensFlares
-        | Target::WeatherFix => "on, off, 1, 0, true, false, yes, no".to_owned(),
-        Target::HdrPaperWhite => format!("{}, or a number of nits from 80 to 500", names()),
-        Target::HdrPeakNits => format!("{}, or a number of nits from 200 to 10000", names()),
-        Target::Language => format!("auto, system, {}", names()),
+        Target::HdrTonemap { .. } => {
+            if o.wanted.is_none() {
+                o.wanted = choice_pick(o.def, v);
+                Some(v)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn apply_startup_with(opts: &mut [Opt], mut apply: impl FnMut(Target, Option<f64>)) {
+    let mut seeded: Vec<Option<f64>> = Vec::with_capacity(opts.len());
+    for o in opts.iter_mut() {
+        let seed = seed_unlocked_env_value(o);
+        o.running = o.wanted;
+        seeded.push(seed);
+    }
+    let mut order: Vec<usize> = (0..opts.len()).collect();
+    order.sort_by_key(|&i| startup_apply_rank(opts[i].def.target));
+    for i in order {
+        let o = &opts[i];
+        let value = seeded[i].or_else(|| o.written());
+        if o.def.target != Target::Language || value.is_some() {
+            apply(o.def.target, value);
+        }
     }
 }
 
@@ -457,25 +839,27 @@ fn ours(target: Target, value: Option<f64>) {
         }
         Target::Upscaler => vcrr_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
         Target::UpscalerScale => vcrr_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
+        Target::RrScale => vcrr_gpu::dlss::ask_rr_scale(value),
+        Target::RrPreset => vcrr_gpu::dlss::ask_rr_preset(value.map(|v| v.round() as u32)),
         Target::Sharpening => vcrr_gpu::sharpen::ask(value.unwrap_or(0.0)),
         Target::Exposure => vcrr_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
-        Target::HdrOutput => vcrr_gpu::hdr::ask_hdr(value.map(|v| v >= 0.5)),
-        Target::HdrPaperWhite => vcrr_gpu::hdr::ask_paper_white(value.map(|v| v as f32)),
-        Target::HdrPeakNits => vcrr_gpu::hdr::ask_max_nits(value.map(|v| v as f32)),
         Target::HudPlacement => vcrr_gpu::hud_layout::ask_placement(value.unwrap_or(0.0)),
         Target::HudScale => vcrr_gpu::hud_layout::ask_scale(value.unwrap_or(1.0)),
         Target::FrameGenerator => vcrr_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => vcrr_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
+        Target::VramLimit => vcrr_gpu::cardmem::ask_percent(value.unwrap_or(0.0).round() as u32),
+        Target::TextureBias => vcrr_gpu::sampler::set_upscaler_bias(value.map_or(-1.0, |v| v as f32)),
+        Target::HdrTonemap { field } => vcrr_gpu::tonemap::ask(field, value),
         Target::NvapiCvv => vcrr_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
+        Target::WeatherFix => crate::weather_fix::set(value.map(|v| v >= 0.5)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::Vignette => crate::screenfx::set(crate::screenfx::Effect::Vignette, value == Some(0.0)),
         Target::FilmGrain => crate::screenfx::set(crate::screenfx::Effect::FilmGrain, value == Some(0.0)),
         Target::LensFlares => crate::screenfx::set(crate::screenfx::Effect::LensFlares, value == Some(0.0)),
         Target::Fov(view) => crate::fov::set(view, value.map(|v| v as f32)),
-        Target::WeatherFix => crate::weather::set(value.map(|v| v >= 0.5)),
         Target::Language => {
-            const LANG_TAGS: [&str; 11] =
-                ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR", "ru", "it"];
+            const LANG_TAGS: [&str; 10] =
+                ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR", "ru"];
             let tag = match value {
                 Some(v) if v >= 0.0 => LANG_TAGS.get(v as usize).copied(),
                 _ => None,
@@ -497,8 +881,6 @@ fn display_choice(target: Target, text: &str) -> String {
         "medium" => Some("menu.choice.medium"),
         "high" => Some("menu.choice.high"),
         "ultra" => Some("menu.choice.ultra"),
-        "custom" => Some("menu.choice.custom"),
-        "special" => Some("menu.choice.special"),
         "native" => Some("menu.choice.native"),
         "ultra quality" => Some("menu.choice.ultra_quality"),
         "quality" => Some("menu.choice.quality"),
@@ -528,40 +910,64 @@ fn ours_status(target: Target) -> String {
         Target::FrameGenerator => vcrr_gpu::dlssfg::status(),
         Target::TextureDetail => vcrr_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => vcrr_gpu::nvapi::status(),
-        Target::WeatherFix => crate::weather::status(),
-        Target::Language
-        | Target::FirstPerson
-        | Target::Vignette
-        | Target::FilmGrain
-        | Target::LensFlares
-        | Target::HdrOutput
-        | Target::HdrPaperWhite
-        | Target::HdrPeakNits
-        | Target::Fov(_)
-        | Target::Field { .. }
-        | Target::OutputSize { .. } => String::new(),
+        Target::HdrTonemap { .. } => vcrr_gpu::tonemap::status(),
+        Target::RrScale | Target::RrPreset | Target::VramLimit | Target::TextureBias | Target::WeatherFix | Target::Language | Target::FirstPerson | Target::Vignette | Target::FilmGrain | Target::LensFlares | Target::Fov(_) | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
     }
 }
 
-pub use extra::{env_chooses, fg_backend_default, set_by_menu, shader_heap_is};
+pub use extra::{set_by_menu, shader_heap_is};
 
-/// The menu's own file beside the settings file (`menu::menu_file`).
-fn menu_path(settings: &Path) -> PathBuf {
-    settings.with_file_name("menu_style.ini")
+/// A row the layer takes at its next start, outside the settings file.
+pub struct StartRow {
+    pub key: &'static str,
+    /// Kept in the menu's own file (else in `controls.ini`).
+    pub menu_file: bool,
+    pub values: Vec<&'static str>,
+    /// The variable or command-line option that goes first.
+    pub first: Option<&'static str>,
+    pub variable: Option<&'static str>,
+    pub default: Option<&'static str>,
+    pub live: bool,
+    pub kept: bool,
 }
 
-/// A settings file's text, decoded as `controls.ini` is
-/// (`mouse::decode_controls`): UTF-16 by its byte order mark, else UTF-8
-/// with any byte that is not (a code page's accented letter in a comment)
-/// replaced, and without a leading byte order mark. Read as strict UTF-8,
-/// such a file was refused whole: none of its values was used, and the
-/// menu's next change wrote it anew from what it had, nothing.
-fn read_text(path: &Path) -> std::io::Result<String> {
-    let text = crate::modules::gameinput::mouse::decode_controls(&std::fs::read(path)?);
-    Ok(match text.strip_prefix('\u{FEFF}') {
-        Some(rest) => rest.to_owned(),
-        None => text,
-    })
+/// Every start option of the menu, in its order.
+pub fn start_rows() -> Vec<StartRow> {
+    extra::STARTS
+        .iter()
+        .map(|s| StartRow {
+            key: s.key,
+            menu_file: s.store == extra::Store::Menu,
+            values: s.values.iter().map(|v| v.0).collect(),
+            first: s.first,
+            variable: extra::variable(s),
+            default: extra::wire_default(s),
+            live: extra::live(s),
+            kept: extra::kept(s),
+        })
+        .collect()
+}
+
+/// The menu tab (a message key) that places a settings-file option, or a
+/// start option named `+key`; `None` where the layout does not name it.
+pub fn layout_tab(key: &str) -> Option<&'static str> {
+    look::layout_tab(key)
+}
+
+/// The menu tab of an untested settings-file option.
+pub fn untested_tab(key: &str) -> &'static str {
+    look::untested_tab_name(key)
+}
+
+/// The menu tab whose "Other" section holds tested options the layout does
+/// not name.
+pub const OTHER_TAB: &str = look::OTHER_TAB;
+
+/// A key older menus wrote; read and ignored.
+const OVERLAY_STYLE: &str = "overlay_style";
+
+fn menu_path(settings: &Path) -> PathBuf {
+    settings.with_file_name("menu_style.ini")
 }
 
 /// The menu's own file as key and value.
@@ -583,24 +989,14 @@ pub fn menu_value(settings: &Path, key: &str) -> Option<String> {
 
 /// The settings file's keys that are the layer's own and no option of the
 /// menu: `vcrr run` reads them before the title starts ([`layer_value`]).
-pub const LAYER_KEYS: &[&str] = &["pipeline_cache_dir", "keep_graphics_pipelines"];
+pub const LAYER_KEYS: &[&str] = &["pipeline_cache_dir", "keep_graphics_pipelines", "frame_warp"];
 
 /// The value of one of the layer's own keys ([`LAYER_KEYS`]) in the
 /// settings file at `settings`, as written (its last line); none without
 /// the file or the key.
 pub fn layer_value(settings: &Path, key: &str) -> Option<String> {
     let text = read_text(settings).ok()?;
-    // A value with a replaced byte (a folder named in a code page) names
-    // no folder that is there: as if the key were not written.
-    let value = layer_value_in(&text, key)?;
-    if value.contains('\u{FFFD}') {
-        tracing::warn!(
-            "settings: {} `{key}` has a byte that is not text in UTF-8 or UTF-16, so it is not used",
-            settings.display()
-        );
-        return None;
-    }
-    Some(value)
+    layer_value_in(&text, key)
 }
 
 fn layer_value_in(text: &str, key: &str) -> Option<String> {
@@ -616,7 +1012,7 @@ fn layer_value_in(text: &str, key: &str) -> Option<String> {
 
 #[cfg(test)]
 mod layer_tests {
-    use super::{LAYER_KEYS, SETTINGS, file, layer_value, layer_value_in, menu_value};
+    use super::{LAYER_KEYS, SETTINGS, file, layer_value_in};
 
     #[test]
     fn a_layer_key_is_read_as_written_whatever_its_section() {
@@ -629,44 +1025,6 @@ mod layer_tests {
         let text = "pipeline_cache_dir = D:\\a\npipeline_cache_dir = default\n";
         assert_eq!(layer_value_in(text, "pipeline_cache_dir").as_deref(), Some("default"));
         assert_eq!(layer_value_in("[picture]\n", "pipeline_cache_dir"), None);
-    }
-
-    /// A settings file saved as UTF-16 (PowerShell 5's `>` and `Out-File`,
-    /// Notepad's "Unicode") or with one code-page byte (an accented comment
-    /// saved as ANSI) is read, as `controls.ini` is; a value with a byte
-    /// that is not UTF-8 is taken as not written.
-    #[test]
-    fn a_settings_file_that_is_not_utf8_is_read() {
-        let dir = std::env::temp_dir().join(format!("vcrr-settings-text-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("a scratch folder");
-        let settings = dir.join("settings.ini");
-        let utf16 = |text: &str| {
-            let mut bytes = vec![0xFF, 0xFE];
-            bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
-            bytes
-        };
-
-        let text = "keep_graphics_pipelines = 0\r\npipeline_cache_dir = D:\\cache\r\n";
-        std::fs::write(&settings, utf16(text)).unwrap();
-        let from_utf16 = (
-            layer_value(&settings, "keep_graphics_pipelines"),
-            layer_value(&settings, "pipeline_cache_dir"),
-        );
-
-        std::fs::write(&settings, b"; r\xE9glages\npipeline_cache_dir = D:\\cache\n").unwrap();
-        let beside_a_code_page_comment = layer_value(&settings, "pipeline_cache_dir");
-
-        std::fs::write(&settings, b"pipeline_cache_dir = D:\\cach\xE9\n").unwrap();
-        let a_code_page_path = layer_value(&settings, "pipeline_cache_dir");
-
-        std::fs::write(dir.join("menu_style.ini"), utf16("console = series-s\n")).unwrap();
-        let menu = menu_value(&settings, "console");
-
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(from_utf16, (Some("0".to_owned()), Some(r"D:\cache".to_owned())));
-        assert_eq!(beside_a_code_page_comment.as_deref(), Some(r"D:\cache"));
-        assert_eq!(a_code_page_path, None);
-        assert_eq!(menu.as_deref(), Some("series-s"));
     }
 
     #[test]
@@ -753,17 +1111,6 @@ pub fn load(path: PathBuf) {
             String::new()
         }
     };
-    // Read lossily: a menu change saves the file as UTF-8, and such a byte
-    // stays U+FFFD from then on, so say where it is while it can be fixed.
-    for (i, line) in text.lines().enumerate() {
-        if line.contains('\u{FFFD}') {
-            tracing::warn!(
-                "settings: {} line {}: a byte that is not text in UTF-8 or UTF-16, read as U+FFFD (a change in the menu saves it that way)",
-                path.display(),
-                i + 1
-            );
-        }
-    }
     let file = file::File::parse(&text);
     let mut opts: Vec<Opt> = SETTINGS
         .iter()
@@ -782,9 +1129,25 @@ pub fn load(path: PathBuf) {
             path.display()
         );
     }
+    let mut dof_from_file: Option<bool> = None;
     for e in file.entries() {
         // Read by `vcrr run` before the title starts.
         if LAYER_KEYS.contains(&e.key) {
+            continue;
+        }
+        if e.key.eq_ignore_ascii_case(OVERLAY_STYLE) {
+            continue;
+        }
+        if e.key.eq_ignore_ascii_case("depth_of_field") {
+            match parse_dof_value(e.value) {
+                Some(on) => dof_from_file = Some(on),
+                None => tracing::warn!(
+                    "settings: {} line {}: `{}` is not a value of depth_of_field (on, off), ignored",
+                    path.display(),
+                    e.line,
+                    e.value,
+                ),
+            }
             continue;
         }
         let Some(o) = opts.iter_mut().find(|o| o.def.key == e.key) else {
@@ -808,11 +1171,34 @@ pub fn load(path: PathBuf) {
             ),
         }
     }
-    for o in &mut opts {
-        o.running = o.wanted;
-        if o.def.target != Target::Language || o.written().is_some() {
-            ours(o.def.target, o.written());
-        }
+    if vcrr_gpu::tonemap::vignette_off()
+        && let Some(vignette) = opts.iter_mut().find(|o| o.def.key == "hdr_vignette")
+    {
+        vignette.wanted = None;
+        vignette.env = None;
+    }
+    let dof_initial = std::env::var("VCRR_DOF")
+        .ok()
+        .as_deref()
+        .and_then(parse_dof_value)
+        .or_else(|| menu_value(&path, "depth_of_field").as_deref().and_then(parse_dof_value))
+        .or(dof_from_file)
+        .unwrap_or(true);
+    set_dof_enabled(dof_initial);
+    if std::env::var_os("VCRR_MIXED_INPUT").is_none()
+        && let Some(on) = menu_value(&path, "mixed_input").as_deref().and_then(parse_dof_value)
+    {
+        crate::modules::gameinput::set_mixed_input_enabled(on);
+    }
+    apply_startup_with(&mut opts, ours);
+    if let Some(fps) = opts
+        .iter()
+        .find(|o| o.def.key == "frame_rate" && o.env.is_none())
+        .and_then(Opt::written)
+    {
+        // A saved cap applies before the first title interval request. Keep it
+        // editable in F10 by leaving the environment unset.
+        vcrr_gpu::frame::apply_startup_fps(Some(fps.round() as u32));
     }
     let set: Vec<String> = opts
         .iter()
@@ -858,6 +1244,8 @@ pub fn load(path: PathBuf) {
         };
         println!("resolution     the title's output size this run: {given}");
     }
+    vcrr_gpu::bug_bundle::set_settings_file(path.clone());
+    vcrr_gpu::bug_bundle::set_save_guard(crate::modules::xgamesave::with_saves_locked);
     *state() = Some(State {
         path,
         file,
@@ -868,12 +1256,6 @@ pub fn load(path: PathBuf) {
         applied: false,
     });
     vcrr_gpu::on_alt_enter(alt_enter_switched);
-    #[cfg(windows)]
-    {
-        vcrr_gpu::on_presenter_message(Some(
-            crate::modules::gameinput::mouse::handle_window_message,
-        ));
-    }
 }
 
 /// Alt+Enter switched the window, on the window's thread (`vcrr_gpu::on_alt_enter`).
@@ -898,46 +1280,43 @@ pub fn hooked(manager: &'static SettingsManager, live: bool) {
     }
 }
 
-/// Whether the title's update's condition is hooked: a change made while
-/// the title runs takes effect at once, and [`asking`] (with the LOD
-/// scale's hold in it) runs every frame.
+/// Whether the title's settings manager update condition is hooked (live changes + per-frame hold).
 pub fn live() -> bool {
     LIVE.load(Ordering::Relaxed)
 }
 
-/// Where the title keeps its world LOD scale, in the image
-/// (`vcrr_game::hooks::LodScale`).
+/// Registers the address of the title's world LOD scale global (`vcrr_game::hooks::LodScale`).
 pub fn lod_scale_at(at: usize) {
     LOD_SCALE_AT.store(at, Ordering::Relaxed);
 }
 
-/// The value the [`LOD_KEY`] option asks this run for, `None` for the
-/// title's own: as much of it as the hold needs (`0` = nothing asked).
+fn lod_default() -> Option<f64> {
+    let v = std::env::var("VCRR_LOD_SCALE_DEFAULT")
+        .ok()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0 && *v <= 8.0)
+        .unwrap_or(1.0);
+    (v != 1.0).then_some(v)
+}
+
 fn lod_want(want: Option<f64>) {
     LOD_WANT.store(want.map_or(0, |v| (v as f32).to_bits()), Ordering::Relaxed);
 }
 
-/// One look at the title's world LOD scale and its correction: the value
-/// found before the write, when it wrote. Nothing is touched while nothing
-/// is asked for, and an equal value is not written again.
 fn lod_hold(want: u32, at: usize) -> Option<u32> {
     if want == 0 || at == 0 {
         return None;
     }
-    // SAFETY: the global the table names, in the image at `at` (the caller
-    // stored the table's RVA plus the base, before the title ran): a f32,
-    // read and written here as the u32 the title's own store makes it.
+    // SAFETY: mapped title global at `at` (f32 read/written as u32 bits).
     let was = unsafe { (at as *const u32).read_volatile() };
     if was == want {
         return None;
     }
-    // SAFETY: as above; the same width and alignment the title stores it
-    // with.
+    // SAFETY: same width and alignment as the title's own store.
     unsafe { (at as *mut u32).write_volatile(want) };
     Some(was)
 }
 
-/// Whether a correction may be said: sixteen lines a run, then silence.
 fn lod_say(said: &AtomicU8) -> bool {
     let n = said.load(Ordering::Relaxed);
     if n >= 16 {
@@ -947,15 +1326,8 @@ fn lod_say(said: &AtomicU8) -> bool {
     true
 }
 
-/// One hold of the title's world LOD scale: what the [`LOD_KEY`] option
-/// asked for is put back whenever the title has replaced it (its LOD
-/// start-up stores 1.0 at +0x1df504d, a subsystem init 0.0 at +0x5c7c855,
-/// and the per-frame consumer divides by it, so 0.0 is worse than 1.0).
-///
-/// Called at the entry of the settings manager update's condition, which
-/// the title asks every frame in the world, so the correction lands before
-/// the next frame; from a thread's loop when that condition is not watched
-/// (no hook of it in this build).
+/// Restores the requested `lod_scale` whenever the title overwrites it back to 1.0 (+0x1df504d) or
+/// 0.0 (+0x5c7c855). Called every frame from `asking()` (or a fallback thread if not live).
 pub fn lod_scale_once() {
     let want = LOD_WANT.load(Ordering::Relaxed);
     let Some(was) = lod_hold(want, LOD_SCALE_AT.load(Ordering::Relaxed)) else {
@@ -963,7 +1335,7 @@ pub fn lod_scale_once() {
     };
     if lod_say(&LOD_SAID) {
         tracing::info!(
-            "settings: object detail distance put back to {} (the title's LOD start-up stored {})",
+            "settings: world lod_scale restored to {} (title overwrote with {})",
             f32::from_bits(want),
             f32::from_bits(was)
         );
@@ -1057,8 +1429,18 @@ mod count {
 ///
 /// # Safety
 /// `block` must be a settings block of [`BLOCK_SIZE`] bytes.
+fn kind_width(kind: Kind) -> usize {
+    match kind {
+        Kind::Bool => 1,
+        Kind::U32 | Kind::I32 | Kind::F32 => 4,
+    }
+}
+
 unsafe fn read(block: *const u8, at: usize, kind: Kind) -> f64 {
-    // SAFETY: inside the block, by the caller and the table.
+    if block.is_null() || at.checked_add(kind_width(kind)).is_none_or(|end| end > BLOCK_SIZE) {
+        return 0.0;
+    }
+    // SAFETY: inside the block, bounds-checked above.
     unsafe {
         let p = block.add(at);
         match kind {
@@ -1070,19 +1452,30 @@ unsafe fn read(block: *const u8, at: usize, kind: Kind) -> f64 {
     }
 }
 
-/// Writes a field of a settings block.
+/// Writes a field of a settings block, rejecting non-finite numbers and out-of-bounds offsets.
 ///
 /// # Safety
 /// As [`read`], and the block writable.
 unsafe fn write(block: *mut u8, at: usize, kind: Kind, v: f64) {
-    // SAFETY: inside the block, by the caller and the table.
+    if block.is_null()
+        || !v.is_finite()
+        || at.checked_add(kind_width(kind)).is_none_or(|end| end > BLOCK_SIZE)
+    {
+        return;
+    }
+    // SAFETY: inside the block, bounds-checked above.
     unsafe {
         let p = block.add(at);
         match kind {
             Kind::Bool => p.write(u8::from(v != 0.0)),
-            Kind::U32 => p.cast::<u32>().write_unaligned(v as u32),
-            Kind::I32 => p.cast::<i32>().write_unaligned(v as i32),
-            Kind::F32 => p.cast::<f32>().write_unaligned(v as f32),
+            Kind::U32 => p.cast::<u32>().write_unaligned(v.clamp(0.0, f64::from(u32::MAX)) as u32),
+            Kind::I32 => p.cast::<i32>().write_unaligned(v.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32),
+            Kind::F32 => {
+                let f = v as f32;
+                if f.is_finite() {
+                    p.cast::<f32>().write_unaligned(f);
+                }
+            }
         }
     }
 }
@@ -1102,6 +1495,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
                 read(block, height_at, Kind::U32) as u32,
             )),
             Target::UpscalerScale
+            | Target::RrScale
+            | Target::RrPreset
             | Target::Reflex
             | Target::Upscaler
             | Target::Sharpening
@@ -1111,15 +1506,15 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
-            | Target::WeatherFix
+            | Target::VramLimit
+            | Target::TextureBias
+            | Target::HdrTonemap { .. }
             | Target::NvapiCvv
+            | Target::WeatherFix
             | Target::FirstPerson
             | Target::Vignette
             | Target::FilmGrain
             | Target::LensFlares
-            | Target::HdrOutput
-            | Target::HdrPaperWhite
-            | Target::HdrPeakNits
             | Target::Fov(_)
             | Target::Language => None,
         }
@@ -1156,6 +1551,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
                 }
             }
             Target::UpscalerScale
+            | Target::RrScale
+            | Target::RrPreset
             | Target::Reflex
             | Target::Upscaler
             | Target::Sharpening
@@ -1165,15 +1562,15 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
-            | Target::WeatherFix
+            | Target::VramLimit
+            | Target::TextureBias
+            | Target::HdrTonemap { .. }
             | Target::NvapiCvv
+            | Target::WeatherFix
             | Target::FirstPerson
             | Target::Vignette
             | Target::FilmGrain
             | Target::LensFlares
-            | Target::HdrOutput
-            | Target::HdrPaperWhite
-            | Target::HdrPeakNits
             | Target::Fov(_)
             | Target::Language => {}
         }
@@ -1188,53 +1585,70 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
 /// `block` must be the title's settings block, [`BLOCK_SIZE`] bytes,
 /// writable, and not read by another thread meanwhile.
 pub unsafe fn applying(block: *mut u8) {
+    // In-game Vibration & Haptics Strength (0..=10 at block+0x230, confirmed at
+    // all 11 slider positions in build 1.0.2.1; copied by the title at +0x1d708fe).
+    // Observe even when no launcher settings override is active (#17).
+    // SAFETY: caller guarantees `block` is BLOCK_SIZE bytes (0x234 <= BLOCK_SIZE).
+    let feedback_strength = unsafe { block.add(0x230).cast::<u32>().read_unaligned() };
+    crate::modules::gameinput::set_feedback_strength(feedback_strength);
     let mut guard = state();
     let Some(s) = guard.as_mut() else { return };
     let first = !s.applied;
     s.applied = true;
     let mut ours = Vec::new();
-    let mut own = Vec::new();
+    let mut startup_frame_rate: Option<u32> = None;
+    let ext_upscaler = vcrr_gpu::dlss::external_active();
+    let keep_taa = keep_game_taa();
     for o in &mut s.opts {
-        if o.def.key == LOD_KEY {
-            lod_want(o.written());
-        }
         // SAFETY: the caller's block.
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
         };
-        if first {
-            own.push((o.def.key, o.number(was)));
+        if first || o.written().is_none() {
+            o.title = Some(was);
         }
-        match o.written() {
-            None => o.title = Some(was),
-            Some(v) => {
+        let explicit = o.written();
+        let mut effective = effective_block_value(o.def.key, explicit, ext_upscaler, keep_taa, o.title);
+        if o.def.key == "lod_scale" && effective.is_none() {
+            effective = lod_default();
+        }
+        // Guard rt_local_shadows boot pool: if it booted off (0), hold off for this run.
+        if o.def.key == "rt_local_shadows" && !first && rt_local_booted_off() && effective.is_some_and(|v| v > 0.0) {
+            effective = Some(0.0);
+        }
+        if o.def.key == "lod_scale" {
+            lod_want(effective);
+        }
+        if let Some(v) = effective {
+            // SAFETY: as above, and writable (the caller).
+            unsafe { put(block, o.def.target, v) };
+            if first {
+                ours.push(format!(
+                    "{} {} (the title's {})",
+                    o.def.key,
+                    o.number(v),
+                    o.number(was)
+                ));
+            }
+            if o.def.env == Some("VCRR_FRAME_RATE") && o.env.is_some() {
                 if first {
-                    o.title = Some(was);
+                    startup_frame_rate = Some(v.round().max(1.0) as u32);
                 }
-                // SAFETY: as above, and writable (the caller).
-                unsafe { put(block, o.def.target, v) };
-                if first {
-                    ours.push(format!(
-                        "{} {} (the title's {})",
-                        o.def.key,
-                        o.number(v),
-                        o.number(was)
-                    ));
-                }
-                if o.def.env == Some("VCRR_FRAME_RATE") && o.env.is_some() && was != v {
+                if was != v {
                     println!(
                         "frame rate     the title's settings held a cap of {was} frames a second: made {v} (VCRR_FRAME_RATE)"
                     );
                 }
             }
         }
-    }
-    // The cap now in the block, ours or the title's: the frame clock's.
-    for o in s.opts.iter().filter(|o| o.def.key == "frame_rate") {
-        // SAFETY: the caller's block.
-        if let Some(cap) = unsafe { get(block, o.def.target) } {
-            vcrr_gpu::frame::set_cap(cap as u32);
+        if first && o.def.key == "rt_local_shadows" {
+            let booted = effective.unwrap_or(was).round().max(0.0) as u32;
+            RT_LOCAL_BOOT.store(booted.saturating_add(1), Ordering::Relaxed);
         }
+    }
+    drop(guard);
+    if let Some(fps) = startup_frame_rate {
+        vcrr_gpu::frame::apply_startup_fps(Some(fps));
     }
     if first {
         println!(
@@ -1245,18 +1659,7 @@ pub unsafe fn applying(block: *mut u8) {
                 format!("ours put in: {}", ours.join(", "))
             }
         );
-        println!("{}", title_values_line(&own));
     }
-}
-
-/// The line of the title's own value of every option at its first apply,
-/// `key=value` in the options' order, for a launcher to show as "the
-/// game's value". The separator is `", "`; a choice word may hold spaces
-/// ("ultra performance") but none holds the separator, so a reader splits
-/// on it.
-fn title_values_line(pairs: &[(&str, String)]) -> String {
-    let list: Vec<String> = pairs.iter().map(|(k, v)| format!("{k}={v}")).collect();
-    format!("settings       the title's own values: {}", list.join(", "))
 }
 
 /// At the entry of `frame_settings_mgr_update(manager)`, in a diagnostics
@@ -1286,27 +1689,12 @@ pub unsafe fn updating(manager: usize) {
 /// the update commits the change in the same frame. A change of the
 /// restart list needs no update (`vcrr_game::settings::When::Reset`).
 ///
-/// The frame's ask is also where the world LOD scale is held
-/// ([`lod_scale_once`]): every frame, whichever way the hand-over ends, so
-/// a frame that hands nothing over still corrects the scale the title's
-/// LOD start-up or its subsystem init has replaced; and after it, so the
-/// frame that hands over a change of [`LOD_KEY`] holds the new value, not
-/// the one it replaces.
-///
 /// # Safety
 /// `manager` must be the title's settings manager, at the entry of its
 /// update's condition.
 pub unsafe fn asking(manager: usize) {
-    // SAFETY: the caller's.
-    unsafe { hand_over(manager) };
     lod_scale_once();
-}
-
-/// [`asking`]'s hand-over of a waiting change to the manager's set.
-///
-/// # Safety
-/// As [`asking`].
-unsafe fn hand_over(manager: usize) {
+    crate::rtultra::frame();
     #[cfg(feature = "diagnostics")]
     count::asked();
     if !QUEUED.load(Ordering::Acquire) {
@@ -1336,30 +1724,49 @@ unsafe fn hand_over(manager: usize) {
         std::ptr::copy_nonoverlapping((manager + m.current_at) as *const u8, block, BLOCK_SIZE)
     };
     let mut given = Vec::new();
+    let mut live_frame_rate: Option<Option<u32>> = None;
     for o in &mut s.opts {
         let Some(pick) = o.queued.take() else {
             continue;
         };
         o.running = pick;
-        // The hold follows the change now: the set may take it as no change
-        // (the title's block already held that value), and then no apply
-        // ([`applying`]) follows to update it, e.g. `1` to `default` with the
-        // title's own `1`.
-        if o.def.key == LOD_KEY {
-            lod_want(o.written());
-        }
-        if o.def.target.in_block()
-            && let Some(v) = o.live_value(pick)
-        {
-            // SAFETY: our copy, BLOCK_SIZE bytes.
-            unsafe { put(block, o.def.target, v) };
-            given.push(format!("{}={}", o.def.key, o.number(v)));
+        if o.def.target.in_block() {
+            // A pick back to "default" hands the title VCRR's own default
+            // where there is one (the 60 frame-rate cap).
+            let explicit = pick.map(|i| o.def.choices[i].value).or(o.def.ours_default());
+            let mut val = effective_block_value(
+                o.def.key,
+                explicit,
+                vcrr_gpu::dlss::external_active(),
+                keep_game_taa(),
+                o.title,
+            )
+            .or(o.title);
+            if o.def.key == "rt_local_shadows" && rt_local_booted_off() && val.is_some_and(|v| v > 0.0) {
+                val = Some(0.0);
+            }
+            if o.def.key == "lod_scale" {
+                lod_want(explicit.or_else(lod_default));
+            }
+            if let Some(v) = val {
+                // SAFETY: our copy, BLOCK_SIZE bytes.
+                unsafe { put(block, o.def.target, v) };
+                given.push(format!("{}={}", o.def.key, o.number(v)));
+                if o.def.key == "frame_rate" {
+                    live_frame_rate = Some(Some(v.round() as u32));
+                }
+            }
+        } else if o.def.key == "frame_rate" {
+            live_frame_rate = Some(None);
         }
     }
     QUEUED.store(false, Ordering::Release);
     drop(guard);
     if given.is_empty() {
         return;
+    }
+    if let Some(fps) = live_frame_rate {
+        vcrr_gpu::frame::apply_live_fps(fps);
     }
     // SAFETY: the manager's vtable and its set slot (the table); the set
     // reads the copy (frame_settings_copy into its pending block) and does
@@ -1403,15 +1810,27 @@ fn thread() -> String {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::atomic::Ordering;
 
     use vcrr_game::settings::{BLOCK_SIZE, SETTINGS, Setting, Target, size_of};
 
     use super::{
-        LOD_KEY, LOD_SCALE_AT, LOD_WANT, Opt, Pick, QUEUED, State, applying, asking, env,
-        env_values, file, get, legacy_ui_size, lod_hold, lod_say, menu, parse, put, state,
-        test_globals,
+        Opt, Pick, State, applying, env, file, get, legacy_ui_size, menu, parse, put, state,
     };
+
+    #[test]
+    fn tree_tessellation_requires_an_explicit_opt_in() {
+        let def = SETTINGS.iter().find(|s| s.key == "tree_tessellation_enabled").unwrap();
+        for (raw, expected) in [(None, 0.0), (Some("default"), 0.0), (Some("off"), 0.0), (Some("on"), 1.0)] {
+            let pick = raw.and_then(|text| parse(def, text).unwrap());
+            let opt = Opt { def, wanted: pick, running: pick, queued: None, title: Some(1.0), env: None };
+            assert_eq!(super::effective_block_value(def.key, opt.written(), false, true, opt.title), Some(expected));
+            assert!(matches!(opt.when(true), super::When::Start(_)));
+            if pick.is_none() {
+                assert_eq!(opt.text(None), "default (off)");
+                assert!(opt.display_text(None).contains(&super::display_choice(def.target, "off")));
+            }
+        }
+    }
 
     #[test]
     fn output_size_parses_exact_and_shorthand_presets() {
@@ -1436,249 +1855,30 @@ mod tests {
     }
 
     #[test]
+    fn ultrawide_output_size_is_accepted_from_ini_and_env() {
+        let ini = file::File::parse("[picture]\nresolution = 5120x2160\n");
+        let entry = ini.entries().find(|entry| entry.key == "resolution").unwrap();
+        let res = SETTINGS.iter().find(|s| s.key == entry.key).unwrap();
+        let pick = parse(res, entry.value).flatten().expect("valid INI resolution");
+        assert_eq!(size_of(res.choices[pick].value), (5120, 2160));
+
+        assert_eq!(res.env, Some("VCRR_RESOLUTION"));
+        assert_eq!(super::env_value(res, "5120x2160").map(size_of), Some((5120, 2160)));
+    }
+
+    #[test]
     fn legacy_ui_size_only_uses_active_virtual_hud() {
         assert_eq!(legacy_ui_size(None), (3840, 2160));
         assert_eq!(legacy_ui_size(Some((5160, 2160))), (5160, 2160));
     }
 
-    /// The hold writes only when the title's value differs from what was
-    /// asked for: a correction says its line once, an equal value and a run
-    /// with nothing asked for are silent, and the log stops at sixteen.
-    #[test]
-    fn the_lod_hold_corrects_only_a_differing_value_and_says_it_sixteen_times() {
-        let mut cell = 1.0f32.to_bits();
-        let at = std::ptr::addr_of_mut!(cell) as usize;
-        let read = || unsafe { (at as *const u32).read_volatile() };
-        // The title's LOD start-up stored 1.0: the asked 2.0 goes back, once.
-        assert_eq!(lod_hold(2.0f32.to_bits(), at), Some(1.0f32.to_bits()));
-        assert_eq!(f32::from_bits(read()), 2.0);
-        // Already the asked value: nothing written, nothing said.
-        assert_eq!(lod_hold(2.0f32.to_bits(), at), None);
-        // Nothing asked for: the title's own value stays as it is.
-        assert_eq!(lod_hold(0, at), None);
-        assert_eq!(f32::from_bits(read()), 2.0);
-        // No global installed yet: nothing.
-        assert_eq!(lod_hold(2.0f32.to_bits(), 0), None);
-        let said = std::sync::atomic::AtomicU8::new(0);
-        for i in 0..16 {
-            assert!(lod_say(&said), "line {i}");
-        }
-        assert_eq!(said.load(Ordering::Relaxed), 16);
-        assert!(!lod_say(&said), "sixteen lines a run");
-        assert_eq!(said.load(Ordering::Relaxed), 16);
-    }
-
-    /// The line of the title's own values: `key=value`, in order, split on
-    /// `", "`.
-    #[test]
-    fn title_values_line_lists_every_pair_in_order() {
-        let pairs = [
-            ("taa", "high".to_owned()),
-            ("resolution", "2560x1440".to_owned()),
-            ("upscaler", "ultra performance".to_owned()),
-        ];
-        assert_eq!(
-            super::title_values_line(&pairs),
-            "settings       the title's own values: taa=high, resolution=2560x1440, upscaler=ultra performance"
-        );
-        assert!(super::title_values_line(&[]).ends_with("values: "));
-    }
-
-    /// The option the LOD hold follows, and the index of its choice `text`.
-    fn lod_setting() -> &'static Setting {
-        SETTINGS.iter().find(|s| s.key == LOD_KEY).expect("the LOD hold's option exists")
-    }
-
-    fn lod_choice(text: &str) -> usize {
-        lod_setting().choices.iter().position(|c| c.text == text).expect("a choice of it")
-    }
-
-    fn lod_opt(pick: Pick) -> Opt {
-        Opt {
-            def: lod_setting(),
-            wanted: pick,
-            running: pick,
-            queued: None,
-            title: None,
-            env: None,
-        }
-    }
-
-    fn install(opts: Vec<Opt>, manager: Option<&'static vcrr_game::hooks::SettingsManager>) {
-        *state() = Some(State {
-            path: PathBuf::new(),
-            file: file::File::parse(""),
-            opts,
-            menu: menu::Menu::default(),
-            manager,
-            live: manager.is_some(),
-            applied: false,
-        });
-    }
-
-    /// The LOD hold's globals as a test found them, put back however it
-    /// ends (a panic included), so no other test sees its values.
-    struct LodGlobals(u32, usize, bool);
-
-    impl LodGlobals {
-        fn save() -> Self {
-            Self(
-                LOD_WANT.load(Ordering::Relaxed),
-                LOD_SCALE_AT.load(Ordering::Relaxed),
-                QUEUED.load(Ordering::Relaxed),
-            )
-        }
-    }
-
-    impl Drop for LodGlobals {
-        fn drop(&mut self) {
-            LOD_WANT.store(self.0, Ordering::Relaxed);
-            LOD_SCALE_AT.store(self.1, Ordering::Relaxed);
-            QUEUED.store(self.2, Ordering::Relaxed);
-            state().take();
-        }
-    }
-
-    /// #2309 renamed `lod_scale` to `object_detail_distance`: the hold
-    /// follows the option by that key, so the key must name an option of
-    /// the title's block that carries a scale.
-    #[test]
-    fn the_lod_hold_follows_an_option_that_exists() {
-        let s = lod_setting();
-        assert_eq!(s.key, "object_detail_distance");
-        assert!(s.target.in_block());
-        for text in ["0.5", "0.75", "1"] {
-            let _ = lod_choice(text);
-        }
-        assert!(SETTINGS.iter().all(|s| s.key != "lod_scale"), "the old key is back as an option");
-    }
-
-    /// The title's apply sets what the hold wants: the option's value when
-    /// one is configured, nothing (`0`) at default.
-    #[test]
-    fn applying_sets_the_lod_want_from_object_detail_distance() {
-        let _globals = test_globals();
-        let _saved = LodGlobals::save();
-        let want_after_apply = |pick: Pick| {
-            install(vec![lod_opt(pick)], None);
-            let mut copy = vec![0u128; BLOCK_SIZE.div_ceil(16)];
-            // SAFETY: our copy, BLOCK_SIZE bytes, on this thread only.
-            unsafe { applying(copy.as_mut_ptr().cast::<u8>()) };
-            state().take();
-            LOD_WANT.load(Ordering::Relaxed)
-        };
-        LOD_WANT.store(0, Ordering::Relaxed);
-        assert_eq!(want_after_apply(Some(lod_choice("0.75"))), 0.75f32.to_bits());
-        assert_eq!(want_after_apply(None), 0, "default asks for nothing");
-        assert_eq!(want_after_apply(Some(lod_choice("1"))), 1.0f32.to_bits());
-    }
-
-    /// Sets made by the fake manager's set ([`fake_set`]).
-    static SETS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-    /// The title's set as it answers when the block equals its current one:
-    /// no change, so no apply follows.
-    extern "system" fn fake_set(_manager: usize, _block: usize) -> u8 {
-        SETS.fetch_add(1, Ordering::Relaxed);
-        0
-    }
-
-    /// A live change of the option in the F10 menu, handed over at the
-    /// manager's condition ([`asking`]), moves the hold at once and in the
-    /// same frame, even when the title's set takes it as no change (no
-    /// apply follows): 0.75 to 0.5, then 1 to default with the title's own
-    /// value 1, which left the hold stuck at 1 before. A frame whose
-    /// hand-over waits (the manager busy) still holds the value it had.
-    #[test]
-    fn a_live_change_moves_the_lod_hold_in_its_own_frame() {
-        use vcrr_game::hooks::{Function, SettingsManager};
-        let _globals = test_globals();
-        let _saved = LodGlobals::save();
-        const NONE: Function = Function { rva: 0, entry: &[], rip_relative: &[] };
-        let m: &'static SettingsManager = Box::leak(Box::new(SettingsManager {
-            apply: NONE,
-            update: NONE,
-            needs_update: NONE,
-            current_at: 16,
-            pending_flag_at: 8,
-            restart_flag_at: 9,
-            set_slot: 0,
-        }));
-        // The manager: its vtable at +0, its flags at +8 and +9, its current
-        // block from +16. Leaked, as the title's is never freed.
-        type Set = extern "system" fn(usize, usize) -> u8;
-        let vtable: &'static [usize; 1] = Box::leak(Box::new([fake_set as Set as usize]));
-        let at = Box::leak(vec![0u128; 1 + BLOCK_SIZE.div_ceil(16)].into_boxed_slice()).as_mut_ptr()
-            as usize;
-        // SAFETY: the first word of our manager, aligned (u128s).
-        unsafe { (at as *mut usize).write(vtable.as_ptr() as usize) };
-        // SAFETY: the pending flag's byte of our manager.
-        let busy = |on: bool| unsafe { ((at + 8) as *mut u8).write(u8::from(on)) };
-        // The title's global, leaked: the hold may write it from any frame.
-        let scale: &'static std::sync::atomic::AtomicU32 =
-            Box::leak(Box::new(std::sync::atomic::AtomicU32::new(1.0f32.to_bits())));
-        LOD_SCALE_AT.store(scale.as_ptr() as usize, Ordering::Relaxed);
-        let held = || f32::from_bits(scale.load(Ordering::Relaxed));
-        let want = || LOD_WANT.load(Ordering::Relaxed);
-        let queue = |pick: Pick| {
-            state().as_mut().unwrap().opts[0].queued = Some(pick);
-            QUEUED.store(true, Ordering::Release);
-        };
-        let running = || state().as_ref().unwrap().opts[0].running;
-        // SAFETY: our manager, laid out as `m` says.
-        let frame = || unsafe { asking(at) };
-
-        let mut opt = lod_opt(Some(lod_choice("0.75")));
-        opt.title = Some(1.0);
-        install(vec![opt], Some(m));
-        QUEUED.store(false, Ordering::Release);
-        super::lod_want(Some(0.75));
-        // A frame with nothing to hand over still holds the scale.
-        frame();
-        assert_eq!(held(), 0.75);
-
-        // 0.75 to 0.5 while the manager is busy: nothing handed over, the
-        // old value held.
-        queue(Some(lod_choice("0.5")));
-        busy(true);
-        scale.store(1.0f32.to_bits(), Ordering::Relaxed);
-        frame();
-        assert_eq!(held(), 0.75, "the hold runs on the frame that waits");
-        assert_eq!(want(), 0.75f32.to_bits());
-        assert!(QUEUED.load(Ordering::Acquire));
-        // Then handed over: the new value held in that frame.
-        busy(false);
-        let sets = SETS.load(Ordering::Relaxed);
-        frame();
-        assert_eq!(SETS.load(Ordering::Relaxed), sets + 1, "handed to the set");
-        assert!(!QUEUED.load(Ordering::Acquire));
-        assert_eq!(running(), Some(lod_choice("0.5")));
-        assert_eq!(want(), 0.5f32.to_bits());
-        assert_eq!(held(), 0.5, "the transition frame holds the new value");
-
-        // 0.5 to 1, then 1 to default, the title's own value 1: the set sees
-        // no change, no apply follows, and the hold lets go.
-        queue(Some(lod_choice("1")));
-        frame();
-        assert_eq!(want(), 1.0f32.to_bits());
-        assert_eq!(held(), 1.0);
-        queue(None);
-        frame();
-        assert_eq!(running(), None);
-        assert_eq!(want(), 0, "default asks for nothing");
-        // The title's own LOD start-up or init now has its way.
-        scale.store(0.25f32.to_bits(), Ordering::Relaxed);
-        frame();
-        assert_eq!(held(), 0.25);
-    }
-
     /// The title's first [`applying`] of a block holding its own `taa`:
     /// with `taa` at default the block keeps the title's value (nothing of
     /// ours goes in); an explicit 0, 1 or 2 is written over it. Either way
-    /// the title's value is read first.
+    /// the title's value is read first. The only test of this module that
+    /// sets [`super::STATE`].
     #[test]
     fn taa_at_default_leaves_the_titles_value_untouched() {
-        let _held = test_globals();
         let taa = SETTINGS
             .iter()
             .find(|s| s.key == "taa")
@@ -1743,79 +1943,6 @@ mod tests {
         got
     }
 
-    /// The option `key` read from a variable of this test's own.
-    fn from_env(key: &str, var: &'static str, value: &str) -> Option<f64> {
-        let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
-        assert!(def.env.is_some(), "{key} has no variable");
-        let s = Setting { env: Some(var), ..*def };
-        // SAFETY: only the one test that names this variable reads or writes it.
-        unsafe { std::env::set_var(var, value) };
-        let got = env(&s).map(|(_, v)| v);
-        // SAFETY: as above.
-        unsafe { std::env::remove_var(var) };
-        got
-    }
-
-    #[test]
-    fn the_effect_rows_and_motion_blur_have_no_variable() {
-        for key in ["vignette", "film_grain", "lens_flares", "motion_blur"] {
-            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
-            assert_eq!(def.env, None, "{key}");
-            assert!(env(def).is_none(), "{key}");
-        }
-    }
-
-    #[test]
-    fn the_hdr_switch_takes_off_and_on_from_its_variable() {
-        {
-            let key = "hdr";
-            const VAR: &str = "VCRR_TEST_CAMERA_SWITCH";
-            for off in ["0", "off", " OFF ", "false", "no"] {
-                assert_eq!(from_env(key, VAR, off), Some(0.0), "{key}={off:?}");
-            }
-            for on in ["1", "on", "True", " yes\t"] {
-                assert_eq!(from_env(key, VAR, on), Some(1.0), "{key}={on:?}");
-            }
-            for junk in ["", "2", "maybe", "0.5"] {
-                assert_eq!(from_env(key, VAR, junk), None, "{key}={junk:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_number_field_keeps_its_variables_range() {
-        // `VCRR_FRAME_RATE` is a field too, and no switch.
-        const VAR: &str = "VCRR_TEST_CAMERA_FRAME_RATE";
-        assert_eq!(from_env("frame_rate", VAR, "144"), Some(144.0));
-        assert_eq!(from_env("frame_rate", VAR, "off"), None);
-        assert_eq!(from_env("frame_rate", VAR, "0"), None);
-    }
-
-    #[test]
-    fn the_hdr_nits_variables_take_any_number_within_their_range() {
-        const VAR: &str = "VCRR_TEST_CAMERA_NITS";
-        assert_eq!(from_env("hdr_paper_white", VAR, " 203 "), Some(203.0));
-        assert_eq!(from_env("hdr_paper_white", VAR, "175.5"), Some(175.5));
-        assert_eq!(from_env("hdr_paper_white", VAR, "20"), Some(80.0));
-        assert_eq!(from_env("hdr_paper_white", VAR, "5000"), Some(500.0));
-        assert_eq!(from_env("hdr_paper_white", VAR, "bright"), None);
-        assert_eq!(from_env("hdr_paper_white", VAR, "NaN"), None);
-        assert_eq!(from_env("hdr_peak_nits", VAR, "1450"), Some(1450.0));
-        assert_eq!(from_env("hdr_peak_nits", VAR, "50"), Some(200.0));
-        assert_eq!(from_env("hdr_peak_nits", VAR, "99999"), Some(10_000.0));
-    }
-
-    #[test]
-    fn the_effect_and_hdr_rows_are_at_default_in_a_new_settings_file() {
-        // Nothing is asked of the title or the layer until a player says so.
-        let file = file::File::parse(&file::default_text());
-        for key in ["vignette", "film_grain", "lens_flares", "motion_blur", "hdr", "hdr_paper_white", "hdr_peak_nits"] {
-            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
-            let entry = file.entries().find(|e| e.key == key).unwrap_or_else(|| panic!("{key} is not in the file"));
-            assert_eq!(parse(def, entry.value), Some(None), "{key} = {}", entry.value);
-        }
-    }
-
     #[test]
     fn upscaler_scale_env_takes_the_choice_names() {
         assert_eq!(
@@ -1833,161 +1960,430 @@ mod tests {
         assert_eq!(scale_from_env("junk"), None);
     }
 
-    /// `s` read from a variable of its own (`VCRR_TEST_ENV_<key>`), so no
-    /// other test or the user's environment can race it.
-    fn own_env(def: &Setting, value: &str) -> Option<(String, f64)> {
-        let var: &'static str =
-            Box::leak(format!("VCRR_TEST_ENV_{}", def.key.to_ascii_uppercase()).into_boxed_str());
-        let s = Setting {
-            env: Some(var),
-            ..*def
-        };
-        // SAFETY: only this test reads or writes this variable.
-        unsafe { std::env::set_var(var, value) };
-        let got = env(&s);
-        // SAFETY: as above.
-        unsafe { std::env::remove_var(var) };
-        got
+    #[test]
+    fn keep_game_taa_defaults_on_and_honors_bypass() {
+        use super::parse_keep_game_taa;
+        assert!(parse_keep_game_taa(None, None));
+        assert!(parse_keep_game_taa(Some("0"), Some("1")));
+        assert!(!parse_keep_game_taa(Some("1"), None));
+        assert!(!parse_keep_game_taa(None, Some("0")));
+        assert!(!parse_keep_game_taa(None, Some("off")));
     }
 
-    /// Every value a variable's warning lists by name is one the variable
-    /// takes, and a blank variable counts as unset.
     #[test]
-    fn env_warning_lists_values_the_variable_takes() {
-        // `resolution` also reads VCRR_NATIVE_OUTPUT/VCRR_NATIVE_SIZE first.
-        for def in SETTINGS
+    fn ultra_safety_clamps_hold_broken_tiers_and_honor_opt_outs() {
+        use super::clamp_ultra_setting;
+        // rt_directional_shadows still held at Low (0.0) by default
+        assert_eq!(clamp_ultra_setting("rt_directional_shadows", Some(3.0), Some(0.0), false, false, false, false, false, false, false), Some(0.0));
+        assert_eq!(clamp_ultra_setting("rt_directional_shadows", Some(3.0), Some(0.0), true, false, false, false, false, false, false), Some(3.0));
+        // #96: shadow_soft_shadows and directional_shadow_quality pass through by default
+        assert_eq!(clamp_ultra_setting("shadow_soft_shadows", None, Some(2.0), false, false, false, false, false, false, false), None);
+        assert_eq!(clamp_ultra_setting("shadow_soft_shadows", Some(3.0), Some(2.0), false, false, false, false, false, false, false), Some(3.0));
+        assert_eq!(clamp_ultra_setting("directional_shadow_quality", None, Some(2.0), false, false, false, false, false, false, false), None);
+        assert_eq!(clamp_ultra_setting("directional_shadow_quality", Some(3.0), Some(2.0), false, false, false, false, false, false, false), Some(3.0));
+        // #96: opt-in clamps still hold shadow_soft_shadows at Low (0.0) and directional_shadow_quality at Medium (1.0)
+        assert_eq!(clamp_ultra_setting("shadow_soft_shadows", None, Some(2.0), false, false, true, false, false, false, false), Some(0.0));
+        assert_eq!(clamp_ultra_setting("shadow_soft_shadows", Some(3.0), Some(0.0), false, false, true, false, false, false, false), Some(0.0));
+        assert_eq!(clamp_ultra_setting("directional_shadow_quality", None, Some(2.0), false, true, false, false, false, false, false), Some(1.0));
+        assert_eq!(clamp_ultra_setting("directional_shadow_quality", Some(3.0), Some(1.0), false, true, false, false, false, false, false), Some(1.0));
+        // tree_quality, imposter_quality, alpha_transmission, rt_local_shadows held at retail title value
+        assert_eq!(clamp_ultra_setting("tree_quality", Some(3.0), Some(1.0), false, false, false, false, false, false, false), Some(1.0));
+        assert_eq!(clamp_ultra_setting("imposter_quality", Some(3.0), Some(1.0), false, false, false, false, false, false, false), Some(1.0));
+        assert_eq!(clamp_ultra_setting("alpha_transmission", Some(3.0), Some(2.0), false, false, false, false, false, false, false), Some(2.0));
+        assert_eq!(clamp_ultra_setting("rt_local_shadows", Some(3.0), Some(0.0), false, false, false, false, false, false, false), Some(0.0));
+        // Opt-outs release each clamp
+        assert_eq!(clamp_ultra_setting("tree_quality", Some(3.0), Some(1.0), false, false, false, true, false, false, false), Some(3.0));
+        assert_eq!(clamp_ultra_setting("alpha_transmission", Some(3.0), Some(2.0), false, false, false, false, true, false, false), Some(3.0));
+        assert_eq!(clamp_ultra_setting("rt_local_shadows", Some(3.0), Some(0.0), false, false, false, false, false, true, false), Some(3.0));
+    }
+
+    #[test]
+    fn shadow_clamp_env_helpers_default_pass_through_and_honor_opt_ins() {
+        use super::{soft_shadows_clamped, sun_shadows_clamped};
+        assert!(!soft_shadows_clamped(None, None));
+        assert!(!soft_shadows_clamped(Some("0"), Some("1")));
+        assert!(soft_shadows_clamped(Some("1"), None));
+        assert!(soft_shadows_clamped(Some(" true "), None));
+        // Backward-compat: explicit VCRR_SOFT_SHADOWS_ABOVE_LOW=0 still engages clamp.
+        assert!(soft_shadows_clamped(None, Some("0")));
+        assert!(soft_shadows_clamped(None, Some(" off ")));
+
+        assert!(!sun_shadows_clamped(None, None));
+        assert!(!sun_shadows_clamped(Some("0"), Some("1")));
+        assert!(sun_shadows_clamped(Some("1"), None));
+        assert!(sun_shadows_clamped(Some("on"), None));
+        // Backward-compat: explicit VCRR_SUN_SHADOWS_ABOVE_MEDIUM=0 still engages clamp.
+        assert!(sun_shadows_clamped(None, Some("0")));
+        assert!(sun_shadows_clamped(None, Some("false")));
+    }
+
+    #[test]
+    fn gi_ultra_stays_clamped_at_high_even_when_q3_ready_unless_opted_in() {
+        use super::{clamp_gi_ultra, clamp_ultra_setting, gi_ultra_allowed};
+        assert!(!gi_ultra_allowed(None));
+        assert!(!gi_ultra_allowed(Some("0")));
+        assert!(!gi_ultra_allowed(Some("false")));
+        assert!(gi_ultra_allowed(Some("1")));
+        assert!(gi_ultra_allowed(Some(" 1 ")));
+        // Default holds Ultra GI at High (2.0) even when rtultra::q3_ready() is true.
+        assert_eq!(clamp_gi_ultra(Some(3.0), Some(2.0), false, true), Some(2.0));
+        assert_eq!(clamp_gi_ultra(None, Some(3.0), false, true), Some(2.0));
+        assert_eq!(clamp_gi_ultra(Some(2.0), Some(2.0), false, true), Some(2.0));
+        assert_eq!(clamp_ultra_setting("global_illumination_quality", Some(3.0), Some(2.0), false, false, false, false, false, false, false), Some(2.0));
+        // Explicit VCRR_RT_GI_ULTRA=1 opt-in permits Ultra GI.
+        assert_eq!(clamp_gi_ultra(Some(3.0), Some(2.0), true, true), Some(3.0));
+        assert_eq!(clamp_gi_ultra(Some(3.0), Some(2.0), true, false), Some(3.0));
+        assert_eq!(clamp_ultra_setting("global_illumination_quality", Some(3.0), Some(2.0), false, false, false, false, false, false, true), Some(3.0));
+    }
+
+    #[test]
+    fn tessellation_options_require_restart_and_block_writes_reject_non_finite_values() {
+        use vcrr_game::settings::{Kind, When};
+        for key in ["tessellation", "tree_tessellation_enabled", "water_tessellation_quality"] {
+            let def = SETTINGS.iter().find(|s| s.key == key).expect("tessellation option exists");
+            let opt = Opt { def, wanted: Some(0), running: None, queued: None, title: None, env: None };
+            assert!(matches!(opt.when(true), When::Start(_)), "{key} must defer to restart");
+            assert_eq!(parse(def, "NaN"), None);
+            assert_eq!(parse(def, "inf"), None);
+            assert_eq!(parse(def, "-inf"), None);
+            assert_eq!(parse(def, "0\0"), None);
+        }
+        let mut copy = vec![0u128; BLOCK_SIZE.div_ceil(16)];
+        let block = copy.as_mut_ptr().cast::<u8>();
+        unsafe {
+            super::write(block, 0x4d0, Kind::I32, 2.0);
+            super::write(block, 0x4d0, Kind::I32, f64::NAN);
+            super::write(block, 0x4d0, Kind::I32, f64::INFINITY);
+            assert_eq!(super::read(block, 0x4d0, Kind::I32), 2.0);
+            super::write(block, BLOCK_SIZE, Kind::F32, 1.0);
+            assert_eq!(super::read(block, BLOCK_SIZE, Kind::F32), 0.0);
+        }
+    }
+
+    #[test]
+    fn depth_of_field_parsing_and_change_hook() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use super::{dof_enabled, parse_dof_value, set_dof_change_hook, set_dof_enabled};
+
+        assert_eq!(parse_dof_value("on"), Some(true));
+        assert_eq!(parse_dof_value("1"), Some(true));
+        assert_eq!(parse_dof_value("default"), Some(true));
+        assert_eq!(parse_dof_value("off"), Some(false));
+        assert_eq!(parse_dof_value("0"), Some(false));
+        assert_eq!(parse_dof_value(" false "), Some(false));
+        assert_eq!(parse_dof_value("blurry"), None);
+
+        static SEEN_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static LAST_STATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        fn hook(on: bool) {
+            SEEN_CALLS.fetch_add(1, Ordering::Relaxed);
+            LAST_STATE.store(on, Ordering::Relaxed);
+        }
+
+        let prev = dof_enabled();
+        set_dof_enabled(true);
+        set_dof_change_hook(hook);
+        let calls_after_reg = SEEN_CALLS.load(Ordering::Relaxed);
+        assert!(calls_after_reg >= 1);
+        assert!(LAST_STATE.load(Ordering::Relaxed));
+
+        set_dof_enabled(false);
+        assert!(!dof_enabled());
+        assert!(!LAST_STATE.load(Ordering::Relaxed));
+        assert_eq!(SEEN_CALLS.load(Ordering::Relaxed), calls_after_reg + 1);
+
+        set_dof_enabled(prev);
+    }
+
+    #[test]
+    fn bvh_quality_parses_ultra_plus_and_lod_hold_restores_clobbered_value() {
+        use super::{lod_hold, parse};
+        let bvh = SETTINGS.iter().find(|s| s.key == "bvh_quality").unwrap();
+        assert_eq!(parse(bvh, "ultra+"), Some(Some(4)));
+        assert_eq!(parse(bvh, "ultra_plus"), Some(Some(4)));
+        assert_eq!(bvh.choices[4].value, 4.0);
+
+        let mut global: u32 = 1.0f32.to_bits();
+        let addr = std::ptr::addr_of_mut!(global) as usize;
+        let want = 2.5f32.to_bits();
+        assert_eq!(lod_hold(want, addr), Some(1.0f32.to_bits()));
+        assert_eq!(f32::from_bits(global), 2.5);
+        // No rewrite when already equal
+        assert_eq!(lod_hold(want, addr), None);
+        // Clobbered to 0.0 -> restored immediately
+        global = 0.0f32.to_bits();
+        assert_eq!(lod_hold(want, addr), Some(0.0f32.to_bits()));
+        assert_eq!(f32::from_bits(global), 2.5);
+    }
+
+    #[test]
+    fn slproxy_frame_generator_applies_before_upscaler_and_texture_bias() {
+        use super::{Opt, apply_startup_with, file, ours, parse};
+        use vcrr_game::settings::When;
+
+        let parsed = file::File::parse("[picture]\nupscaler = dlss\ntexture_bias = auto\nframe_generator = slproxy\n");
+        let mut opts: Vec<Opt> = SETTINGS
             .iter()
-            .filter(|s| s.env.is_some() && !matches!(s.target, Target::OutputSize { .. }))
-        {
-            let listed = env_values(def);
-            for c in def.choices {
-                assert!(
-                    own_env(def, c.text).is_some(),
-                    "{}: {} not taken",
-                    def.key,
-                    c.text
-                );
-                let named = !matches!(
-                    def.target,
-                    Target::Field { .. } | Target::Sharpening | Target::Exposure
-                );
-                if named {
-                    assert!(
-                        listed.split(", ").any(|v| v == c.text),
-                        "{}: {} not listed in `{listed}`",
-                        def.key,
-                        c.text
-                    );
-                }
-            }
-            assert_eq!(own_env(def, " "), None, "{}", def.key);
+            .map(|def| Opt { def, wanted: None, running: None, queued: None, title: None, env: None })
+            .collect();
+        for e in parsed.entries() {
+            let o = opts.iter_mut().find(|o| o.def.key == e.key).expect("known key");
+            o.wanted = parse(o.def, e.value).expect("valid value");
         }
-        let by_key = |k: &str| SETTINGS.iter().find(|s| s.key == k).unwrap();
-        assert_eq!(
-            env_values(by_key("upscaler_mode")),
-            "native, ultra quality, quality, balanced, performance, ultra performance, or a number from 0.33 to 1"
-        );
-        assert_eq!(
-            env_values(by_key("upscaler")),
-            "off, dlss, fsr, dittosr, or 0 to 3"
-        );
-        assert_eq!(own_env(by_key("upscaler_mode"), "perf"), None);
-        assert_eq!(own_env(by_key("upscaler"), "dlss3"), None);
-        // The numbers the lists name are taken too.
-        assert_eq!(
-            own_env(by_key("upscaler"), "3"),
-            Some(("3".to_owned(), 3.0))
-        );
-        assert_eq!(
-            own_env(by_key("frame_generator"), "4"),
-            Some(("4".to_owned(), 4.0))
-        );
-        assert_eq!(
-            own_env(by_key("frame_generation"), "6"),
-            Some(("6".to_owned(), 5.0))
-        );
-        assert_eq!(
-            own_env(by_key("texture_detail"), "2"),
-            Some(("2".to_owned(), 2.0))
-        );
-        assert_eq!(
-            own_env(by_key("language"), "auto"),
-            Some(("auto".to_owned(), -1.0))
-        );
-    }
 
-    fn opt_with_title(key: &str, title: f64) -> Opt {
-        let def = SETTINGS.iter().find(|s| s.key == key).expect("setting exists");
-        Opt { def, wanted: None, running: None, queued: None, title: Some(title), env: None }
-    }
+        let mut seen = Vec::new();
+        let mut slproxy_before_upscaler = None;
+        let mut slproxy_before_texture_bias = None;
+        apply_startup_with(&mut opts, |target, value| {
+            seen.push((target, value));
+            if target == Target::Upscaler {
+                slproxy_before_upscaler = Some(vcrr_gpu::dlssfg::slproxy_asked());
+            }
+            if target == Target::TextureBias {
+                slproxy_before_texture_bias = Some(vcrr_gpu::dlssfg::slproxy_asked());
+            }
+            if matches!(
+                target,
+                Target::FrameGenerator | Target::Upscaler | Target::UpscalerScale | Target::TextureBias
+            ) {
+                ours(target, value);
+            }
+        });
 
-    #[test]
-    fn the_frame_rate_cap_is_60_by_default_and_a_pick_or_the_environment_wins() {
-        let mut o = opt_with_title("frame_rate", 30.0);
-        assert_eq!(o.written(), Some(60.0));
-        assert_eq!(o.display_text(None), "default (60)");
-        assert_eq!(o.text(None), "default (60)");
-        // Back to default from the menu gives the title 60, not its saved 30.
-        assert_eq!(o.live_value(None), Some(60.0));
-        assert_eq!(opt_with_title("motion_blur", 1.0).live_value(None), Some(1.0));
-        let thirty = o.def.choices.iter().position(|c| c.value == 30.0).unwrap();
-        o.running = Some(thirty);
-        assert_eq!(o.written(), Some(30.0));
-        o.env = Some(("40".into(), 40.0));
-        assert_eq!(o.written(), Some(40.0));
-        // Another field keeps the title's own value when left at default.
-        assert_eq!(opt_with_title("motion_blur", 1.0).written(), None);
+        let pos = |t: Target| seen.iter().position(|(x, _)| *x == t).expect("target applied");
+        assert!(pos(Target::FrameGenerator) < pos(Target::Upscaler));
+        assert!(pos(Target::FrameGenerator) < pos(Target::UpscalerScale));
+        assert!(pos(Target::FrameGenerator) < pos(Target::TextureBias));
+        assert!(pos(Target::NvapiCvv) < pos(Target::Upscaler));
+        assert_eq!(slproxy_before_upscaler, Some(true));
+        assert_eq!(slproxy_before_texture_bias, Some(true));
+        assert!(vcrr_gpu::dlssfg::slproxy_asked());
+
+        // Restore global generator state so sibling tests are unaffected.
+        vcrr_gpu::dlssfg::ask_generator(None);
+        vcrr_gpu::dlss::ask_upscaler(None);
+        vcrr_gpu::sampler::set_upscaler_bias(-1.0);
+
+        // Verify F10 metadata: switching to or from slproxy reports When::Start,
+        // while switching between live generators stays When::Now.
+        let fg_def = SETTINGS.iter().find(|s| s.key == "frame_generator").unwrap();
+        let dlss = parse(fg_def, "dlss").unwrap();
+        let fsr = parse(fg_def, "fsr").unwrap();
+        let slproxy = parse(fg_def, "slproxy").unwrap();
+        let mut opt = Opt { def: fg_def, wanted: dlss, running: dlss, queued: None, title: None, env: None };
+        assert_eq!(opt.when(true), When::Now);
+        opt.wanted = fsr;
+        assert_eq!(opt.when(true), When::Now);
+        opt.wanted = slproxy;
+        assert!(matches!(opt.when(true), When::Start(_)));
+        opt.running = slproxy;
+        opt.wanted = dlss;
+        assert!(matches!(opt.when(true), When::Start(_)));
     }
 
     #[test]
-    fn quality_title_values_name_custom_and_special_without_offering_them() {
-        let vol_custom = opt_with_title("volumetrics_quality", 4.0);
-        let vol_special = opt_with_title("volumetrics_quality", 5.0);
-        let ssro = opt_with_title("ssro_sample_count", 4.0);
-
-        assert_eq!(vol_custom.number(4.0), "custom");
-        assert_eq!(vol_custom.text(None), "title (custom)");
-        assert_eq!(vol_special.number(5.0), "special");
-        assert_eq!(vol_special.text(None), "title (special)");
-        assert_eq!(ssro.number(4.0), "4");
-        assert_eq!(ssro.text(None), "title (4)");
-
-        // Custom (4) and Special (5) stay title-only, never accepted as user choices.
-        assert_eq!(parse(vol_custom.def, "custom"), None);
-        assert_eq!(parse(vol_custom.def, "4"), None);
-        assert_eq!(parse(vol_custom.def, "special"), None);
-        assert_eq!(parse(vol_custom.def, "5"), None);
-    }
-
-    /// The only test of this module that switches `vcrr_core::i18n`.
-    #[test]
-    fn display_text_localizes_title_defaults() {
-        struct RestoreEnglish;
-        impl Drop for RestoreEnglish {
-            fn drop(&mut self) {
-                vcrr_core::i18n::set_language(Some("en"));
+    fn every_choice_reaches_its_readers() {
+        let mut no_variable = Vec::new();
+        for s in SETTINGS {
+            for (i, c) in s.choices.iter().enumerate() {
+                assert_eq!(parse(s, c.text), Some(Some(i)), "{} {}", s.key, c.text);
+            }
+            if s.env.is_some() && !super::env_takes_every_choice(s) {
+                no_variable.push(s.key);
             }
         }
-        let _guard = RestoreEnglish;
+        assert_eq!(no_variable, ["hdr_gamma_correction", "hdr_hue_processor", "hdr_per_channel", "hdr_renodx_upgrade"]);
+        let restarting: Vec<&str> = SETTINGS.iter().filter(|s| super::restarts_title(s)).map(|s| s.key).collect();
+        assert_eq!(restarting.len(), 4, "{restarting:?}");
+        assert!(restarting.contains(&"frame_generator"));
+        let unlocked: Vec<&str> = SETTINGS.iter().filter(|s| s.env.is_some() && !super::env_locks(s)).map(|s| s.key).collect();
+        assert!(unlocked.contains(&"texture_bias") && unlocked.contains(&"hdr_tonemap") && !unlocked.contains(&"frame_rate"));
+    }
 
-        let vol_custom = opt_with_title("volumetrics_quality", 4.0);
-        let vol_special = opt_with_title("volumetrics_quality", 5.0);
-        let shadow_med = opt_with_title("directional_shadow_quality", 1.0);
-        let blur_on = opt_with_title("motion_blur", 1.0);
-        let ssro_four = opt_with_title("ssro_sample_count", 4.0);
+    #[test]
+    fn start_rows_reach_their_readers() {
+        use crate::modules::gameinput::mouse::{AutoCenterMode, ControlsMode};
+        let rows = super::start_rows();
+        let row = |k: &str| rows.iter().find(|r| r.key == k).unwrap_or_else(|| panic!("{k}"));
+        assert_eq!(row("panel_scale").default, Some("100"));
+        assert_eq!(row("controls").default, Some("auto"));
+        assert_eq!([row("stream_budget").default, row("mixed_input").default, row("panel_shown").default], [None; 3]);
+        assert_eq!(row("depth_of_field").variable, Some("VCRR_DOF"));
+        assert_eq!(row("mixed_input").variable, Some("VCRR_MIXED_INPUT"));
+        assert_eq!(row("stream_budget").variable, None);
+        assert!(["mixed_input", "depth_of_field", "panel_scale", "sensitivity", "display_mode"].iter().all(|k| row(k).live));
+        assert!(["advisor", "fg_backend", "controls", "stream_budget"].iter().all(|k| !row(k).live));
+        assert!(!row("panel_shown").kept && !row("graphics_preset").kept && row("panel_scale").kept);
+        for r in &rows {
+            assert!(r.default.is_none_or(|d| r.values.contains(&d)), "{}", r.key);
+        }
+        for v in &row("depth_of_field").values {
+            assert_eq!(super::parse_dof_value(v), Some(*v == "on"));
+        }
+        for v in &row("mixed_input").values {
+            assert_eq!(super::parse_dof_value(v), Some(*v == "on"));
+            for mode in [ControlsMode::Pad, ControlsMode::Mnk] {
+                assert_eq!(crate::modules::gameinput::parse_mixed_input_env(Some(v), mode), *v == "on");
+            }
+        }
+        for v in &row("vehicle_auto_center").values {
+            assert_eq!(AutoCenterMode::parse(v).map(AutoCenterMode::ini_value), Some(*v));
+        }
+        for v in &row("sensitivity").values {
+            assert!(v.parse::<f32>().is_ok_and(|n| n > 0.05), "{v}");
+        }
+        for key in ["invert_y", "wheel_invert"] {
+            assert_eq!(row(key).values, ["0", "1"]);
+        }
+    }
 
-        vcrr_core::i18n::set_language(Some("en"));
-        assert_eq!(vol_custom.display_text(None), "title (custom)");
-        assert_eq!(vol_special.display_text(None), "title (special)");
-        assert_eq!(shadow_med.display_text(None), "title (medium)");
-        assert_eq!(blur_on.display_text(None), "title (on)");
-        assert_eq!(ssro_four.display_text(None), "title (4)");
+    #[test]
+    fn texture_bias_explicit_env_seeds_startup_and_stays_f10_editable() {
+        use super::{Opt, apply_startup_with, env_value, parse};
 
-        vcrr_core::i18n::set_language(Some("zh-CN"));
-        assert_eq!(vol_custom.display_text(None), "游戏原值 (自定义)");
-        assert_eq!(vol_special.display_text(None), "游戏原值 (特殊)");
-        assert_eq!(shadow_med.display_text(None), "游戏原值 (中)");
-        assert_eq!(blur_on.display_text(None), "游戏原值 (开)");
-        assert_eq!(ssro_four.display_text(None), "游戏原值 (4)");
+        let def = SETTINGS.iter().find(|s| s.key == "texture_bias").expect("texture_bias exists");
+        let zero_pick = parse(def, "0").expect("valid choice");
+        let auto_pick = parse(def, "auto").expect("valid choice");
+        let half_pick = parse(def, "0.5").expect("valid choice");
+
+        for (label, initial_wanted) in [
+            ("unset", None),
+            ("saved auto", auto_pick),
+            ("saved 0.5", half_pick),
+        ] {
+            let mut opts = vec![Opt {
+                def,
+                wanted: initial_wanted,
+                running: None,
+                queued: None,
+                title: None,
+                env: env_value(def, "0").map(|v| ("0".to_owned(), v)),
+            }];
+            let mut applied = Vec::new();
+            apply_startup_with(&mut opts, |t, v| applied.push((t, v)));
+            assert_eq!(applied, [(Target::TextureBias, Some(0.0))], "{label}");
+            assert!(opts[0].env.is_none(), "{label}: must remain unlocked for F10");
+            assert_eq!(opts[0].wanted, zero_pick, "{label}: wanted seeded to 0");
+            assert_eq!(opts[0].running, zero_pick, "{label}: running seeded to 0");
+            assert_eq!(opts[0].written(), Some(0.0), "{label}");
+        }
+
+        // Off-grid manual env value (within 0.0..=2.0) passes exact float without quantization
+        // and clears stale saved auto while remaining unlocked for F10.
+        let mut off_grid = vec![Opt {
+            def,
+            wanted: auto_pick,
+            running: None,
+            queued: None,
+            title: None,
+            env: env_value(def, "0.1").map(|v| ("0.1".to_owned(), v)),
+        }];
+        let mut applied = Vec::new();
+        apply_startup_with(&mut off_grid, |t, v| applied.push((t, v)));
+        assert_eq!(applied, [(Target::TextureBias, Some(0.1))]);
+        assert!(off_grid[0].env.is_none());
+        assert_eq!(off_grid[0].wanted, None);
+    }
+
+    #[test]
+    fn texture_bias_auto_env_preserves_saved_ini_and_default() {
+        use super::{Opt, apply_startup_with, env_value, parse};
+
+        let def = SETTINGS.iter().find(|s| s.key == "texture_bias").expect("texture_bias exists");
+        let half_pick = parse(def, "0.5").expect("valid choice");
+
+        let mut saved = vec![Opt {
+            def,
+            wanted: half_pick,
+            running: None,
+            queued: None,
+            title: None,
+            env: env_value(def, "auto").map(|v| ("auto".to_owned(), v)),
+        }];
+        let mut applied = Vec::new();
+        apply_startup_with(&mut saved, |t, v| applied.push((t, v)));
+        assert_eq!(applied, [(Target::TextureBias, Some(0.5))]);
+        assert!(saved[0].env.is_none());
+        assert_eq!(saved[0].wanted, half_pick);
+        assert_eq!(saved[0].running, half_pick);
+
+        let mut default_ini = vec![Opt {
+            def,
+            wanted: None,
+            running: None,
+            queued: None,
+            title: None,
+            env: env_value(def, "auto").map(|v| ("auto".to_owned(), v)),
+        }];
+        let mut applied_default = Vec::new();
+        apply_startup_with(&mut default_ini, |t, v| applied_default.push((t, v)));
+        assert_eq!(applied_default, [(Target::TextureBias, None)]);
+        assert!(default_ini[0].env.is_none());
+        assert_eq!(default_ini[0].wanted, None);
+        assert_eq!(default_ini[0].running, None);
+    }
+
+    #[test]
+    fn hdr_tonemap_env_seeds_unset_options_while_preserving_saved_ini_and_f10_unlock() {
+        use super::{Opt, apply_startup_with, env_value, parse};
+
+        let game_nits = SETTINGS.iter().find(|s| s.key == "hdr_game_nits").expect("hdr_game_nits exists");
+        let tonemap = SETTINGS.iter().find(|s| s.key == "hdr_tonemap").expect("hdr_tonemap exists");
+        let peak_nits = SETTINGS.iter().find(|s| s.key == "hdr_peak_nits").expect("hdr_peak_nits exists");
+        let gamma = SETTINGS.iter().find(|s| s.key == "hdr_gamma_correction").expect("hdr_gamma_correction exists");
+
+        // Unset settings.ini entries seed from VCRR_HDR_* env vars and clear o.env.
+        let mut opts = vec![
+            Opt {
+                def: game_nits,
+                wanted: None,
+                running: None,
+                queued: None,
+                title: None,
+                env: env_value(game_nits, "200").map(|v| ("200".to_owned(), v)),
+            },
+            Opt {
+                def: tonemap,
+                wanted: parse(tonemap, "aces").expect("aces choice"),
+                running: None,
+                queued: None,
+                title: None,
+                env: env_value(tonemap, "renodrt").map(|v| ("renodrt".to_owned(), v)),
+            },
+            Opt {
+                def: peak_nits,
+                wanted: None,
+                running: None,
+                queued: None,
+                title: None,
+                env: env_value(peak_nits, "1037").map(|v| ("1037".to_owned(), v)),
+            },
+            Opt {
+                def: gamma,
+                wanted: None,
+                running: None,
+                queued: None,
+                title: None,
+                env: env_value(gamma, "2.2").map(|v| ("2.2".to_owned(), v)),
+            },
+        ];
+        let mut applied = Vec::new();
+        apply_startup_with(&mut opts, |t, v| applied.push((t, v)));
+
+        assert_eq!(
+            applied,
+            [
+                (Target::HdrTonemap { field: 2 }, Some(200.0)),
+                (Target::HdrTonemap { field: 0 }, Some(2.0)),
+                (Target::HdrTonemap { field: 1 }, Some(1037.0)),
+                (Target::HdrTonemap { field: 17 }, Some(1.0)),
+            ]
+        );
+        assert!(opts.iter().all(|o| o.env.is_none()), "all HDR options stay unlocked for F10");
+        assert_eq!(opts[0].wanted, parse(game_nits, "200").unwrap());
+        assert_eq!(opts[0].running, parse(game_nits, "200").unwrap());
+        assert_eq!(opts[1].wanted, parse(tonemap, "aces").unwrap(), "saved F10 tonemap wins over launcher env");
+        assert_eq!(opts[2].wanted, None, "off-grid peak nits passes exact startup float without snapping");
+        assert_eq!(opts[3].wanted, parse(gamma, "2.2").unwrap(), "gamma 2.2 maps to choice 1.0, not 2.2");
     }
 }

@@ -273,7 +273,13 @@ pub(super) fn default_text() -> String {
          ; Keep warmed graphics pipelines resident in system RAM. Enable only on PCs with 64 GB\n\
          ; or more of installed system RAM and sufficient commit headroom.\n\
          ; Values: default (off), off, on. Takes effect at the next start. VCRR_KEEP_GRAPHICS_PIPELINES wins.\n\
-         keep_graphics_pipelines = default\n",
+         keep_graphics_pipelines = default\n\
+         \n\
+         ; NVIDIA Reflex 2 Frame Warp (experimental): the picture shifted to the newest mouse or stick move just\n\
+         ; before it is shown, the interface kept still. Needs nvngx_latewarp.dll in bin\\reflex2 (the launcher's\n\
+         ; Reflex 2 button adds the file you pick) and frame generation off. RTX cards.\n\
+         ; Values: default (off), off, on. Takes effect at the next start.\n\
+         frame_warp = default\n",
     );
     out
 }
@@ -297,16 +303,16 @@ mod tests {
 
     #[test]
     fn an_old_key_is_read_and_saved_as_the_current_one() {
-        let mut file = File::parse("[untested]\ntex_lod_scale_buildings = 0.75 ; mine\nlod_scale = 2\n");
+        // A settings file from VCRR 0.3.0 names these options as it did;
+        // this engine reads and saves them under its own keys.
+        let mut file = File::parse("[untested]\ntexture_distance_buildings = 0.75 ; mine\nobject_detail_distance = 2\n");
         let keys: Vec<(String, String)> = file.entries().map(|e| (e.key.to_owned(), e.value.to_owned())).collect();
-        assert_eq!(keys[0], ("texture_distance_buildings".to_owned(), "0.75".to_owned()));
-        assert_eq!(keys[1], ("object_detail_distance".to_owned(), "2".to_owned()));
-        file.set("texture_distance_buildings", "1", Page::Untested);
-        assert_eq!(
-            file.text(),
-            "[untested]\ntexture_distance_buildings = 1 ; mine\nobject_detail_distance = 2\n"
-        );
+        assert_eq!(keys[0], ("tex_lod_scale_buildings".to_owned(), "0.75".to_owned()));
+        assert_eq!(keys[1], ("lod_scale".to_owned(), "2".to_owned()));
+        file.set("tex_lod_scale_buildings", "1", Page::Untested);
+        assert_eq!(file.text(), "[untested]\ntex_lod_scale_buildings = 1 ; mine\nlod_scale = 2\n");
     }
+
 
     #[test]
     fn a_plain_value_ends_at_its_first_semicolon_or_hash_as_before() {

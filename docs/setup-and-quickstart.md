@@ -1,6 +1,6 @@
 # Setup, Quick Start & Save Migration Guide
 
-> **Important:** This repository (**VCRR**, `github.com/larpcity/larp`) contains **only** the open-source `vcrr.exe` compatibility layer (`GPL-3.0-or-later`). It contains **no** game files, assets, or proprietary SDK DLLs.
+> **Important:** This repository (**VCRR**, `github.com/sh4rron/vcrr`) contains **only** the open-source `vcrr.exe` compatibility layer (`GPL-3.0-or-later`). It contains **no** game files, assets, or proprietary SDK DLLs.
 
 ---
 
@@ -61,7 +61,7 @@ With VCRR's `vcrr.exe`, you **do not** need NVIDIA Profile Inspector. Open **Win
 
 *(You can check the current setting anytime without admin rights using `& "C:\path\to\Vcrr\bin\vcrr.exe" nv-profile`.)*
 
-**Coming from larp or another fork?** Run `nv-profile` again for `vcrr.exe`. The driver ties its profile to an executable's name, so a profile made for `larp.exe` leaves `vcrr.exe` on the 512 MiB default, and the game is lost with `0x887A0005` a few minutes into play.
+**Coming from another build?** Run `nv-profile` again for `vcrr.exe`. The driver ties its profile to an executable's name, so a profile made for another exe leaves `vcrr.exe` on the 512 MiB default, and the game is lost with `0x887A0005` a few minutes into play.
 
 ### Step 3 - Laptop / Dual-GPU Users: Dedicated GPU Selection
 Since **v1.1.8 (#852)**, `vcrr.exe` automatically prefers high-performance hardware D3D12 adapters that support Enhanced Barriers and skips integrated GPUs that lack it. If your laptop still routes `vcrr.exe` to an iGPU (e.g., `exit -1073740791` / `WaterTarget`), also set it manually:
@@ -75,7 +75,7 @@ Since **v1.1.8 (#852)**, `vcrr.exe` automatically prefers high-performance hardw
 |---|---|---|---|
 | **16–32 GB** (RTX 4080/4090/5070 Ti/5080/5090, RX 7900/9070 XT) | `series-x.cmd` | `stream_budget = default` | DLSS/FSR Quality, Frame Gen 2x–4x, Reflex On |
 | **12 GB** (RTX 3060 12GB, 4070, 5070, RX 6700 XT / 9060 XT) | `series-s.cmd` *(or `series-x.cmd` w/ budget)* | `stream_budget = 3000` (if Series X) | DLSS/FSR Quality or Balanced, Frame Gen 2x |
-| **8–10 GB** (RTX 3070, 3070 Ti, 3080 10GB, 4060 Ti 8GB) | **`series-s.cmd`** | `stream_budget = default` (8 GB cards: auto ≈3300) | DLSS Quality or Balanced, Frame Gen 2x, Texture Detail Default/-1 |
+| **8–10 GB** (RTX 3070, 3070 Ti, 3080 10GB, 4060 Ti 8GB) | **`series-s.cmd`** | `stream_budget = default` (8 GB cards: auto 4000) | DLSS Quality or Balanced, Frame Gen 2x, Texture Detail Default/-1 |
 | **6 GB** (RTX 2060, 3060 Laptop, 4050 Laptop - *tight!*) | **`series-s.cmd`** | leave `stream_budget` unset (auto: 2400; below about 2200 the game misses roads and faces and may crash, #3080) | DLSS Performance, Texture Detail -2, close browsers/overlays |
 
 > [!WARNING]
@@ -115,11 +115,9 @@ The report includes the build, runtime, console profile, hardware model and memo
 
 ---
 
-## 4. Migrating Game Saves (Darner / VIctory / FoxHound ↔ Vcrr)
+## 4. Migrating Game Saves from Another Build
 
-1. Close the game. Find the source profile containing **both** `saves\` and `storage\`. If either folder is missing, stop before moving anything at the destination. Keep the source intact. Common source locations include
-   - **Darner:** `%LOCALAPPDATA%\darner\data\7952987A\`
-   - **VIctory / FoxHound:** `%LOCALAPPDATA%\victory\data\7952987A\`
+1. Close the game. Find the source profile containing **both** `saves\` and `storage\`. If either folder is missing, stop before moving anything at the destination. Keep the source intact. Another build usually keeps them in `%LOCALAPPDATA%\<its name>\data\7952987A\` or in its own folder's `data\7952987A\`.
    - If an earlier copy created `7952987A\7952987A\saves\`, the inner `7952987A\` is a separate profile. Choose it as the source only if it contains the saves you want and both folders are present.
 2. Locate the destination profile using the launcher you normally use.
    - With the packaged Windows `series-s.cmd` or `series-x.cmd`, open `data\7952987A\` in the `Vcrr\` folder containing that launcher. If the launcher prints a `log:` path ending in `logs\play.log`, the folder containing `logs` is the package root.
@@ -153,7 +151,7 @@ Vcrr does not require an external launcher, but if you want to build and launch 
      ],
      "exe": "target\\release\\vcrr.exe",
      "launchArgs": "run \"{gameExe}\" --execute",
-     "notes": "VCRR (github.com/sh4rron/vcrr), a fork of LarpCity's larp.",
+     "notes": "VCRR (github.com/sh4rron/vcrr).",
      "recommended": {}
    }
    ```
@@ -183,8 +181,6 @@ On RTX 40 Ada and RTX 50 Blackwell, `VCRR_MFG_UNLOCKER=1` enables vcrr's built-i
    - `<exe dir>\..\mfg\` (for example `Vcrr\mfg\`)
    - `%LOCALAPPDATA%\vcrr\mfg\`
    - `%LOCALAPPDATA%\vcrr\mfg-unlocker\`
-   - `%LOCALAPPDATA%\darner\mfg\`
-   - `%LOCALAPPDATA%\darner\mfg-unlocker\`
    - then `<exe dir>\winmm.dll` (beside `vcrr.exe`)
 
    Or set `VCRR_MFG_UNLOCKER_DLL` to the full path of that DLL (this alone is enough; `VCRR_MFG_UNLOCKER=1` is then not required). A `winmm.dll` beside `vcrr.exe` is also the delay-loaded proxy; if that file is already loaded, it is reused as the unlocker.

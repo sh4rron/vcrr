@@ -110,8 +110,8 @@ than drawing (about 16 ms of real work in a 42 ms frame). That is what VCRR work
    ```powershell
    .\bin\vcrr.exe nv-profile --mb 1024
    ```
-   **Coming from larp or another fork?** The driver's profile belongs to an executable by its
-   name, so one made for `larp.exe` does not cover `vcrr.exe`. `.\bin\vcrr.exe nv-profile` (no
+   **Coming from another build?** The driver's profile belongs to an executable by its
+   name, so one made for another exe does not cover `vcrr.exe`. `.\bin\vcrr.exe nv-profile` (no
    admin needed) shows what is set.
 4. **Laptops:** in **Windows Settings > System > Display > Graphics**, add `VCRR\bin\vcrr.exe`
    and set it to **High performance**.
@@ -119,9 +119,8 @@ than drawing (about 16 ms of real work in a 42 ms frame). That is what VCRR work
    100 %: input is held until then. `series-s.cmd` suits 8 to 12 GB of video memory,
    `series-x.cmd` 16 GB and more.
 
-Coming from an older build? Settings, saves and the shader cache carry over: old `LARP_*`
-variables are still read (as the `VCRR_*` they became), and settings exported by older builds
-still import.
+Coming from an older VCRR? Settings, saves and the shader cache carry over, and settings
+exported by older VCRR builds still import.
 
 ## What VCRR adds
 
@@ -201,13 +200,7 @@ here.
 
 ## Shoutouts
 
-VCRR stands on the work of these projects and the people behind them. Thank you.
+VCRR stands on open-source work released under the GPL by the community, whose authors keep
+their copyright. Thank you to them, and to everyone who sent captures, logs and fixes.
 
-- **CNF's original `larp`** (`GPL-3.0-or-later`): the compatibility layer everything here started from.
-- **[LarpCity](https://github.com/larpcity/larp)** and its contributors (`GPL-3.0-or-later`): the direct source base of VCRR.
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors (`GPL-3.0-or-later`).
-- **[Darner](https://github.com/tyr0nsur/Darner)** and contributors (`GPL-3.0-or-later`): DualSense, button prompts, `nv-profile`, HDR10 and more.
-- **[VODKA](https://github.com/skuza-oss/vodka)** by skuza and contributors (`GPL-3.0-or-later`): a fellow fork whose performance work showed the way. Sixteen of VCRR's shader replacements (clouds, hair, terrain, foliage, global illumination and others) are adapted from VODKA's, and its finding that four Streamline buffers made frame generation's pacing uneven set VCRR's default of two.
-- **SFL-Larp** by skodar (`GPL-3.0`): the Skodar frame generation choice is ported from its Streamline setup.
 - **[XCL](https://github.com/ivall/xcl)** by ivall and contributors (`GPL-2.0-only`): a behavioural reference.
-- The forks and testers of the community: `larp-amd`, `VIda-LARP`, `larp-amd-linux`, gamingwithhomie's `larp`, and everyone who sent captures, logs and fixes upstream.

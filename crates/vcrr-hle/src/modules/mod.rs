@@ -42,13 +42,7 @@ pub mod xuser;
 use crate::HleModule;
 
 pub(crate) fn all() -> Vec<HleModule> {
-    all_with(xmem::report_title_memory())
-}
-
-/// The modules; the title's `VirtualFree` is hooked only when it is told its
-/// own memory (`title_memory`, `VCRR_TITLE_MEMORY=title`).
-pub(crate) fn all_with(title_memory: bool) -> Vec<HleModule> {
-    let mut all = vec![
+    vec![
         kernel::module(),
         xgameruntime::module(),
         gameinput::module(),
@@ -66,20 +60,15 @@ pub(crate) fn all_with(title_memory: bool) -> Vec<HleModule> {
         waits::module(),
         xmem::module(),
         xsystem::module(),
-    ];
-    if title_memory {
-        all.push(xmem::release_module());
-    }
-    all
+    ]
 }
 
 /// `VCRR_TRAINER=1` (off by default): maps a shared controller page at `0x5A52_4F58_0000`
-/// for mod menus (Z-ROX) so controller navigation inside the menu is held back from the title.
+/// for external trainer menus so controller navigation inside the menu is held back from the title.
 pub(crate) fn trainer() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         trainer_said(std::env::var_os("VCRR_TRAINER").as_deref())
-            || trainer_said(std::env::var_os("DARNER_TRAINER").as_deref())
     })
 }
 

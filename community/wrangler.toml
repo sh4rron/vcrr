@@ -1,0 +1,21 @@
+# VCRR community server. Free tier only: Workers + SQLite-backed Durable Objects.
+# Secrets (never in this file): `npx wrangler secret put SESSION_SECRET` and
+# `npx wrangler secret put GITHUB_CLIENT_ID` (a GitHub OAuth app with device flow on).
+name = "vcrr-community"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+OWNER_LOGIN = "sh4rron"
+
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "Hub"
+
+[[durable_objects.bindings]]
+name = "ROOM"
+class_name = "Room"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Hub", "Room"]

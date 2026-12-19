@@ -14,6 +14,8 @@ vcrr-loader.workspace = true
 vcrr-hle.workspace = true
 vcrr-shader = { workspace = true, features = ["host"] }
 vcrr-game.workspace = true
+vcrr-pipeline.workspace = true
+vcrr-recomp.workspace = true
 # Only for the diagnostics build's counting allocator (`main.rs` `HEAP`).
 vcrr-gpu.workspace = true
 mimalloc.workspace = true
@@ -25,7 +27,7 @@ clap.workspace = true
 walkdir.workspace = true
 vcrr-tracy.workspace = true
 tracing.workspace = true
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_SystemInformation"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [features]
 # Debug-level logs and the debugging switches (frame capture, stack dumps,
@@ -44,6 +46,7 @@ tracy = ["vcrr-tracy/tracy"]
 # NVIDIA's Aftermath on Windows (`vcrr-gpu` `aftermath.rs`, `VCRR_AFTERMATH`): built only
 # when asked for (`--features aftermath`).
 aftermath = ["vcrr-hle/aftermath"]
+# Flush LLVM PGO counters before TerminateProcess during -Cprofile-generate runs.
 
 [lints]
 workspace = true

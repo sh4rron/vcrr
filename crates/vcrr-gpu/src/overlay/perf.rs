@@ -15,7 +15,7 @@
 //! elsewhere: atomics, the frame line's per-second figures ([`second`]) and the system's memory
 //! queries; no lock of the submission path is taken.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 /// The panel's size: off, small or medium.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -26,6 +26,14 @@ pub enum Size {
 }
 
 impl Size {
+    pub fn from_setting(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "0" | "off" => Self::Off,
+            "mini" | "small" => Self::Small,
+            _ => Self::Medium,
+        }
+    }
+
     pub fn of(n: u32) -> Size {
         match n % 3 {
             1 => Size::Small,
@@ -46,11 +54,7 @@ fn toggles() -> u32 {
     if t != UNREAD {
         return t;
     }
-    let start = match std::env::var("VCRR_PERF_OVERLAY").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
-        "" | "0" | "off" => Size::Off,
-        "mini" | "small" => Size::Small,
-        _ => Size::Medium,
-    };
+    let start = Size::from_setting(&std::env::var("VCRR_PERF_OVERLAY").unwrap_or_default());
     let _ = TOGGLES.compare_exchange(UNREAD, start as u32, Ordering::AcqRel, Ordering::Acquire);
     TOGGLES.load(Ordering::Acquire)
 }
@@ -61,13 +65,40 @@ pub fn size() -> Size {
 }
 
 /// Whether F9 is held, as last seen.
-static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HELD: AtomicBool = AtomicBool::new(false);
+static CLASSIC_PINNED: AtomicBool = AtomicBool::new(false);
+
+#[inline(never)]
+pub fn toggle_classic_pinned() {
+    if bench() || super::ingame::bench() {
+        return;
+    }
+    let pinned = !CLASSIC_PINNED.fetch_xor(true, Ordering::AcqRel);
+    super::ingame::hide_hud(pinned);
+    set_size(if pinned { Size::Medium } else { Size::Off });
+}
 
 /// F9 seen held or not (by the title's input or by [`poll_key`]): a press shows the next size.
-pub fn key(held: bool) {
-    if HELD.swap(held, Ordering::AcqRel) != held && held {
+#[inline(never)]
+pub fn key(held: bool, shift: bool) {
+    if HELD.swap(held, Ordering::AcqRel) == held || !held || bench() || super::ingame::bench() {
+        return;
+    }
+    if shift {
+        toggle_classic_pinned();
+        return;
+    }
+    if classic_pinned() {
+        toggle_classic_pinned();
+    }
+    if !super::ingame::cycle_hud() {
         toggle();
     }
+}
+
+fn bench() -> bool {
+    static BENCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *BENCH.get_or_init(|| super::ingame::bench_mode(std::env::vars()))
 }
 
 /// F9 read while the game's window has the focus, at most every [`POLL_EVERY_MS`]: the title does not
@@ -83,17 +114,48 @@ fn poll_key() {
     }
     LAST.store(now, Ordering::Relaxed);
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
     let mut pid = 0u32;
     // SAFETY: plain queries of the foreground window and the key's state.
     let ours = unsafe {
-        let window = GetForegroundWindow();
+        let window = foreground_for_legacy_poll();
         !window.is_invalid() && GetWindowThreadProcessId(window, Some(&mut pid)) != 0 && pid == std::process::id()
     };
     if ours {
         // SAFETY: as above.
-        key(unsafe { GetAsyncKeyState(0x78) } as u16 & 0x8000 != 0);
+        let down = |vk| unsafe { GetAsyncKeyState(vk) < 0 };
+        let held = down(0x78);
+        key(held, held && [0x10, 0xA0, 0xA1].into_iter().any(down));
     }
+}
+
+#[inline(never)]
+fn foreground_for_legacy_poll() -> windows::Win32::Foundation::HWND {
+    if bench() {
+        windows::Win32::Foundation::HWND::default()
+    } else {
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }
+    }
+}
+
+static YIELDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn classic_pinned() -> bool {
+    CLASSIC_PINNED.load(Ordering::Acquire)
+}
+
+pub(super) fn ingame_owns_corner() -> bool {
+    super::ingame::usable() && !classic_pinned()
+}
+
+fn yields_to_ingame() -> bool {
+    let ingame_usable = ingame_owns_corner();
+    if YIELDED.swap(ingame_usable, Ordering::AcqRel) != ingame_usable && ingame_usable {
+        let _sampler = sampler::lock();
+        super::painted::sized(Size::Off);
+        super::hide_corner();
+    }
+    ingame_usable
 }
 
 /// The time between two readings of F9 by [`poll_key`].
@@ -114,12 +176,12 @@ pub fn toggle() {
 
 /// Shows the panel at `size` from now on (the settings menu): as F9 would after enough presses.
 pub fn set_size(size: Size) {
+    if bench() {
+        return;
+    }
     let t = toggles();
     let _sampler = sampler::lock();
     let ahead = (size as u32 + 3 - t % 3) % 3;
-    if ahead == 0 {
-        return;
-    }
     TOGGLES.store(t + ahead, Ordering::Release);
     if size == Size::Off {
         super::hide_corner();
@@ -138,6 +200,14 @@ fn session(t: u32) -> u32 {
 /// AMD's (one added to each), and whether Streamline presents the generated frames (our presents
 /// then count only the title's).
 pub(super) fn generation() -> (u32, &'static str, bool, bool) {
+    if crate::xefg::presents() {
+        let shown = crate::xefg::shown_each();
+        return if shown > 1 { (shown, "XeSS", false, true) } else { (0, "", false, true) };
+    }
+    if crate::dlssfg::running() == Some(crate::dlssfg::Generator::Slproxy) {
+        let shown = crate::slproxy::shown_each();
+        return if shown > 1 { (shown, "Slproxy", false, true) } else { (0, "", false, true) };
+    }
     if crate::slfg::live() {
         let n = crate::slfg::shown_per_frame();
         return if n > 1 { (n, "DLSS", false, true) } else { (0, "", false, true) };
@@ -169,6 +239,7 @@ static BUSY: AtomicU32 = AtomicU32::new(u32::MAX);
 static COPIED: AtomicU32 = AtomicU32::new(u32::MAX);
 
 /// The frame line's figures of the second just counted (`host`'s meter).
+#[inline(never)]
 pub(crate) fn second(busy_percent: Option<f64>, copied_mb: f64) {
     BUSY.store(
         (busy_percent.unwrap_or(f64::NAN) as f32).to_bits(),
@@ -177,7 +248,18 @@ pub(crate) fn second(busy_percent: Option<f64>, copied_mb: f64) {
     COPIED.store((copied_mb as f32).to_bits(), Ordering::Relaxed);
 }
 
-pub(crate) use sampler::frame;
+pub(crate) fn busy_share() -> Option<f32> {
+    let percent = f32::from_bits(BUSY.load(Ordering::Relaxed));
+    percent.is_finite().then(|| (percent / 100.0).clamp(0.0, 1.0))
+}
+
+#[inline(never)]
+pub(crate) fn frame() {
+    poll_key();
+    if bench() || !yields_to_ingame() {
+        sampler::frame();
+    }
+}
 
 /// Frame times (ms) for the 1% low, 0.1% low, and longest frame. Both F9
 /// panels use the mean duration of the slowest fraction of title frames.
@@ -268,8 +350,8 @@ mod sampler {
 
     /// One of the title's frames reached the host's present (on either
     /// path).
+    #[inline(never)]
     pub(crate) fn frame() {
-        super::poll_key();
         let size = Size::of(toggles());
         if size == Size::Off {
             return;
@@ -404,6 +486,7 @@ mod sampler {
     /// row for each of these of [`ROW_LEAST`] or more, its name in its
     /// colour and its size, with a bar of its share of the same scale
     /// under it; the smaller ones, whatever they are, in one row.
+    #[inline(never)]
     fn memory(rows: &mut Vec<Row>, budget: u64, used: u64) {
         let a = crate::hostmem::now();
         let mut parts: Vec<(&str, u64, [u8; 3])> =
@@ -441,23 +524,8 @@ mod sampler {
         }
     }
 
-    fn memory_usage_text(used: u64, total: u64) -> String {
-        format!("{:.1} / {:.1} GB", gb(used), gb(total))
-    }
-
-    /// Available and total physical RAM, sampled only when the F9 panel refreshes.
-    fn physical_memory() -> Option<(u64, u64)> {
-        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-
-        // SAFETY: MEMORYSTATUSEX is plain data filled by the Win32 call.
-        let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
-        status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-        // SAFETY: dwLength is initialized to the exact structure size.
-        let ok = unsafe { GlobalMemoryStatusEx(&mut status) } != 0;
-        ok.then_some((status.ullAvailPhys, status.ullTotalPhys))
-    }
-
     impl Sampler {
+        #[inline(never)]
         fn panel(&self) -> Panel {
             // The title's frames: the last second's rate, large, and its
             // frame time; after the rate, in brackets, what the swap chain
@@ -500,6 +568,9 @@ mod sampler {
                 head.push(span(3, "fps", Tone::Dim));
             }
             let mut rows = vec![Row { band: Band::Head, spans: head }];
+            if let Some(status) = crate::framewarp::status() {
+                rows.push(Row { band: Band::Plain, spans: vec![span(0, status, Tone::Value)] });
+            }
             // The frames' times, a bar each, the top of the graph the
             // longest (at least 33.3 ms, a frame at 30 fps); one more than
             // half again as long as the median is a hitch.
@@ -546,16 +617,6 @@ mod sampler {
                     Tone::Value,
                 ));
             }
-            // System physical RAM (used / installed), separate from the
-            // process's committed private memory below.
-            if let Some((available, total)) = physical_memory() {
-                let used = total.saturating_sub(available);
-                rows.push(line(
-                    "RAM",
-                    memory_usage_text(used, total),
-                    Tone::Value,
-                ));
-            }
             // Memory: the process's committed private memory, labelled
             // Commit, not RAM: it counts pages committed whether in the PC's
             // physical memory or not, so it reads above the resident figure
@@ -593,25 +654,6 @@ mod sampler {
                 ));
             }
             Panel { columns: COLUMNS, rows }
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::{memory_usage_text, physical_memory};
-
-        #[test]
-        fn memory_usage_text_shows_used_and_total_in_gib() {
-            const GIB: u64 = 1 << 30;
-            assert_eq!(memory_usage_text(8 * GIB, 32 * GIB), "8.0 / 32.0 GB");
-        }
-
-        #[test]
-        fn physical_memory_reports_sane_totals() {
-            let (available, total) =
-                physical_memory().expect("GlobalMemoryStatusEx should report physical memory");
-            assert!(total > 0);
-            assert!(available <= total);
         }
     }
 }

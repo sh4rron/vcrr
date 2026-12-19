@@ -47,6 +47,19 @@ fn add(i: usize, n: u64) {
     COUNTS[i].fetch_add(n, Relaxed);
 }
 
+fn parse_fill_at_close(value: Option<&str>) -> bool {
+    value.map(str::trim).is_some_and(|v| ["1", "true", "on", "yes"].iter().any(|on| v.eq_ignore_ascii_case(on)))
+}
+
+fn fill_at_close_enabled() -> bool {
+    static FILL_AT_CLOSE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FILL_AT_CLOSE.get_or_init(|| {
+        let on = parse_fill_at_close(std::env::var("VCRR_FILL_AT_CLOSE").ok().as_deref());
+        tracing::info!(on, "perf: fills of table constant views at the list's close (VCRR_FILL_AT_CLOSE, default off)");
+        on
+    })
+}
+
 /// A list's fills held for its close: (destination in its scratch memory,
 /// source in title memory, bytes); with the check, the bytes each copied
 /// and where they are kept.
@@ -64,7 +77,22 @@ impl AtClose {
     /// Whether a fill of `len` bytes from `src` (made by `from`) is held for
     /// the close, then held; else it stays a step of the submission.
     pub(crate) fn hold(&mut self, dst: usize, src: usize, len: usize, from: crate::host::StepFrom) -> bool {
+        self.hold_with(dst, src, len, from, fill_at_close_enabled())
+    }
+
+    fn hold_with(&mut self, dst: usize, src: usize, len: usize, from: crate::host::StepFrom, enabled: bool) -> bool {
         if from != crate::host::StepFrom::FillTable {
+            return false;
+        }
+        if !enabled {
+            #[cfg(feature = "diagnostics")]
+            {
+                if !crate::regions::in_execute_read(src, len) {
+                    add(at::LEFT_ELSEWHERE, 1);
+                }
+                add(at::LEFT, 1);
+                add(at::LEFT_BYTES, len as u64);
+            }
             return false;
         }
         if !crate::regions::in_execute_read(src, len) {
@@ -211,4 +239,71 @@ pub(crate) fn line(frames: f64) {
         f(at::LEFT_ELSEWHERE),
         f(at::UNCLOSED),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::StepFrom;
+
+    const POOL_BASE: usize = 0x7d10_0000_0000;
+    const POOL_LEN: usize = 0x10_0000;
+    const OUTSIDE: usize = 0x7d20_0000_0000;
+    const DST: usize = 0x1000;
+    const LEN: usize = 0x100;
+
+    fn transient_pool() -> usize {
+        crate::regions::reserved(POOL_BASE, POOL_LEN, 0, 0, 0x8404, false);
+        assert!(crate::regions::in_execute_read(POOL_BASE + 0x40, LEN));
+        POOL_BASE + 0x40
+    }
+
+    #[test]
+    fn fill_at_close_parse_defaults_off_and_turns_on_only_for_on_tokens() {
+        let on = [Some("1"), Some(" 1 "), Some("true"), Some("TRUE"), Some("on"), Some(" On "), Some("yes"), Some("YES\t")];
+        for on in on {
+            assert!(parse_fill_at_close(on), "{on:?}");
+        }
+        let off = [None, Some(""), Some("0"), Some("false"), Some("off"), Some(" OFF "), Some("no"), Some("bogus"), Some("2")];
+        for off in off {
+            assert!(!parse_fill_at_close(off), "{off:?}");
+        }
+    }
+
+    #[test]
+    fn fill_at_close_hold_follows_the_environment() {
+        let src = transient_pool();
+        let enabled = parse_fill_at_close(std::env::var("VCRR_FILL_AT_CLOSE").ok().as_deref());
+        let mut at_close = AtClose::default();
+        assert_eq!(at_close.hold(DST, src, LEN, StepFrom::FillTable), enabled);
+        assert_eq!(at_close.is_empty(), !enabled);
+    }
+
+    #[test]
+    fn fill_at_close_enabled_holds_a_transient_pool_fill_table_fill() {
+        let src = transient_pool();
+        let mut at_close = AtClose::default();
+        assert!(at_close.hold_with(DST, src, LEN, StepFrom::FillTable, true));
+        assert!(!at_close.is_empty());
+        assert_eq!(at_close.fills, vec![(DST, src, LEN)]);
+    }
+
+    #[test]
+    fn fill_at_close_disabled_leaves_a_transient_pool_fill_to_the_submission() {
+        let src = transient_pool();
+        let mut at_close = AtClose::default();
+        assert!(!at_close.hold_with(DST, src, LEN, StepFrom::FillTable, false));
+        assert!(at_close.is_empty());
+    }
+
+    #[test]
+    fn fill_at_close_never_holds_other_steps_or_sources_outside_the_pool() {
+        let src = transient_pool();
+        let mut at_close = AtClose::default();
+        for enabled in [true, false] {
+            assert!(!at_close.hold_with(DST, src, LEN, StepFrom::FillRoot, enabled));
+            assert!(!at_close.hold_with(DST, OUTSIDE, LEN, StepFrom::FillTable, enabled));
+        }
+        assert!(at_close.is_empty());
+    }
 }

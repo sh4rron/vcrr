@@ -55,8 +55,10 @@ pub(crate) fn twin(view: &View) -> Option<View> {
     let unsigned = unsigned_twin(buffer_format(view)?)?;
     let mut view = view.clone();
     match &mut view {
-        View::Shader(_, Some(desc)) | View::Unordered(_, _, Some(desc)) => desc[0] = unsigned,
-        View::Placed(_, _, desc) => desc[0] = unsigned,
+        View::Shader(_, Some(desc)) | View::Unordered(_, _, Some(desc)) => {
+            std::sync::Arc::make_mut(desc)[0] = unsigned;
+        }
+        View::Placed(_, _, desc) => std::sync::Arc::make_mut(desc)[0] = unsigned,
         _ => return None,
     }
     Some(view)

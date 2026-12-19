@@ -88,7 +88,7 @@ fn kind(handle: u64) -> (usize, String) {
             let kind = match &view {
                 View::Constant(..) => CONSTANT,
                 View::Shader(r, desc) => {
-                    if view.is_buffer() || desc.is_some_and(|d| d[1] == BUFFER_DIMENSION) {
+                    if view.is_buffer() || desc.as_ref().is_some_and(|d| d[1] == BUFFER_DIMENSION) {
                         BUFFER
                     } else if *r == 0 {
                         NULL_TEXTURE
@@ -97,7 +97,7 @@ fn kind(handle: u64) -> (usize, String) {
                     }
                 }
                 View::Unordered(_, _, desc) => {
-                    if view.is_buffer() || desc.is_some_and(|d| d[1] == BUFFER_DIMENSION) { BUFFER } else { UNORDERED }
+                    if view.is_buffer() || desc.as_ref().is_some_and(|d| d[1] == BUFFER_DIMENSION) { BUFFER } else { UNORDERED }
                 }
                 View::Placed(unordered, resource, _) => {
                     if resource[0] == BUFFER_DIMENSION {

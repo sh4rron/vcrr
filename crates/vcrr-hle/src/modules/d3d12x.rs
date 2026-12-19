@@ -41,10 +41,11 @@ fn host_gpu_failed(what: &str) -> ! {
 pub fn use_shader_cache(dir: std::path::PathBuf, pipelines: std::path::PathBuf) {
     vcrr_gpu::pipeline::use_pipeline_cache(pipelines);
     vcrr_gpu::shader_cache::use_shader_cache(dir);
+    crate::settings::set_dof_change_hook(vcrr_gpu::dof::set_enabled);
 }
 
 pub use vcrr_gpu::pipeline::{
-    configure_graphics_pipeline_residency, render_phases_hooked, save_pipeline_cache, stacks_at_stall,
+    configure_graphics_pipeline_residency, save_pipeline_cache, seed_pipelines, stacks_at_stall,
     wait_until_all_made,
 };
 /// Our own compiled shaders in place of translations, for the run's start and the offline

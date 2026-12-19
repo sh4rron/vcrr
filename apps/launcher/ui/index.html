@@ -32,7 +32,15 @@
   <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3.5 5.5 13.5H12l-1 7 7.5-10H12z"/></symbol>
   <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="5" y="5.5" width="14" height="10" rx="1.5"/><path d="M3 18.5h18"/></symbol>
   <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="11.5" rx="1.8"/><path d="M9 20h6M12 16v4"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 19 17h-8l-4.5 3.5V17H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5z"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 17 5-4.5 3.5 3 3-2.5 4.5 4"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M4.5 12 20 4.5 15.5 20l-3-6.5z"/><path d="m12.5 13.5 7.5-9"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M7 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-9.5A1.5 1.5 0 0 1 5.5 19V5A1.5 1.5 0 0 1 7 3.5z"/><path d="M13.5 3.5V8H18M8.5 12.5h7M8.5 16h5"/></symbol>
+  <symbol id="i-hash" viewBox="0 0 24 24"><path d="M9.5 4 8 20M16 4l-1.5 16M4.5 9h15M4 15h15"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5.5 21V4.5M5.5 4.5h11l-2 4 2 4h-11"/></symbol>
+  <symbol id="i-gavel" viewBox="0 0 24 24"><path d="m13 4.5 6.5 6.5M10 7.5l6.5 6.5M11.5 6l5 5-2.5 2.5-5-5zM10.5 12.5 4 19M3.5 21h9"/></symbol>
   <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 19.5s-7.5-4.4-7.5-10A4.2 4.2 0 0 1 12 7a4.2 4.2 0 0 1 7.5 2.5c0 5.6-7.5 10-7.5 10z"/></symbol>
+  <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></symbol>
   <symbol id="i-github" viewBox="0 0 24 24"><path d="M9.5 19.5c-4 1.2-4-2-5.6-2.4M15 21.5v-3.4a3 3 0 0 0-.8-2.3c2.7-.3 5.3-1.3 5.3-5.8a4.5 4.5 0 0 0-1.2-3.1 4.2 4.2 0 0 0-.1-3.1s-1-.3-3.3 1.2a11.3 11.3 0 0 0-5.9 0C6.7 3.5 5.7 3.8 5.7 3.8a4.2 4.2 0 0 0-.1 3.1 4.5 4.5 0 0 0-1.2 3.1c0 4.5 2.6 5.5 5.3 5.8a3 3 0 0 0-.8 2.3v3.4"/></symbol>
   <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M8 16 16 8M9.5 8H16v6.5"/></symbol>
   <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4.5 17a7.5 7.5 0 1 1 15 0"/><path d="M12 17l3.5-4.5"/></symbol>
@@ -136,6 +144,8 @@
         <button class="nav-item" data-page="checks"><svg class="ic"><use href="#i-shield"/></svg><span data-i="n.checks"></span><em class="count hidden" id="nav-issues"></em></button>
         <button class="nav-item" data-page="settings"><svg class="ic"><use href="#i-sliders"/></svg><span data-i="n.settings"></span></button>
         <button class="nav-item" data-page="saves"><svg class="ic"><use href="#i-archive"/></svg><span data-i="n.saves"></span></button>
+        <button class="nav-item" data-page="community"><svg class="ic"><use href="#i-chat"/></svg><span data-i="n.community"></span><em class="count hidden" id="nav-chat"></em></button>
+        <button class="nav-item" data-page="news"><svg class="ic"><use href="#i-sparkles"/></svg><span data-i="n.news"></span><em class="count dot hidden" id="nav-news"></em></button>
         <button class="nav-item" data-page="help"><svg class="ic"><use href="#i-help"/></svg><span data-i="n.help"></span></button>
       </nav>
       <div class="side-foot">
@@ -149,6 +159,10 @@
           <span class="sc-t"><b data-i="sb.community"></b><small data-i="sb.community.d"></small></span>
           <svg class="ic sm sc-go"><use href="#i-arrow"/></svg>
         </button>
+        <div class="side-behind hidden" id="side-behind">
+          <div class="grow"><b id="side-behind-t"></b><small id="side-behind-d"></small></div>
+          <button class="btn primary small" id="side-behind-go" data-i="u.get"></button>
+        </div>
         <div class="side-ver">
           <span id="side-version"></span>
           <button class="link" id="side-updates"><span class="upd-dot hidden" id="side-upd-dot"></span><span data-i="sb.updates"></span></button>
@@ -171,6 +185,14 @@
             </div>
             <div class="progress line hidden" id="home-bar"><i></i></div>
           </div>
+        </div>
+        <div class="card quick hidden" id="quick">
+          <div class="card-head"><h3 data-i="q.t"></h3><span class="sub" data-i="q.s"></span><button class="btn small q-auto" id="q-auto"><svg class="ic sm"><use href="#i-sparkles"/></svg><span data-i="q.auto"></span></button></div>
+          <div class="q-row"><span class="q-l" data-i="q.preset"></span><div class="seg" id="q-preset"></div></div>
+          <div class="q-row hidden" id="q-fg-row"><span class="q-l" data-i="q.fg"></span><div class="seg" id="q-fg"></div></div>
+          <div class="q-row hidden" id="q-be-row"><span class="q-l" data-i="q.be"></span><div class="seg" id="q-be"></div></div>
+          <div class="q-row hidden" id="q-r2-row"><span class="q-l" data-i="q.r2"></span><div class="seg" id="q-r2"></div><button class="btn ghost small" id="q-r2-add" data-i="q.r2.download"></button></div>
+          <p class="sub q-note" id="q-note"></p>
         </div>
         <div class="grid">
           <div class="card">
@@ -205,6 +227,7 @@
           <div class="row"><div class="grow"><b data-i="st.preset"></b><span class="sub" data-i="st.preset.d"></span></div><div class="seg" id="seg-preset"></div></div>
           <div class="row"><div class="grow"><b data-i="st.console"></b><span class="sub" data-i="st.console.d"></span></div><div class="seg" id="seg-console"></div></div>
           <div class="row"><div class="grow"><b data-i="st.res"></b><span class="sub" data-i="st.res.d"></span></div><select class="select" id="sel-res"></select></div>
+          <div class="row"><div class="grow"><b data-i="st.display"></b><span class="sub" data-i="st.display.d"></span></div><div class="seg" id="seg-display"></div></div>
           <div class="row"><div class="grow"><b data-i="st.fps"></b><span class="sub" data-i="st.fps.d"></span></div><div class="seg" id="seg-fps"></div></div>
           <div class="row"><div class="grow"><b data-i="st.safer"></b><span class="sub" data-i="st.safer.d"></span></div><button class="switch" id="sw-safer" role="switch"></button></div>
         </div>
@@ -222,6 +245,7 @@
           <div class="row"><div class="grow"><b data-i="a.clear"></b><span class="sub" data-i="a.clear.d"></span></div><button class="btn small" id="adv-clear" data-i="a.clear.b"></button></div>
           <div class="row"><div class="grow"><b data-i="a.force"></b><span class="sub" data-i="a.force.d"></span></div><button class="btn small danger" id="adv-force" data-i="a.force.b"></button></div>
           <div class="row"><div class="grow"><b data-i="a.wiz"></b><span class="sub" data-i="a.wiz.d"></span></div><button class="btn small" id="adv-setup" data-i="a.wiz.b"></button></div>
+          <div class="row"><div class="grow"><b data-i="a.game"></b><span class="sub mono" id="game-path"></span></div><button class="btn small" id="adv-game" data-i="a.folder.b"></button></div>
           <div class="row"><div class="grow"><b data-i="a.folder"></b><span class="sub mono" id="pkg-path"></span></div><button class="btn small" id="adv-folder" data-i="a.folder.b"></button></div>
           <div class="row col"><div class="grow"><b data-i="a.cmd"></b><span class="sub" data-i="a.cmd.d"></span></div><pre class="code" id="cmd"></pre></div>
         </div>
@@ -230,12 +254,70 @@
       <!-- Saves -->
       <section class="page" id="pg-saves">
         <header class="page-head"><h1 data-i="n.saves"></h1><p class="lede" data-i="sv.s"></p>
-          <div class="head-actions"><button class="btn" id="import-pick" data-i="sv.imp"></button><button class="btn" id="backup-now" data-i="sv.now"></button></div></header>
+          <div class="head-actions"><button class="btn" id="saves-open" data-i="sv.open"></button><button class="btn" id="import-pick" data-i="sv.imp"></button><button class="btn" id="backup-now" data-i="sv.now"></button></div></header>
         <div id="import-beside" class="hidden"><p class="group-title" data-i="sv.imp.found"></p><div class="card group" id="import-list"></div><p class="group-title" data-i="sv.mine"></p></div>
         <div class="card group" id="saves-list"></div>
       </section>
 
+      <!-- Community -->
+      <section class="page wide" id="pg-community">
+        <header class="cm-head">
+          <div class="seg" id="cm-tabs">
+            <button data-tab="chat" class="on"><span data-i="cm.chat"></span></button>
+            <button data-tab="threads"><span data-i="cm.threads"></span></button>
+            <button data-tab="mod" class="hidden" id="cm-tab-mod"><span data-i="cm.mod"></span></button>
+          </div>
+          <div class="cm-me" id="cm-me"></div>
+        </header>
+        <div class="cm-note hidden" id="cm-note"></div>
+
+        <div class="cm-pane on" id="cm-chat">
+          <aside class="cm-rooms" id="cm-rooms"></aside>
+          <div class="cm-room">
+            <div class="cm-room-head"><b id="cm-room-name"></b><span class="cm-topic" id="cm-topic"></span><span class="sub cm-online" id="cm-online"></span></div>
+            <div class="cm-msgs" id="cm-msgs"></div>
+            <div class="cm-replying hidden" id="cm-replying"><span id="cm-replying-t"></span><button class="link" id="cm-replying-x">&times;</button></div>
+            <div class="cm-attach hidden" id="cm-attach"></div>
+            <div class="cm-compose" id="cm-compose">
+              <button class="cm-icon" id="cm-pic" title=""><svg class="ic"><use href="#i-image"/></svg></button>
+              <button class="cm-icon cm-gif-b" id="cm-gif-b">GIF</button>
+              <button class="cm-icon" id="cm-log" title=""><svg class="ic"><use href="#i-file"/></svg></button>
+              <textarea class="field cm-text" id="cm-text" rows="1" maxlength="2000"></textarea>
+              <button class="btn primary small" id="cm-send"><svg class="ic sm"><use href="#i-send"/></svg></button>
+            </div>
+            <div class="cm-gifs hidden" id="cm-gifs"><input class="field" id="cm-gif-q" data-ph="cm.gif.search"><div class="cm-gif-grid" id="cm-gif-grid"></div></div>
+          </div>
+        </div>
+
+        <div class="cm-pane" id="cm-threads">
+          <div class="cm-bar">
+            <input class="field cm-search" id="cm-q" data-ph="cm.search">
+            <select class="select" id="cm-tag"></select>
+            <button class="btn primary small" id="cm-new" data-i="cm.new"></button>
+          </div>
+          <div id="cm-list"></div>
+          <div class="hidden" id="cm-thread"></div>
+          <div class="card hidden cm-form" id="cm-form">
+            <input class="field" id="cm-f-title" maxlength="140" data-ph="cm.title">
+            <select class="select" id="cm-f-tag"></select>
+            <textarea class="field area" id="cm-f-body" rows="7" data-ph="cm.body"></textarea>
+            <div class="cm-attach" id="cm-f-attach"></div>
+            <div class="actions left"><button class="btn primary small" id="cm-f-post" data-i="cm.post"></button><button class="btn plain small" id="cm-f-pic"><svg class="ic sm"><use href="#i-image"/></svg></button><button class="btn plain small" id="cm-f-log"><svg class="ic sm"><use href="#i-file"/></svg></button><button class="link" id="cm-f-cancel" data-i="cm.cancel"></button></div>
+          </div>
+        </div>
+
+        <div class="cm-pane" id="cm-mod"></div>
+        <input type="file" id="cm-file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden">
+      </section>
+
       <!-- Help -->
+      <section class="page" id="pg-news">
+        <header class="page-head"><h1 data-i="n.news"></h1><p class="sub" data-i="wn.sub"></p></header>
+        <div class="card group hidden" id="news-update">
+          <div class="row"><div class="tile accent"><svg class="ic"><use href="#i-down"/></svg></div><div class="grow"><b id="news-update-t"></b><span class="sub" data-i="wn.update.d"></span></div><button class="btn primary small" id="news-update-go" data-i="u.get"></button></div>
+        </div>
+        <div id="news-list"></div>
+      </section>
       <section class="page" id="pg-help">
         <header class="page-head"><h1 data-i="n.help"></h1></header>
         <div class="card group">
@@ -281,6 +363,8 @@
 <script src="i18n/ru.js"></script>
 <script src="i18n/zh-CN.js"></script>
 <script src="i18n/ja.js"></script>
+<script src="news.js"></script>
 <script src="app.js"></script>
+<script src="community.js"></script>
 </body>
 </html>

@@ -1,0 +1,12 @@
+{
+  "name": "vcrr-community",
+  "private": true,
+  "type": "module",
+  "description": "VCRR's community server: chat rooms, threads and automod on Cloudflare Workers (free tier).",
+  "license": "GPL-3.0-only",
+  "scripts": {
+    "test": "node --import ./test/fake/register.js --test test/*.test.js",
+    "dev": "npx wrangler dev",
+    "deploy": "npx wrangler deploy"
+  }
+}

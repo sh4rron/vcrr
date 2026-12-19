@@ -62,56 +62,61 @@ const GATE_TARGET_CMP_R8D_1: [u8; 4] = [0x41, 0x83, 0xf8, 0x01];
 const GATE_DISP32_MIN: i32 = 0x10;
 const GATE_DISP32_MAX: i32 = 0x400;
 
+const MFG_FAMILY_MAJOR: u16 = 310;
+
 static ARCH: AtomicU8 = AtomicU8::new(ARCH_UNSET);
 static EXTERNAL_LOADED: AtomicBool = AtomicBool::new(false);
+static WINMM_PROXY_LOADED: AtomicBool = AtomicBool::new(false);
 static GATE_PATCHED: AtomicBool = AtomicBool::new(false);
 static GATE_MISSING: AtomicBool = AtomicBool::new(false);
 static GATE_REJECTED: AtomicBool = AtomicBool::new(false);
 static GATE_MAX_GENERATED: AtomicU32 = AtomicU32::new(5);
 
-pub(crate) fn parse_enabled(value: Option<&str>) -> bool {
-    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"))
+/// `VCRR_MFG_UNLOCKER` as asked: unset, empty, `auto` or an unknown value is `Auto`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Auto,
+    On,
+    Off,
 }
 
-/// Whether `VCRR_MFG_UNLOCKER` is enabled (`1`, `true`, or `on`).
-pub fn enabled() -> bool {
-    parse_enabled(std::env::var("VCRR_MFG_UNLOCKER").ok().as_deref())
-}
-
-pub(crate) fn parse_off(value: Option<&str>) -> bool {
-    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"))
-}
-
-/// Whether `VCRR_MFG_UNLOCKER` says off in so many words (`0`, `false`, `off`, `no`). Unset is
-/// not that: an MFG Unlocker the user put in vcrr's own folder is then used without being asked
-/// for (`vcrr run` identifies the file by its version resource); this is how to keep it out.
-pub fn explicitly_off() -> bool {
-    parse_off(std::env::var("VCRR_MFG_UNLOCKER").ok().as_deref())
-}
-
-/// What `vcrr run` found of OptiScaler beside `vcrr.exe`, in a sentence for the menu's status.
-static OPTISCALER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-/// Records that OptiScaler is beside `vcrr.exe`, with a sentence on what it does with frame
-/// generation (the first call stands). DLSS-G's own account of the frames it shows is not
-/// OptiScaler's, so `crate::slfg` no longer reads "no generated frame shown" as a refusal.
-pub fn set_optiscaler(note: String) {
-    let _ = OPTISCALER.set(note);
-}
-
-/// The sentence given to [`set_optiscaler`], if OptiScaler was found.
-pub fn optiscaler() -> Option<&'static str> {
-    OPTISCALER.get().map(String::as_str)
-}
-
-/// The unlocker's note and OptiScaler's, as one.
-pub(crate) fn join_notes(unlocker: Option<String>, optiscaler: Option<&str>) -> Option<String> {
-    match (unlocker, optiscaler) {
-        (Some(a), Some(b)) => Some(format!("{a} {b}")),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b.to_owned()),
-        (None, None) => None,
+pub(crate) fn parse_mode(value: Option<&str>) -> Mode {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "true" | "on") => Mode::On,
+        Some("0" | "false" | "off") => Mode::Off,
+        _ => Mode::Auto,
     }
+}
+
+/// The `VCRR_MFG_UNLOCKER` mode of this process.
+pub fn mode() -> Mode {
+    parse_mode(std::env::var("VCRR_MFG_UNLOCKER").ok().as_deref())
+}
+
+pub(crate) fn enabled_for(mode: Mode, arch: Arch, winmm_proxy: bool) -> bool {
+    match mode {
+        Mode::On => true,
+        Mode::Off => false,
+        Mode::Auto => arch == Arch::Ada && !winmm_proxy,
+    }
+}
+
+pub fn enabled() -> bool {
+    let mode = mode();
+    match mode {
+        Mode::Auto => enabled_for(mode, arch(), winmm_proxy_loaded()),
+        _ => enabled_for(mode, Arch::Other, false),
+    }
+}
+
+/// Records a non-system `winmm.dll` beside `vcrr.exe` that was not loaded as the MFG Unlocker.
+pub fn set_winmm_proxy_loaded(loaded: bool) {
+    WINMM_PROXY_LOADED.store(loaded, Ordering::Release);
+}
+
+/// Whether a non-system `winmm.dll` proxy beside `vcrr.exe` is loaded.
+pub fn winmm_proxy_loaded() -> bool {
+    WINMM_PROXY_LOADED.load(Ordering::Acquire)
 }
 
 /// Records whether an external `mfg\winmm.dll` / `MFGUnlocker.dll` was loaded.
@@ -298,6 +303,7 @@ struct ExecSection {
 struct PeLayout {
     size_of_image: u32,
     exec_sections: Vec<ExecSection>,
+    resources: Option<ExecSection>,
 }
 
 fn read_u16_le(bytes: &[u8], off: usize) -> Option<u16> {
@@ -363,7 +369,25 @@ fn parse_pe_layout(headers: &[u8]) -> Option<PeLayout> {
             });
         }
     }
-    Some(PeLayout { size_of_image, exec_sections })
+    Some(PeLayout {
+        size_of_image,
+        exec_sections,
+        resources: resource_directory(headers, opt_header, opt_size, size_of_image),
+    })
+}
+
+fn resource_directory(headers: &[u8], opt_header: usize, opt_size: usize, size_of_image: u32) -> Option<ExecSection> {
+    const DIRECTORY_COUNT: usize = 108;
+    const RESOURCE_ENTRY: usize = 112 + 2 * 8;
+    if opt_size < RESOURCE_ENTRY + 8 || read_u32_le(headers, opt_header + DIRECTORY_COUNT)? < 3 {
+        return None;
+    }
+    let rva = read_u32_le(headers, opt_header + RESOURCE_ENTRY)?;
+    let size = read_u32_le(headers, opt_header + RESOURCE_ENTRY + 4)?;
+    (rva != 0 && size != 0 && rva < size_of_image).then(|| ExecSection {
+        rva,
+        size: size.min(size_of_image - rva),
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -414,6 +438,110 @@ fn match_gate_window(win: &[u8]) -> Option<(GateKind, i32, u32)> {
         return None;
     }
     Some((kind, disp32, u32::from(win[9])))
+}
+
+/// Where DLSS-G decides the most frames it reports to Streamline (`DLSSG.MultiFrameCountMax`):
+/// `cmp r32, 1B0h` (the GPU architecture against Blackwell) / `jl` to the "1" path /
+/// `mov r32, 5`. On Ada (`190h`) that `jl` is taken, so Streamline sees 1 and refuses 3x and up
+/// whatever the frame gate ([`scan_and_validate_gate`]) allows. Found in `nvngx_dlssg.dll`
+/// 310.4 (`81 fd b0 01 00 00 0f 8c .. .. .. .. bf 05 00 00 00`).
+const COUNT_MAX_BLACKWELL: u8 = 0xb0;
+const COUNT_MAX_ADA: u8 = 0x90;
+
+/// What the count-max check looks like in a module's code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CountMax {
+    /// The architecture byte to change to [`COUNT_MAX_ADA`], at this RVA.
+    Blackwell(u32),
+    /// Already lowered to Ada.
+    Ada,
+    NotFound,
+    /// More than one match: patch nothing.
+    Ambiguous,
+}
+
+/// The count-max check of [`COUNT_MAX_BLACKWELL`] in `sections`.
+fn find_count_max(sections: &[ExecSlice<'_>]) -> CountMax {
+    let mut found = None;
+    let mut matches = 0;
+    for sec in sections {
+        for (i, w) in sec.bytes.windows(17).enumerate() {
+            let shape = w[0] == 0x81
+                && (0xf8..=0xff).contains(&w[1])
+                && w[3..6] == [0x01, 0x00, 0x00]
+                && w[6..8] == [0x0f, 0x8c]
+                && (0xb8..=0xbf).contains(&w[12])
+                && w[13..17] == [0x05, 0x00, 0x00, 0x00];
+            if !shape {
+                continue;
+            }
+            match w[2] {
+                COUNT_MAX_BLACKWELL => {
+                    let Some(rva) = u32::try_from(i).ok().and_then(|i| sec.rva.checked_add(i + 2)) else { continue };
+                    found = Some(CountMax::Blackwell(rva));
+                }
+                COUNT_MAX_ADA => found = Some(CountMax::Ada),
+                _ => continue,
+            }
+            matches += 1;
+        }
+    }
+    match (matches, found) {
+        (0, _) => CountMax::NotFound,
+        (1, Some(f)) => f,
+        _ => CountMax::Ambiguous,
+    }
+}
+
+/// Writes one byte of `module`'s code at `rva` (`from` to `to`), on a `PAGE_EXECUTE_READ` page.
+fn poke_code_byte(base: *const u8, rva: u32, from: u8, to: u8) -> Result<(), &'static str> {
+    use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, VirtualProtect,
+        VirtualQuery,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: `rva` comes from a scan of this module's readable executable sections.
+    let ptr = unsafe { base.add(rva as usize) };
+    let mut mbi = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: `mbi` is valid stack storage for `VirtualQuery`.
+    if unsafe { VirtualQuery(ptr.cast(), &mut mbi, size_of_val(&mbi)) } == 0 || mbi.State != MEM_COMMIT {
+        return Err("count-max page is not committed");
+    }
+    if (mbi.Protect & 0xFF) != PAGE_EXECUTE_READ || (mbi.Protect & PAGE_GUARD) != 0 {
+        return Err("count-max page is not PAGE_EXECUTE_READ");
+    }
+    // SAFETY: one committed, readable byte.
+    if unsafe { ptr.read() } != from {
+        return Err("count-max byte changed under us");
+    }
+    let mut old = 0u32;
+    // SAFETY: `ptr` is one committed byte of a `PAGE_EXECUTE_READ` region.
+    if unsafe { VirtualProtect(ptr.cast(), 1, PAGE_EXECUTE_WRITECOPY, &mut old) } == 0 {
+        return Err("VirtualProtect(PAGE_EXECUTE_WRITECOPY) failed");
+    }
+    // SAFETY: the byte is writable now; one aligned byte store is atomic on x86-64.
+    unsafe {
+        ptr.cast_mut().write_volatile(to);
+        FlushInstructionCache(GetCurrentProcess(), ptr.cast(), 1);
+        let mut back = 0u32;
+        VirtualProtect(ptr.cast(), 1, old, &mut back);
+    }
+    Ok(())
+}
+
+/// Lowers DLSS-G's count-max check to Ada ([`find_count_max`]), once its frame gate is open:
+/// then Streamline is told 5 generated frames and takes 3x to 6x.
+fn raise_count_max(base: *const u8, sections: &[ExecSlice<'_>]) {
+    match find_count_max(sections) {
+        CountMax::Blackwell(rva) => match poke_code_byte(base, rva, COUNT_MAX_BLACKWELL, COUNT_MAX_ADA) {
+            Ok(()) => tracing::info!(rva = format_args!("{rva:#x}"), "MFG Unlocker: DLSS-G reports 6x to Streamline on Ada (count-max check lowered)"),
+            Err(why) => tracing::warn!(why, "MFG Unlocker: count-max check not lowered; Streamline stays at 2x"),
+        },
+        CountMax::Ada => tracing::info!("MFG Unlocker: DLSS-G count-max check already lowered"),
+        CountMax::NotFound => tracing::warn!("MFG Unlocker: this DLSS-G has no known count-max check; Streamline stays at 2x"),
+        CountMax::Ambiguous => tracing::warn!("MFG Unlocker: several count-max checks in DLSS-G; none lowered"),
+    }
 }
 
 fn scan_and_validate_gate(
@@ -522,6 +650,106 @@ enum PatchOutcome {
     Rejected(&'static str),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProviderVerdict {
+    Unlocked { max_gen: u32 },
+    PreMultiFrame,
+    GateMissing,
+    Rejected,
+}
+
+impl ProviderVerdict {
+    fn of(outcome: &PatchOutcome, version: Option<[u16; 4]>) -> Self {
+        match (outcome, version) {
+            (PatchOutcome::Patched { max_gen, .. } | PatchOutcome::AlreadyPatched { max_gen }, _) => {
+                ProviderVerdict::Unlocked { max_gen: *max_gen }
+            }
+            (PatchOutcome::GateMissing, Some([major, ..])) if major < MFG_FAMILY_MAJOR => ProviderVerdict::PreMultiFrame,
+            (PatchOutcome::GateMissing, _) => ProviderVerdict::GateMissing,
+            (PatchOutcome::Rejected(_), _) => ProviderVerdict::Rejected,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GateSummary {
+    patched: bool,
+    missing: bool,
+    rejected: bool,
+    max_gen: u32,
+}
+
+fn summarize_providers(providers: &[(Option<[u16; 4]>, ProviderVerdict)]) -> Option<GateSummary> {
+    let newest = providers.iter().filter_map(|(version, _)| *version).max();
+    let verdicts: Vec<ProviderVerdict> = providers
+        .iter()
+        .filter(|(version, _)| version.is_none() || *version == newest)
+        .map(|(_, verdict)| *verdict)
+        .collect();
+    if verdicts.is_empty() {
+        return None;
+    }
+    let unlocked_max = verdicts
+        .iter()
+        .filter_map(|v| match v {
+            ProviderVerdict::Unlocked { max_gen } => Some(*max_gen),
+            _ => None,
+        })
+        .min();
+    let rejected = verdicts.contains(&ProviderVerdict::Rejected);
+    let modern_missing = verdicts.contains(&ProviderVerdict::GateMissing);
+    let missing = modern_missing || (unlocked_max.is_none() && verdicts.contains(&ProviderVerdict::PreMultiFrame));
+    let patched = unlocked_max.is_some() && !rejected && !modern_missing;
+    Some(GateSummary {
+        patched,
+        missing,
+        rejected,
+        max_gen: unlocked_max.unwrap_or(1).clamp(1, 5),
+    })
+}
+
+fn module_version(base: *const u8, layout: &PeLayout) -> Option<[u16; 4]> {
+    let resources = layout.resources?;
+    let ptr = unsafe { base.add(resources.rva as usize) };
+    if !range_is_readable(ptr, resources.size as usize) {
+        return None;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, resources.size as usize) };
+    crate::dlssfg::file_version(bytes)
+}
+
+fn loaded_layout(base: *const u8) -> Result<PeLayout, &'static str> {
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, VirtualQuery};
+
+    if base.is_null() {
+        return Err("null module handle");
+    }
+
+    let mut hdr_mbi = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: `hdr_mbi` is valid stack storage for `VirtualQuery`.
+    if unsafe { VirtualQuery(base.cast(), &mut hdr_mbi, size_of_val(&hdr_mbi)) } == 0
+        || hdr_mbi.State != MEM_COMMIT
+        || !is_readable_protect(hdr_mbi.Protect)
+    {
+        return Err("module header is not readable");
+    }
+    let hdr_avail = (hdr_mbi.BaseAddress as usize)
+        .saturating_add(hdr_mbi.RegionSize)
+        .saturating_sub(base as usize)
+        .min(0x10_000);
+    if hdr_avail < 0x100 {
+        return Err("module header region too small");
+    }
+    // SAFETY: `VirtualQuery` confirmed `hdr_avail` committed readable bytes starting at `base`.
+    let header_bytes = unsafe { std::slice::from_raw_parts(base, hdr_avail) };
+    parse_pe_layout(header_bytes).ok_or("invalid PE64 header")
+}
+
+fn loaded_module_version(module: windows_sys::Win32::Foundation::HMODULE) -> Option<[u16; 4]> {
+    let base = module as *const u8;
+    loaded_layout(base).ok().and_then(|layout| module_version(base, &layout))
+}
+
 fn inspect_and_patch_module(module: windows_sys::Win32::Foundation::HMODULE) -> PatchOutcome {
     use std::sync::atomic::AtomicU16;
     use windows_sys::Win32::System::Diagnostics::Debug::{FlushInstructionCache, RtlLookupFunctionEntry};
@@ -532,29 +760,9 @@ fn inspect_and_patch_module(module: windows_sys::Win32::Foundation::HMODULE) -> 
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
     let base = module as *const u8;
-    if base.is_null() {
-        return PatchOutcome::Rejected("null module handle");
-    }
-
-    let mut hdr_mbi = MEMORY_BASIC_INFORMATION::default();
-    // SAFETY: `hdr_mbi` is valid stack storage for `VirtualQuery`.
-    if unsafe { VirtualQuery(base.cast(), &mut hdr_mbi, size_of_val(&hdr_mbi)) } == 0
-        || hdr_mbi.State != MEM_COMMIT
-        || !is_readable_protect(hdr_mbi.Protect)
-    {
-        return PatchOutcome::Rejected("module header is not readable");
-    }
-    let hdr_avail = (hdr_mbi.BaseAddress as usize)
-        .saturating_add(hdr_mbi.RegionSize)
-        .saturating_sub(base as usize)
-        .min(0x10_000);
-    if hdr_avail < 0x100 {
-        return PatchOutcome::Rejected("module header region too small");
-    }
-    // SAFETY: `VirtualQuery` confirmed `hdr_avail` committed readable bytes starting at `base`.
-    let header_bytes = unsafe { std::slice::from_raw_parts(base, hdr_avail) };
-    let Some(layout) = parse_pe_layout(header_bytes) else {
-        return PatchOutcome::Rejected("invalid PE64 header");
+    let layout = match loaded_layout(base) {
+        Ok(layout) => layout,
+        Err(why) => return PatchOutcome::Rejected(why),
     };
 
     let mut sections = Vec::with_capacity(layout.exec_sections.len());
@@ -624,6 +832,7 @@ fn inspect_and_patch_module(module: windows_sys::Win32::Foundation::HMODULE) -> 
         if (mbi.Protect & PAGE_GUARD) == 0
             && matches!(base_prot, PAGE_EXECUTE_READ | PAGE_EXECUTE_WRITECOPY | PAGE_EXECUTE_READWRITE)
         {
+            raise_count_max(base, &sections);
             return PatchOutcome::AlreadyPatched { max_gen: cand.max_gen };
         }
         return PatchOutcome::Rejected("unexpected page protection on already-patched gate");
@@ -658,6 +867,7 @@ fn inspect_and_patch_module(module: windows_sys::Win32::Foundation::HMODULE) -> 
         VirtualProtect(patch_ptr.cast(), 2, old_protect, &mut restored);
     }
 
+    raise_count_max(base, &sections);
     PatchOutcome::Patched {
         rva: cand.rva,
         max_gen: cand.max_gen,
@@ -706,10 +916,7 @@ pub fn try_unlock_loaded_providers() {
     }
 
     let mut path_buf = [0u16; 1024];
-    let mut any_patched = false;
-    let mut any_missing = false;
-    let mut any_rejected = false;
-    let mut discovered_max_gen: Option<u32> = None;
+    let mut verdicts = Vec::new();
 
     for module in modules {
         if module.is_null() {
@@ -729,10 +936,11 @@ pub fn try_unlock_loaded_providers() {
             continue;
         }
 
-        match inspect_and_patch_module(module) {
+        let outcome = inspect_and_patch_module(module);
+        let version = loaded_module_version(module);
+        verdicts.push((version, ProviderVerdict::of(&outcome, version)));
+        match outcome {
             PatchOutcome::Patched { rva, max_gen } => {
-                any_patched = true;
-                discovered_max_gen = Some(max_gen);
                 tracing::info!(
                     module = %file_name,
                     rva = format_args!("{rva:#x}"),
@@ -741,24 +949,24 @@ pub fn try_unlock_loaded_providers() {
                 );
             }
             PatchOutcome::AlreadyPatched { max_gen } => {
-                any_patched = true;
-                discovered_max_gen = Some(max_gen);
-                tracing::debug!(
+                crate::pacing::unpaced!(
+                    debug,
                     module = %file_name,
                     max_x = max_gen + 1,
                     "MFG Unlocker: Ada ngx_mfg_gate already patched"
                 );
             }
             PatchOutcome::GateMissing => {
-                any_missing = true;
-                tracing::warn!(
+                crate::pacing::unpaced!(
+                    warn,
                     module = %file_name,
-                    "MFG Unlocker: nvngx_dlssg lacks multi-frame gate; holding Ada at 2x"
+                    version = ?version,
+                    "MFG Unlocker: nvngx_dlssg lacks the known multi-frame gate"
                 );
             }
             PatchOutcome::Rejected(why) => {
-                any_rejected = true;
-                tracing::warn!(
+                crate::pacing::unpaced!(
+                    warn,
                     module = %file_name,
                     reason = why,
                     "MFG Unlocker: Ada ngx_mfg_gate validation rejected patch; holding safe cap"
@@ -767,20 +975,11 @@ pub fn try_unlock_loaded_providers() {
         }
     }
 
-    if any_patched {
-        if let Some(max_gen) = discovered_max_gen {
-            GATE_MAX_GENERATED.store(max_gen.clamp(1, 5), Ordering::Release);
-        }
-        GATE_PATCHED.store(true, Ordering::Release);
-        GATE_MISSING.store(false, Ordering::Release);
-        GATE_REJECTED.store(false, Ordering::Release);
-    } else if !GATE_PATCHED.load(Ordering::Acquire) {
-        if any_missing {
-            GATE_MISSING.store(true, Ordering::Release);
-        }
-        if any_rejected {
-            GATE_REJECTED.store(true, Ordering::Release);
-        }
+    if let Some(summary) = summarize_providers(&verdicts) {
+        GATE_MAX_GENERATED.store(summary.max_gen, Ordering::Release);
+        GATE_MISSING.store(summary.missing, Ordering::Release);
+        GATE_REJECTED.store(summary.rejected, Ordering::Release);
+        GATE_PATCHED.store(summary.patched, Ordering::Release);
     }
 }
 
@@ -885,7 +1084,9 @@ pub(crate) fn status_note_with(
 // refuses 3x with "invalid state" ("numFramesToGenerate (2) greater than
 // DLSS-G supported numFramesToGenerateMax (1)" in its log). A loader
 // notification patches the provider as it is mapped, before any of its code
-// (or NGX's query of it) runs.
+// (or NGX's query of it) runs. Patching the frame gate alone still left 1:
+// DLSS-G sets that most from the GPU's architecture (`find_count_max`), so its
+// count-max check is lowered to Ada in the same pass.
 
 /// `LDR_DLL_NOTIFICATION_REASON_LOADED`.
 const LDR_LOADED: u32 = 1;
@@ -1004,10 +1205,6 @@ pub fn early_unlock_report() {
 
 /// Optional status note for the overlay menu explaining Ada hold, rejection, or active unlocker state.
 pub fn status_note() -> Option<String> {
-    join_notes(unlocker_note(), optiscaler())
-}
-
-fn unlocker_note() -> Option<String> {
     status_note_with(
         arch(),
         enabled(),
@@ -1021,6 +1218,40 @@ fn unlocker_note() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+
+    /// The count-max check as `nvngx_dlssg.dll` 310.4 has it (RVA 0x16952), with code around.
+    fn count_max_code(arch_byte: u8) -> Vec<u8> {
+        let mut code = vec![0x90; 9];
+        code.extend([0x81, 0xfd, arch_byte, 0x01, 0x00, 0x00, 0x0f, 0x8c, 0x9c, 0x00, 0x00, 0x00, 0xbf, 0x05, 0x00, 0x00, 0x00]);
+        code.extend([0xe8, 0, 0, 0, 0]);
+        code
+    }
+
+    #[test]
+    fn the_count_max_check_is_found_at_its_architecture_byte() {
+        let code = count_max_code(0xb0);
+        let sections = [ExecSlice { rva: 0x16949, bytes: &code }];
+        assert_eq!(find_count_max(&sections), CountMax::Blackwell(0x16954));
+        let lowered = count_max_code(0x90);
+        assert_eq!(find_count_max(&[ExecSlice { rva: 0x1000, bytes: &lowered }]), CountMax::Ada);
+    }
+
+    #[test]
+    fn the_count_max_check_is_left_alone_when_unsure() {
+        // Another architecture (a newer DLSS-G may compare against something else).
+        let other = count_max_code(0xc0);
+        assert_eq!(find_count_max(&[ExecSlice { rva: 0x1000, bytes: &other }]), CountMax::NotFound);
+        // Not `mov r32, 5` after the jump.
+        let mut not_five = count_max_code(0xb0);
+        not_five[9 + 13] = 0x04;
+        assert_eq!(find_count_max(&[ExecSlice { rva: 0x1000, bytes: &not_five }]), CountMax::NotFound);
+        // Twice: nothing is patched.
+        let mut twice = count_max_code(0xb0);
+        twice.extend(count_max_code(0xb0));
+        assert_eq!(find_count_max(&[ExecSlice { rva: 0x1000, bytes: &twice }]), CountMax::Ambiguous);
+        assert_eq!(find_count_max(&[ExecSlice { rva: 0x1000, bytes: &[0x81, 0xfd] }]), CountMax::NotFound);
+    }
+
     use super::*;
 
     fn build_test_pe(sections: &[(u32, u32, &[u8])], size_of_image: u32) -> Vec<u8> {
@@ -1292,34 +1523,164 @@ mod tests {
     }
 
     #[test]
-    fn off_in_so_many_words_is_not_unset() {
-        for v in ["0", "false", "OFF", " no\r"] {
-            assert!(parse_off(Some(v)), "{v:?}");
-            assert!(!parse_enabled(Some(v)), "{v:?}");
+    fn mode_parsing_separates_auto_from_explicit_on_and_off() {
+        for on in ["1", " true ", "ON", "on"] {
+            assert_eq!(parse_mode(Some(on)), Mode::On, "{on}");
         }
-        for v in ["", "1", "on", "auto"] {
-            assert!(!parse_off(Some(v)), "{v:?}");
+        for off in ["0", "false", " OFF "] {
+            assert_eq!(parse_mode(Some(off)), Mode::Off, "{off}");
         }
-        assert!(!parse_off(None));
+        for auto in [None, Some(""), Some("  "), Some("auto"), Some("AUTO"), Some("yes"), Some("2")] {
+            assert_eq!(parse_mode(auto), Mode::Auto, "{auto:?}");
+        }
     }
 
     #[test]
-    fn optiscaler_note_joins_the_unlocker_note() {
-        assert_eq!(join_notes(None, None), None);
-        assert_eq!(join_notes(Some("A.".into()), None).as_deref(), Some("A."));
-        assert_eq!(join_notes(None, Some("B.")).as_deref(), Some("B."));
-        assert_eq!(join_notes(Some("A.".into()), Some("B.")).as_deref(), Some("A. B."));
+    fn auto_enables_the_builtin_unlocker_only_on_ada_without_a_winmm_proxy() {
+        assert!(enabled_for(Mode::Auto, Arch::Ada, false));
+        assert!(!enabled_for(Mode::Auto, Arch::Ada, true));
+        for arch in [Arch::Blackwell, Arch::AmpereTuring, Arch::Other] {
+            assert!(!enabled_for(Mode::Auto, arch, false), "{arch:?}");
+        }
+        for arch in [Arch::Ada, Arch::Blackwell, Arch::AmpereTuring, Arch::Other] {
+            for proxy in [false, true] {
+                assert!(enabled_for(Mode::On, arch, proxy), "{arch:?} {proxy}");
+                assert!(!enabled_for(Mode::Off, arch, proxy), "{arch:?} {proxy}");
+            }
+        }
     }
 
     #[test]
-    fn env_parsing_and_status_notes() {
-        assert!(parse_enabled(Some("1")));
-        assert!(parse_enabled(Some(" true ")));
-        assert!(parse_enabled(Some("ON")));
-        assert!(!parse_enabled(Some("0")));
-        assert!(!parse_enabled(Some("false")));
-        assert!(!parse_enabled(None));
+    fn ada_auto_lifts_a_live_2x_session_to_4x_once_the_gate_is_patched() {
+        let on = enabled_for(Mode::Auto, Arch::Ada, false);
+        let before_unlock = effective_max_generated_with(1, Arch::Ada, on, false, false, false, false, 5);
+        assert_eq!(before_unlock, 1);
+        let after_unlock = effective_max_generated_with(1, Arch::Ada, on, false, true, false, false, 5);
+        let wanted_4x = 3;
+        assert_eq!(wanted_4x.min(after_unlock), 3);
+        assert_eq!(5u32.min(after_unlock), 5);
 
+        let off = enabled_for(Mode::Off, Arch::Ada, false);
+        assert_eq!(wanted_4x.min(effective_max_generated_with(1, Arch::Ada, off, false, true, false, false, 5)), 1);
+        let ampere = enabled_for(Mode::Auto, Arch::AmpereTuring, false);
+        assert_eq!(wanted_4x.min(effective_max_generated_with(1, Arch::AmpereTuring, ampere, false, false, false, false, 5)), 1);
+        let blackwell = enabled_for(Mode::Auto, Arch::Blackwell, false);
+        assert_eq!(5u32.min(effective_max_generated_with(5, Arch::Blackwell, blackwell, false, false, false, false, 5)), 5);
+    }
+
+    #[test]
+    fn provider_summary_holds_when_any_loaded_gate_stays_unpatched() {
+        use ProviderVerdict::{GateMissing, PreMultiFrame, Rejected, Unlocked};
+        let summary = |v: &[ProviderVerdict]| summarize_providers(&v.iter().map(|&verdict| (None, verdict)).collect::<Vec<_>>());
+        let held = |missing, rejected| GateSummary { patched: false, missing, rejected, max_gen: 5 };
+
+        assert_eq!(summary(&[]), None);
+        assert_eq!(
+            summary(&[Unlocked { max_gen: 5 }]),
+            Some(GateSummary { patched: true, missing: false, rejected: false, max_gen: 5 })
+        );
+        assert_eq!(
+            summary(&[Unlocked { max_gen: 5 }, Unlocked { max_gen: 3 }]),
+            Some(GateSummary { patched: true, missing: false, rejected: false, max_gen: 3 })
+        );
+        assert_eq!(
+            summary(&[PreMultiFrame, Unlocked { max_gen: 5 }, PreMultiFrame]),
+            Some(GateSummary { patched: true, missing: false, rejected: false, max_gen: 5 })
+        );
+        assert_eq!(summary(&[Unlocked { max_gen: 5 }, Rejected]), Some(held(false, true)));
+        assert_eq!(summary(&[Rejected, Unlocked { max_gen: 5 }]), Some(held(false, true)));
+        assert_eq!(summary(&[Unlocked { max_gen: 5 }, GateMissing]), Some(held(true, false)));
+        assert_eq!(
+            summary(&[PreMultiFrame]),
+            Some(GateSummary { patched: false, missing: true, rejected: false, max_gen: 1 })
+        );
+        assert_eq!(
+            summary(&[GateMissing, Rejected]),
+            Some(GateSummary { patched: false, missing: true, rejected: true, max_gen: 1 })
+        );
+
+        for s in [
+            summary(&[Unlocked { max_gen: 5 }, Rejected]),
+            summary(&[Unlocked { max_gen: 5 }, GateMissing]),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let cap = effective_max_generated_with(1, Arch::Ada, true, false, s.patched, s.missing, s.rejected, s.max_gen);
+            assert_eq!(cap, 1, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_newest_loaded_provider_version_decides_the_cap() {
+        use ProviderVerdict::{GateMissing, Rejected, Unlocked};
+        let current = Some([310, 9, 16, 0]);
+        let cached = Some([310, 2, 1, 0]);
+        let unlocked = |max_gen| GateSummary { patched: true, missing: false, rejected: false, max_gen };
+
+        assert_eq!(summarize_providers(&[(current, Unlocked { max_gen: 5 }), (cached, GateMissing)]), Some(unlocked(5)));
+        assert_eq!(summarize_providers(&[(cached, Rejected), (current, Unlocked { max_gen: 5 })]), Some(unlocked(5)));
+        assert_eq!(
+            summarize_providers(&[(current, Unlocked { max_gen: 5 }), (cached, Unlocked { max_gen: 2 })]),
+            Some(unlocked(5))
+        );
+        assert_eq!(
+            summarize_providers(&[(current, Unlocked { max_gen: 5 }), (current, Unlocked { max_gen: 3 })]),
+            Some(unlocked(3))
+        );
+        assert_eq!(
+            summarize_providers(&[(cached, Unlocked { max_gen: 5 }), (current, GateMissing)]),
+            Some(GateSummary { patched: false, missing: true, rejected: false, max_gen: 1 })
+        );
+        assert_eq!(
+            summarize_providers(&[(current, Unlocked { max_gen: 5 }), (None, GateMissing)]),
+            Some(GateSummary { patched: false, missing: true, rejected: false, max_gen: 5 })
+        );
+    }
+
+    #[test]
+    fn only_a_gateless_provider_older_than_the_multi_frame_family_is_inert() {
+        let missing = |version| ProviderVerdict::of(&PatchOutcome::GateMissing, version);
+        assert_eq!(missing(Some([3, 8, 10, 0])), ProviderVerdict::PreMultiFrame);
+        assert_eq!(missing(Some([310, 9, 16, 0])), ProviderVerdict::GateMissing);
+        assert_eq!(missing(Some([311, 0, 0, 0])), ProviderVerdict::GateMissing);
+        assert_eq!(missing(None), ProviderVerdict::GateMissing);
+        assert_eq!(ProviderVerdict::of(&PatchOutcome::Rejected("x"), None), ProviderVerdict::Rejected);
+        assert_eq!(
+            ProviderVerdict::of(&PatchOutcome::AlreadyPatched { max_gen: 3 }, Some([3, 8, 10, 0])),
+            ProviderVerdict::Unlocked { max_gen: 3 }
+        );
+        assert_eq!(
+            ProviderVerdict::of(&PatchOutcome::Patched { rva: 0x1040, max_gen: 5 }, None),
+            ProviderVerdict::Unlocked { max_gen: 5 }
+        );
+    }
+
+    #[test]
+    fn the_resource_directory_yields_the_provider_version() {
+        let mut pe = build_test_pe(&[(0x1000, IMAGE_SCN_MEM_EXECUTE, &[0x90u8; 0x100])], 0x3000);
+        let opt = 0x80 + 24;
+        pe[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+        pe[opt + 128..opt + 132].copy_from_slice(&0x2000u32.to_le_bytes());
+        pe[opt + 132..opt + 136].copy_from_slice(&0x200u32.to_le_bytes());
+        let fixed: Vec<u8> = [0xFEEF_04BDu32, 0x0001_0000, (310 << 16) | 9, 16 << 16]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        pe[0x2040..0x2040 + fixed.len()].copy_from_slice(&fixed);
+
+        let layout = parse_pe_layout(&pe).expect("valid test PE");
+        assert_eq!(layout.resources, Some(ExecSection { rva: 0x2000, size: 0x200 }));
+        assert_eq!(module_version(pe.as_ptr(), &layout), Some([310, 9, 16, 0]));
+
+        let bare = build_test_pe(&[(0x1000, IMAGE_SCN_MEM_EXECUTE, &[0x90u8; 0x100])], 0x3000);
+        let bare_layout = parse_pe_layout(&bare).expect("valid test PE");
+        assert_eq!(bare_layout.resources, None);
+        assert_eq!(module_version(bare.as_ptr(), &bare_layout), None);
+    }
+
+    #[test]
+    fn status_notes() {
         assert_eq!(status_note_with(Arch::Blackwell, false, false, false, false, false, 5), None);
         assert_eq!(
             status_note_with(Arch::Ada, true, false, false, true, false, 5).as_deref(),

@@ -1464,14 +1464,9 @@ static NO_IMAGE: AtomicU64 = AtomicU64::new(0);
 
 /// The calling thread's static TLS block exists: as the title tests it
 /// (byte +8 of the block) before it uses a readback item, and makes it.
-fn tls_ready(t: &At) {
-    let array: usize;
-    // SAFETY: reads the TEB's pointer to the calling thread's TLS array.
-    unsafe { std::arch::asm!("mov {}, gs:[0x58]", out(reg) array, options(nostack, readonly, preserves_flags)) };
-    // SAFETY: the thread's TLS array and the title's slot in it; the title's
-    // `TlsIndex`.
+fn tls_ready(t: &At, block: usize) {
+    // SAFETY: the caller obtained the title block for this thread from the loader.
     unsafe {
-        let block = get::<usize>(array + 8 * get::<u32>(t.g(t.m.globals.tls_index)) as usize);
         if get::<u8>(block + 8) == 0 {
             t.call0(t.m.calls.tls_init);
         }
@@ -1521,13 +1516,15 @@ extern "system" fn readback_once() -> u64 {
             }
             return 0;
         };
+        // Defer before acquiring an item if the title's TLS block is unavailable.
+        let Some(block) = crate::hooks::title_tls_block() else { return 0 };
         // 0x1401238D4
         let item = t.call1(t.m.calls.readback_item, texture) as usize;
         put::<u64>(t.g(g.readback_item), item as u64);
         if item == 0 {
             return 0;
         }
-        tls_ready(t);
+        tls_ready(t, block);
         let (width, height) = (u32::from(get::<u16>(item + 8)), u32::from(get::<u16>(item + 0xA)));
         let depth = if get::<u8>(item + 0xE) == 3 { u32::from(get::<u16>(item + 0xC)).max(1) } else { 1 };
         let format = get::<u8>(item + 0xF);
@@ -1558,7 +1555,7 @@ extern "system" fn readback_once() -> u64 {
                     image.width, image.height, image.depth
                 )
             });
-            finish_readback(t, item);
+            finish_readback(t, item, block);
             return 0;
         };
         if image.row_bytes != row || image.rows != rows || pitch < u64::from(row) {
@@ -1586,7 +1583,7 @@ extern "system" fn readback_once() -> u64 {
         // 0x1401237C5: byte +0x121A4 of the context at +0x12A8 of the
         // thread's block of the title's := 1, as the title writes it
         // before its reads.
-        put::<u8>(get::<usize>(crate::hooks::title_tls_block() + 0x12A8) + 0x121A4, 1);
+        put::<u8>(get::<usize>(block + 0x12A8) + 0x121A4, 1);
         // 0x1401237E6: every texel through the item's reader (vt+0).
         let texel: extern "system" fn(usize, usize, u64, u64, u64, u64, u64, u64, u64) -> u64 =
             std::mem::transmute(get::<usize>(get::<usize>(item)));
@@ -1602,7 +1599,7 @@ extern "system" fn readback_once() -> u64 {
             row_start = row_start.wrapping_add(height as i32);
         }
         drop(plain);
-        finish_readback(t, item);
+        finish_readback(t, item, block);
         tracing::debug!(
             "mips: the CPU reader's texture read ({width}x{height}) after {} calls with no image",
             NO_IMAGE.load(Ordering::Relaxed)
@@ -1613,9 +1610,9 @@ extern "system" fn readback_once() -> u64 {
 
 /// The reader's item freed (its copy destination +0x50, then the item) and
 /// the done flag set: 0x140123876.
-fn finish_readback(t: &At, item: usize) {
+fn finish_readback(t: &At, item: usize, block: usize) {
     let g = &t.m.globals;
-    tls_ready(t);
+    tls_ready(t, block);
     // SAFETY: the title's item and globals.
     unsafe {
         t.call1(t.m.calls.item_free_dest, item as u64);
@@ -1961,6 +1958,25 @@ static LAYOUT_VTABLE: LayoutVtable = LayoutVtable {
     plain_size: layout_plain_size,
 };
 
+static LAYOUTS: LazyLock<Mutex<HashMap<[u32; 9], Box<PlainLayout>>>> = LazyLock::new(Default::default);
+
+fn intern_layout(layout: PlainLayout) -> usize {
+    let key = [
+        layout.row,
+        layout.slice,
+        layout.rows,
+        layout.depth,
+        layout.level,
+        layout.subresource,
+        layout.slice_index,
+        layout.bytes_per_element,
+        layout.element,
+    ];
+    let mut layouts = LAYOUTS.lock().unwrap_or_else(|e| e.into_inner());
+    let known = layouts.entry(key).or_insert_with(|| Box::new(layout));
+    std::ptr::from_ref::<PlainLayout>(known) as usize
+}
+
 /// The layer's layout objects live for the process: one asked to be
 /// destroyed is left as it is.
 extern "system" fn layout_destroy(layout: *mut PlainLayout, _delete: u32) -> *mut PlainLayout {
@@ -2013,7 +2029,7 @@ extern "system" fn layout_plain_size(layout: *const PlainLayout) -> u32 {
 
 /// A layout object of the layer's for a plain image, from a description
 /// block of the kind the title's `tex_xg_layout_create_q` takes: +0 the
-/// texture's `rage_tex_desc` (+0 width, +2 height, +4 depth or array, +6
+/// texture's `title_tex_desc` (+0 width, +2 height, +4 depth or array, +6
 /// dimension, +7 format, +0xA levels), +16 the level, +20 the slice (+24 the
 /// bind and +28 the kind, which a plain image does not need). Its measures
 /// are the title's for the level's plain image (`tex_xg_layout_init_q`: the
@@ -2026,10 +2042,14 @@ extern "system" fn layout_plain_size(layout: *const PlainLayout) -> u32 {
 /// # Safety
 /// `block` is readable for 24 bytes, the description the title's.
 pub unsafe fn plain_layout(block: usize) -> usize {
+    intern_layout(unsafe { make_plain_layout(block) })
+}
+
+unsafe fn make_plain_layout(block: usize) -> PlainLayout {
     let t = at();
     let c = &t.m.calls;
     // SAFETY: by the caller; the title's functions of these arguments.
-    let layout = unsafe {
+    unsafe {
         let format = get::<u8>(block + 7);
         let level = get::<u32>(block + 16);
         let slice_index = get::<u32>(block + 20);
@@ -2058,14 +2078,40 @@ pub unsafe fn plain_layout(block: usize) -> usize {
             slice_size: u64::from(slice),
             element: if shift != 0 { (2 * bits) & 0x1FFF_FFFE } else { bits >> 3 },
         }
-    };
-    Box::leak(Box::new(layout)) as *mut PlainLayout as usize
+    }
 }
 
-/// The plain images given to the views, kept for the process's life (as
-/// the title keeps the address it put in a view; a fill after the title's
-/// teardown cleared a view adds one).
-static VIEW_IMAGES: Mutex<Vec<Box<[u8]>>> = Mutex::new(Vec::new());
+type ViewImages = HashMap<blake3::Hash, Vec<Box<[u8]>>>;
+
+static VIEW_IMAGES: LazyLock<Mutex<ViewImages>> = LazyLock::new(Default::default);
+
+fn intern_view_image(images: &Mutex<ViewImages>, plain: Box<[u8]>) -> u64 {
+    let hash = blake3::hash(&plain);
+    intern_hashed_view_image(images, hash, plain)
+}
+
+fn intern_hashed_view_image(images: &Mutex<ViewImages>, hash: blake3::Hash, plain: Box<[u8]>) -> u64 {
+    let mut checked = 0;
+    loop {
+        let unseen: Vec<(usize, usize)> = {
+            let mut images = images.lock().unwrap_or_else(|e| e.into_inner());
+            let same_hash = images.entry(hash).or_default();
+            if same_hash.len() == checked {
+                let texels = plain.as_ptr() as u64;
+                same_hash.push(plain);
+                return texels;
+            }
+            let unseen = same_hash[checked..].iter().map(|known| (known.as_ptr() as usize, known.len())).collect();
+            checked = same_hash.len();
+            unseen
+        };
+        let known =
+            unseen.into_iter().find(|&(at, len)| unsafe { std::slice::from_raw_parts(at as *const u8, len) } == &plain[..]);
+        if let Some((at, _)) = known {
+            return at as u64;
+        }
+    }
+}
 
 /// The fill of view `index` (`vcrr_game::mips::Mips::fills`), the
 /// title's lines: once (the view's address 0 until then), the texture
@@ -2157,7 +2203,7 @@ unsafe fn loaded_view(texture: usize, handle: u64, title_layout: usize, function
         block.0[14] = (get::<u16>(texture + 0x10) & 3) as u8;
         block.u32(16, level);
         block.u32(24, u32::from(get::<u16>(texture + 0xE)));
-        let layout = plain_layout(block.at());
+        let layout = intern_layout(make_plain_layout(block.at()));
         let l = &*(layout as *const PlainLayout);
         let (title_row, title_rows) =
             if title_layout != 0 { (get::<u32>(title_layout + 32), get::<u32>(title_layout + 40)) } else { (l.row, l.rows) };
@@ -2175,8 +2221,7 @@ unsafe fn loaded_view(texture: usize, handle: u64, title_layout: usize, function
         };
         let mut plain = vec![0u8; l.size as usize].into_boxed_slice();
         lay_out(&image, l.measures(), plain.as_mut_ptr(), plain.len(), "a CPU sampler view");
-        let texels = plain.as_ptr() as u64;
-        VIEW_IMAGES.lock().unwrap_or_else(|e| e.into_inner()).push(plain);
+        let texels = intern_view_image(&VIEW_IMAGES, plain);
         (layout, texels)
     }
 }
@@ -2752,5 +2797,140 @@ mod row_tests {
         let recovered = rows_memory(handle, 32);
         layer::field_names(handle, false);
         assert_eq!(&*recovered, bytes.as_slice());
+    }
+}
+
+#[cfg(test)]
+mod sampler_tests {
+    use super::*;
+
+    fn layout(row: u32) -> PlainLayout {
+        PlainLayout {
+            vtable: &LAYOUT_VTABLE,
+            computer: 0,
+            tiled_row: row,
+            level: 0,
+            subresource: 0,
+            slice_index: 0,
+            row,
+            slice: row * 4,
+            rows: 4,
+            depth: 1,
+            bytes_per_element: 4,
+            pad: 0,
+            size: u64::from(row * 4),
+            slice_size: u64::from(row * 4),
+            element: 4,
+        }
+    }
+
+    fn interned_with_row(row: u32) -> usize {
+        LAYOUTS.lock().unwrap().values().filter(|known| known.row == row).count()
+    }
+
+    #[test]
+    fn a_deleting_destroy_leaves_an_interned_ramp_layout_readable_and_shared() {
+        let first = intern_layout(layout(64));
+        let object = first as *mut PlainLayout;
+        for delete in [0, 1, 2, 3, 1] {
+            assert_eq!(layout_destroy(object, delete), object);
+            assert_eq!(unsafe { (*object).row }, 64);
+        }
+        assert_eq!(intern_layout(layout(64)), first);
+    }
+
+    #[test]
+    fn repeated_ramp_refills_of_one_size_keep_one_layout() {
+        let first = intern_layout(layout(96));
+        for _ in 0..32 {
+            let again = intern_layout(layout(96));
+            assert_eq!(again, first);
+            layout_destroy(again as *mut PlainLayout, 1);
+        }
+        assert_eq!(interned_with_row(96), 1);
+    }
+
+    #[test]
+    fn a_layout_is_shared_by_equal_views_and_kept_apart_by_any_field() {
+        let first = intern_layout(layout(4096));
+        assert_eq!(intern_layout(layout(4096)), first);
+        assert_ne!(intern_layout(layout(8192)), first);
+        let mut deeper = layout(4096);
+        deeper.subresource = 3;
+        assert_ne!(intern_layout(deeper), first);
+        assert_eq!(unsafe { (*(first as *const PlainLayout)).subresource }, 0);
+    }
+
+    fn stored(images: &Mutex<ViewImages>) -> (usize, usize) {
+        let images = images.lock().unwrap();
+        let all = images.values().flatten();
+        (all.clone().count(), all.map(|image| image.len()).sum())
+    }
+
+    fn bytes_at(at: u64, len: usize) -> Vec<u8> {
+        unsafe { std::slice::from_raw_parts(at as *const u8, len) }.to_vec()
+    }
+
+    #[test]
+    fn identical_sampler_refills_reuse_one_image() {
+        let images = Mutex::new(ViewImages::new());
+        let first = intern_view_image(&images, Box::from([1u8, 2, 3, 4]));
+        for _ in 0..8 {
+            assert_eq!(intern_view_image(&images, Box::from([1u8, 2, 3, 4])), first);
+        }
+        assert_eq!(stored(&images), (1, 4));
+        assert_eq!(bytes_at(first, 4), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn distinct_sampler_images_of_one_length_keep_their_own_bytes() {
+        let images = Mutex::new(ViewImages::new());
+        let first = intern_view_image(&images, Box::from([1u8, 2, 3, 4]));
+        let other = intern_view_image(&images, Box::from([1u8, 2, 3, 5]));
+        assert_ne!(first, other);
+        assert_eq!(stored(&images), (2, 8));
+        assert_eq!(bytes_at(first, 4), [1, 2, 3, 4]);
+        assert_eq!(bytes_at(other, 4), [1, 2, 3, 5]);
+    }
+
+    #[test]
+    fn concurrent_refills_behind_a_colliding_image_store_one_copy() {
+        const LEN: usize = 8 << 20;
+        let images = Mutex::new(ViewImages::new());
+        let hash = blake3::hash(b"collision");
+        let mut colliding = vec![5u8; LEN];
+        colliding[LEN - 1] = 9;
+        let colliding = intern_hashed_view_image(&images, hash, colliding.into_boxed_slice());
+        let ready = std::sync::Barrier::new(8);
+        let texels: Vec<u64> = std::thread::scope(|s| {
+            let fills: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        let image = vec![5u8; LEN].into_boxed_slice();
+                        ready.wait();
+                        intern_hashed_view_image(&images, hash, image)
+                    })
+                })
+                .collect();
+            fills.into_iter().map(|fill| fill.join().unwrap()).collect()
+        });
+        assert!(texels.iter().all(|&at| at == texels[0]));
+        assert_ne!(texels[0], colliding);
+        assert_eq!(stored(&images), (2, 2 * LEN));
+        assert_eq!(bytes_at(texels[0], LEN), vec![5u8; LEN]);
+    }
+
+    #[test]
+    fn images_sharing_a_hash_are_told_apart_by_their_bytes() {
+        let images = Mutex::new(ViewImages::new());
+        let hash = blake3::hash(b"collision");
+        let first = intern_hashed_view_image(&images, hash, Box::from([9u8; 16]));
+        let other = intern_hashed_view_image(&images, hash, Box::from([8u8; 16]));
+        assert_ne!(first, other);
+        assert_eq!(intern_hashed_view_image(&images, hash, Box::from([8u8; 16])), other);
+        assert_eq!(intern_hashed_view_image(&images, hash, Box::from([9u8; 16])), first);
+        assert_eq!(stored(&images), (2, 32));
+        assert_eq!(bytes_at(first, 16), [9; 16]);
+        assert_eq!(bytes_at(other, 16), [8; 16]);
     }
 }

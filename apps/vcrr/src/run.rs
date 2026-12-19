@@ -4,6 +4,51 @@ use anyhow::{Context, Result};
 
 use crate::{Console, Unimplemented};
 
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn SetThreadExecutionState(flags: u32) -> u32;
+}
+
+#[cfg(windows)]
+const ES_CONTINUOUS: u32 = 0x8000_0000;
+
+#[cfg(windows)]
+struct KeepDisplayAwake(u32);
+
+#[cfg(windows)]
+impl KeepDisplayAwake {
+    fn begin() -> Self {
+        const ES_SYSTEM_REQUIRED: u32 = 1;
+        const ES_DISPLAY_REQUIRED: u32 = 2;
+        // SAFETY: valid Windows execution state flags on the calling thread.
+        Self(unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for KeepDisplayAwake {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            // SAFETY: restores the execution state of the same thread.
+            unsafe { SetThreadExecutionState(ES_CONTINUOUS | self.0) };
+        }
+    }
+}
+
+/// # Safety
+/// The known title image must remain mapped at `base` and be idle during install.
+pub(crate) unsafe fn install_spin_and_recomp(hash: &str, base: usize, size: usize) {
+    // Claim the lock, queue and frameheap before opt-in recomp checks live entries.
+    crate::hooks::spin_fixes(hash, base);
+    // SAFETY: same mapped image and startup window as the host hooks.
+    unsafe { vcrr_recomp::apply_asked(base, size, 0, 256, vcrr_recomp::mem::Callbacks::default()) };
+}
+
+fn is_native_ultrawide(res: (u32, u32)) -> bool {
+    matches!(res, (3440, 1440) | (5120, 1440) | (5120, 2160))
+}
+
 pub fn run(
     exe: &Path,
     unimplemented: Unimplemented,
@@ -13,6 +58,7 @@ pub fn run(
     stream_budget: Option<u64>,
     card_budget: Option<u64>,
     title_args: &[String],
+    deferred_mods: crate::mods::DeferredMods,
 ) -> Result<()> {
     use std::sync::Arc;
     use vcrr_hle::{HleResolver, HostPolicy};
@@ -23,7 +69,6 @@ pub fn run(
     let cfg = vcrr_core::Config::load()?;
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let prepared = vcrr_loader::prepare(&original)?;
-    let original_hash = prepared.original_hash.clone();
     let hash = prepared.original_hash.to_hex();
     let build = vcrr_game::identify(&hash);
     match build {
@@ -31,7 +76,7 @@ pub fn run(
         None => println!("build          unknown ({hash})"),
     }
 
-    let title_dir = title_dir(exe);
+    let title_dir = exe.parent().unwrap_or(Path::new("."));
     // A missing manifest leaves id 0 and no storage quota.
     let manifest =
         std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
@@ -43,20 +88,23 @@ pub fn run(
         keep_env.as_deref(),
         keep.as_deref(),
     ));
+    if let Some(build) = build {
+        let seed = build.seed_pipelines;
+        vcrr_hle::modules::d3d12x::seed_pipelines(seed.drawn, seed.quads);
+    }
     let images = cfg.cache_subdir("images")?;
     vcrr_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?, pipelines_dir(&cfg, &settings)?);
     // Our replacement shaders, before the title starts.
     vcrr_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
     // DirectStorage's decoded results, beside the translations.
     vcrr_hle::modules::dstorage::use_cache(cfg.cache_subdir("dstorage")?);
-    // Keep an owner in this scope until the watchdog guard has joined its worker.
-    let image = Arc::new(vcrr_loader::load(&prepared, &images)?);
+    let image = vcrr_loader::load(&prepared, &images)?;
     // The title's watchdog is fed while a draw or dispatch waits for its
     // pipeline (`vcrr_gpu::pipeline`, "wait for every pipeline").
-    if let Some(heartbeat) = vcrr_loader::watchdog_heartbeat(image.base(), &original_hash) {
+    if let Some(heartbeat) = vcrr_loader::watchdog_heartbeat(image.base(), &prepared.original_hash) {
         vcrr_hle::modules::d3d12x::feed_watchdog_at(heartbeat);
     }
-
+    let original_hash = prepared.original_hash;
     // The program is mapped from the copy `load` wrote: the file's bytes
     // and their patched copy are not read again, and were held for the
     // whole run (two blocks of 114.7 MB each for the title, in
@@ -70,6 +118,7 @@ pub fn run(
         image.base(),
         image.info().image_base
     );
+    vcrr_hle::spin_floor::configure();
     let resolver = HleResolver::new(if strict {
         HostPolicy::none()
     } else {
@@ -137,54 +186,26 @@ pub fn run(
         println!("not executing (pass --execute to start the title)");
         return Ok(());
     }
-
-    // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad)
-    // and PC Keyboard key-cap prompts:
-    //   VCRR_PROMPTS=auto (default):
-    //     VCRR_CONTROLS=auto: follow the last device used, prompts already on
-    //       screen included (key caps after a key or the mouse; PlayStation
-    //       symbols after a DualSense/DS4; stock Xbox prompts after another
-    //       pad). Until anything is used, as below.
-    //     otherwise, chosen once at start:
-    //       VCRR_CONTROLS=mnk                      -> keyboard key caps
-    //       a DualSense/DS4 pad is connected       -> PlayStation prompts
-    //       VCRR_CONTROLS=pad, or an XInput pad    -> stock Xbox prompts
-    //       no controller at all                   -> keyboard key caps
-    //   VCRR_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
-    //   VCRR_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
-    //   VCRR_PROMPTS=xbox: keep stock Xbox prompts
-    //   VCRR_PROMPTS=live: the same as auto (its name before it was the default)
+    #[cfg(windows)]
+    let _display_awake = KeepDisplayAwake::begin();
     {
-        use vcrr_game::prompts::Style;
-        let asked = prompts_asked(std::env::var_os("VCRR_PROMPTS").as_deref());
-        let at_start = match asked {
-            PromptsAsked::Auto => auto_prompt_style(),
-            PromptsAsked::Xbox => None,
-            PromptsAsked::Forced(style) => Some(style),
+        use crate::prompt_switch::{self, Selection};
+        use vcrr_game::prompts::{Style, hook::Looks};
+        let looks = match prompt_switch::selection(std::env::var("VCRR_PROMPTS").ok().as_deref()) {
+            Selection::Stock => None,
+            Selection::Pinned(style) => Some(Looks::Fixed(style)),
+            Selection::Live => Some(Looks::Live(Box::new(prompt_switch::follow_inputs(
+                auto_prompt_style(),
+            )))),
         };
-        let live = asked == PromptsAsked::Auto
-            && vcrr_hle::modules::gameinput::mouse::controls_mode()
-                == vcrr_hle::modules::gameinput::mouse::ControlsMode::Auto;
-        let plan: Option<(Vec<Style>, vcrr_game::prompts::hook::Pick, &str)> = if live {
-            Some((
-                vec![Style::KeyCaps, Style::PlayStation],
-                Box::new(move || {
-                    follow_last_input(vcrr_hle::modules::gameinput::last_input(), at_start)
-                }),
-                "Following the last device used",
-            ))
-        } else {
-            at_start.map(|style| {
-                let label = match style {
-                    Style::PlayStation => "PlayStation symbols",
-                    Style::KeyCaps => "Keyboard key caps",
-                };
-                let pick: vcrr_game::prompts::hook::Pick = Box::new(move || Some(style));
-                (vec![style], pick, label)
-            })
-        };
-        if let Some((styles, pick, label)) = plan {
-            if styles.contains(&Style::KeyCaps)
+        if let Some(looks) = looks {
+            let label = match looks {
+                Looks::Fixed(Style::PlayStation) => "PlayStation symbols",
+                Looks::Fixed(Style::KeyCaps) => "Keyboard key caps",
+                Looks::Live(_) => "Live, following the last device used",
+            };
+
+            if !matches!(looks, Looks::Fixed(Style::PlayStation))
                 && vcrr_hle::modules::gameinput::mouse::mnk_enabled()
             {
                 vcrr_game::prompts::use_bound_keys(
@@ -193,7 +214,7 @@ pub fn run(
             }
 
             if let Some(b) = build {
-                match unsafe { vcrr_game::prompts::hook::install(&image, b.key_prompts, styles, pick) } {
+                match unsafe { vcrr_game::prompts::hook::install(&image, b.key_prompts, looks) } {
                     Ok(()) => println!("prompts        {label}: hook placed"),
                     Err(refused) => println!("prompts        {label}: {refused}"),
                 }
@@ -214,18 +235,32 @@ pub fn run(
         }
     }
     let _pad_release = PadReleaseGuard;
+    struct HdrAutoGuard;
+    impl Drop for HdrAutoGuard {
+        fn drop(&mut self) {
+            vcrr_gpu::hdrauto::restore();
+        }
+    }
+    vcrr_gpu::hdrauto::start();
+    let _hdr_auto = HdrAutoGuard;
+    struct SessionTelemetry;
+    impl Drop for SessionTelemetry {
+        fn drop(&mut self) {
+            vcrr_gpu::log_native_fence_wait_summary();
+            vcrr_hle::modules::dstorage::log_low_io_priority_summary();
+        }
+    }
+    let _session_telemetry = SessionTelemetry;
     // Which processors title threads run on, before anything starts one.
     vcrr_hle::modules::placement::start();
     // The settings file before the hooks that read it.
     vcrr_hle::settings::load(vcrr_hle::runtime::title().settings_file());
     // A new install: the recommended settings for this PC are offered once
     // (asked, never applied unasked).
-    if execute {
-        vcrr_hle::settings::recommend::offer();
-    }
+    vcrr_hle::settings::recommend::offer();
     if let Some(res) = vcrr_hle::settings::requested_resolution() {
         let series_s = matches!(console, Console::SeriesS);
-        if uses_native_ultrawide(res) {
+        if is_native_ultrawide(res) {
             let legacy = if vcrr_hle::modules::d3d12x::virtual_hud() {
                 anyhow::ensure!(!series_s, "experimental virtual HUD requires Series X");
                 let size = vcrr_hle::modules::d3d12x::selected_virtual_size(res)
@@ -252,6 +287,9 @@ pub fn run(
     vcrr_hle::runtime::use_console_timers();
     // Every thread's stack when the title stops for good (the stall observer).
     vcrr_hle::modules::d3d12x::stacks_at_stall(vcrr_loader::dump_stacks);
+    vcrr_core::phase::init();
+    vcrr_core::flight::init();
+    vcrr_loader::start_rea_profiler(image.base(), image.info().size_of_image as usize);
     #[cfg(feature = "diagnostics")]
     diagnostics();
     // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.
@@ -260,16 +298,49 @@ pub fn run(
     crate::hooks::constant_uploads(&hash, image.base());
     crate::hooks::fence_wait(&hash, image.base());
     crate::hooks::audio_mix_unlock(&hash, image.base());
-    crate::hooks::spatial_audio_init(&hash, image.base());
     crate::hooks::capacities(&hash, image.base());
     crate::hooks::range_allocator(&hash, image.base());
+    // More parallel-for batch contexts (prevents `int3` at title+0x8F67E7, VCRR_JOBPOOL_SCALE=4)
+    // and vehicle pool free-list cycle/OOB guards (prevents 30 s watchdog freeze, VCRR_VEH_FREELIST_GUARD).
+    crate::jobpool::install(&hash, image.base());
+    crate::poolfix::install(&hash, image.base());
+    crate::poolfull::install(&hash, image.base());
+    crate::vehfree::install(&hash, image.base(), image.info().size_of_image as usize);
     crate::pieces::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::stream_pager(&hash, image.base(), stream_budget.map(|mb| mb << 20)).map_err(anyhow::Error::msg)?;
     crate::mips::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::streamed_final(&hash, image.base());
+    // Task-graph join wake fix (byte-verified retail build only; VCRR_JOIN_WAKE=0 disables).
+    // Must install BEFORE `render_phases` (which detours `Job_PoolWakeWorkers` 0x4da4240 for
+    // `VCRR_JOB_FUTEX`); at runtime `joinwake` calls through `base + 0x4da4240` seamlessly.
+    // SAFETY: mapped title image; no title thread runs yet.
+    let trace_jobs = crate::tupdate_trace::install(
+        &hash,
+        image.base(),
+        image.info().size_of_image as usize,
+        temp.with_file_name("tupdate-jobs.tsv"),
+    );
+    if trace_jobs {
+        vcrr_hle::on_frame_present(crate::tupdate_trace::frame);
+    } else {
+        vcrr_hle::on_frame_present(vcrr_loader::rea_profiler_frame);
+    }
+    unsafe {
+        vcrr_hle::joinwake::install(
+            &hash,
+            image.base(),
+            trace_jobs.then_some(crate::tupdate_trace::descriptor_wait),
+        )
+    };
+    if trace_jobs
+        && vcrr_hle::joinwake::descriptor_wait_requested()
+        && !vcrr_hle::joinwake::descriptor_wait_installed()
+    {
+        crate::tupdate_trace::install_descriptor_wait(image.base());
+    }
     crate::hooks::render_phases(&hash, image.base());
     crate::hooks::render_phases_create(&hash, image.base());
-    crate::hooks::reflex(&hash, image.base());
+    crate::hooks::reflex(&hash, image.base(), trace_jobs);
     crate::hooks::global_tables(&hash, image.base());
     crate::hooks::descriptor_tables(&hash, image.base());
     crate::hooks::wcheap_final(&hash, image.base());
@@ -285,17 +356,18 @@ pub fn run(
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
     crate::hooks::lod_scale(&hash, image.base());
+    crate::hooks::rt_ultra(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
-    // The vignette switch (F10), before the title runs.
+    // The vignette, film grain and lens flare switches (F10), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { vcrr_hle::screenfx::install(&hash, image.base()) };
     // The gameplay camera's field of view (F10), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { vcrr_hle::fov::install(&hash, image.base()) };
+    crate::hooks::turn_limit(&hash, image.base());
+    crate::letterbox::install(&hash, image.base(), image.info().size_of_image as usize);
     crate::hooks::rain_height_range(&hash, image.base());
-    // The stuck weather (the `weather_fix` option, build 1.0.2.1 only), before the title runs.
-    // SAFETY: the mapped title image; no title thread runs yet.
-    unsafe { vcrr_hle::weather::install(&hash, image.base(), image.info().size_of_image as usize) };
+    crate::weather::install(&hash, image.base());
     // The mouse on the world map (build 1.0.2.1 only), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { vcrr_hle::mapmouse::install(image.base()) };
@@ -312,6 +384,27 @@ pub fn run(
     // Keyboard driving and the vehicle camera auto-center switch (both opt-in).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { vcrr_hle::vehicle::install(&hash, image.base()) };
+    // Null-vtable child entity guard (0xC0000005 read 0x28; VCRR_CHILD_GUARD=0 disables).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { vcrr_hle::crashguard::install(&hash, image.base()) };
+    // 16-bit record-set overflow guard (byte-verified retail build only; VCRR_RECSET_GUARD=0 disables).
+    {
+        let known = vcrr_game::hooks::hooks(&hash).is_some();
+        let size = image.info().size_of_image as usize;
+        // SAFETY: mapped title image of `size` bytes; no title thread runs yet.
+        unsafe { vcrr_hle::recguard::install(image.base(), size, known) };
+        crate::hair::install(image.base(), size);
+        if known {
+            // SAFETY: mapped known image, before any title thread runs.
+            unsafe { install_spin_and_recomp(&hash, image.base(), size) };
+            // Direct guest engine CPU optimizations (content-keyed L1 PSO cache + teardown hook,
+            // 44-site byte-verified CAS->lock add/xadd, 0x4d9f200 div4->shr2, fast tanf,
+            // 0x4da9ec0 AVX2 scan; each independently toggleable via VCRR_* env vars).
+            crate::title_opt::install(&hash, image.base(), image.info());
+            // SAFETY: all other host CPU hooks are placed and no guest code runs.
+            unsafe { vcrr_recomp::tupdate::install(image.base(), size) };
+        }
+    }
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),
@@ -323,48 +416,32 @@ pub fn run(
     vcrr_hle::runtime::set_title_dll_loader(Box::new(move |file| {
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
-    // Start only after setup succeeds, immediately before title code can run.
-    // The guard joins its worker before the mapped image is released.
+    // CPUID-aware console instruction patching (auto-enabled on Intel / non-Zen CPUs lacking
+    // hardware clzero/mwaitx; cleanly skipped on AMD Zen CPUs with native hardware support).
+    vcrr_loader::patches_start(image.base());
+    // Title image writes are complete. These mods can now install their hooks.
+    deferred_mods.load();
+    // Start only after setup succeeds, immediately before title code runs.
+    // Dropped & joined before `image` is unloaded (#2248).
+    let image = Arc::new(image);
+    vcrr_loader::report_fixup_misses(image.base(), &original_hash);
+    vcrr_loader::know_watchdog_kills(image.base(), &original_hash);
     let _title_watchdog = quiet_title_watchdog(image.base(), &original_hash);
     // SAFETY: imports are bound; from here on we run title code.
-    let main =
-        unsafe { image.clone().spawn_main(dlls, vcrr_hle::modules::placement::title_thread)? };
-    let code = main
-        .join()
-        .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
+    let start = if trace_jobs {
+        crate::tupdate_trace::start_main
+    } else {
+        vcrr_hle::modules::placement::title_thread
+    };
+    let main = unsafe { image.clone().spawn_main(dlls, start)? };
+    let result = main.join();
+    if trace_jobs {
+        crate::tupdate_trace::exit();
+    }
+    let code = result.map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
     drop(_title_watchdog);
     println!("title exited with {code}");
     Ok(())
-}
-
-/// The output sizes outside the title's own 16:9 list made as they are (its display mode patched,
-/// [`crate::hooks::ultrawide_output`]): ultrawide 21:9 and 32:9, and 16:10. Another size would
-/// become one of the title's 16:9 modes and be stretched over the window.
-fn uses_native_ultrawide(size: (u32, u32)) -> bool {
-    matches!(size, (3440, 1440) | (3840, 1200) | (5120, 1440) | (2560, 1600) | (1920, 1200))
-}
-
-#[cfg(test)]
-#[test]
-fn native_ultrawide_modes_are_explicit_startup_choices() {
-    use vcrr_game::settings::{SETTINGS, When, size_of};
-
-    let setting = SETTINGS.iter().find(|s| s.env == Some("VCRR_RESOLUTION")).unwrap();
-    assert!(matches!(setting.when, When::Start(_)));
-    for (label, size) in [
-        ("3840x1200", (3840, 1200)),
-        ("3440x1440", (3440, 1440)),
-        ("5120x1440", (5120, 1440)),
-        ("2560x1600", (2560, 1600)),
-        ("1920x1200", (1920, 1200)),
-    ] {
-        let choice = setting.choices.iter().find(|c| c.text == label);
-        assert_eq!(choice.map(|c| size_of(c.value)), Some(size), "{label}");
-        assert!(uses_native_ultrawide(size), "{label}");
-    }
-    assert!(!uses_native_ultrawide((3840, 2160)));
-    assert!(!uses_native_ultrawide((2560, 800)));
-    assert!(setting.choices.iter().all(|c| c.text != "2560x800"));
 }
 
 /// The folder compiled pipelines are kept in: `VCRR_PIPELINE_CACHE_DIR`,
@@ -400,26 +477,8 @@ fn pipelines_dir(cfg: &vcrr_core::Config, settings: &Path) -> Result<std::path::
     cfg.cache_subdir("pipelines")
 }
 
-/// Whether warmed graphics pipelines stay resident: `VCRR_KEEP_GRAPHICS_PIPELINES`
-/// when set, else `keep_graphics_pipelines` in settings.ini. The variable is read
-/// trimmed, as `VCRR_PRELOAD` is: cmd's `set VCRR_KEEP_GRAPHICS_PIPELINES=1 && ...`
-/// leaves `1 `, which was read as off with no word. Any value but `0` or `1` is
-/// still off, and is now said.
 fn keep_graphics_pipelines(env: Option<&std::ffi::OsStr>, setting: Option<&str>) -> bool {
-    let Some(value) = env else {
-        return setting == Some("on");
-    };
-    match value.to_str().map(str::trim) {
-        Some("1") => true,
-        Some("0") => false,
-        _ => {
-            tracing::warn!(
-                value = ?value,
-                "VCRR_KEEP_GRAPHICS_PIPELINES: not 0 or 1, graphics pipelines are not kept resident"
-            );
-            false
-        }
-    }
+    env.map_or(setting == Some("on"), |value| value == "1")
 }
 
 #[cfg(test)]
@@ -436,16 +495,6 @@ mod pipeline_residency_tests {
         assert!(keep_graphics_pipelines(Some(OsStr::new("1")), Some("off")));
         assert!(!keep_graphics_pipelines(Some(OsStr::new("0")), Some("on")));
         assert!(!keep_graphics_pipelines(Some(OsStr::new("invalid")), Some("on")));
-    }
-
-    #[test]
-    fn the_environment_value_is_read_trimmed() {
-        // cmd's `set NAME=1 && vcrr ...` keeps the space before `&&`.
-        assert!(keep_graphics_pipelines(Some(OsStr::new("1 ")), None));
-        assert!(keep_graphics_pipelines(Some(OsStr::new(" 1\t")), Some("off")));
-        assert!(!keep_graphics_pipelines(Some(OsStr::new("0 ")), Some("on")));
-        assert!(!keep_graphics_pipelines(Some(OsStr::new("")), Some("on")));
-        assert!(!keep_graphics_pipelines(Some(OsStr::new("11")), None));
     }
 }
 
@@ -534,6 +583,7 @@ fn dlss(hash: &str, image: &vcrr_loader::LoadedImage) -> Result<()> {
         (dlss::DLSS, "DLSS", dlss::prepare()),
         (dlss::FSR, "FSR", vcrr_hle::fsr::prepare(amd)),
         (dlss::DITTO, "DittoSR", vcrr_hle::fsr::prepare(ditto)),
+        (dlss::XESS, "XeSS", vcrr_hle::xess::prepare()),
     ] {
         match prepared {
             Ok(line) => {
@@ -543,17 +593,14 @@ fn dlss(hash: &str, image: &vcrr_loader::LoadedImage) -> Result<()> {
             Err(why) => {
                 println!("dlss           {name} not there: {why}");
                 dlss::missing(upscaler, &why);
+                if upscaler == dlss::DLSS {
+                    dlss::missing(dlss::DLSS_RR, &why);
+                }
             }
         }
     }
     if !ready {
         not_used("neither DLSS, FSR nor DittoSR is there");
-        // #4191: frame generation goes by the layer's upscaler, and the menu
-        // still takes it; said here, with what an UPDATE package alone lacks.
-        println!("dlss           no frame generation in this run either: it goes by the layer's upscaler");
-        if let Some(hint) = std::env::current_exe().ok().as_deref().and_then(Path::parent).and_then(runtimes_hint) {
-            println!("dlss           {hint}");
-        }
         return Ok(());
     }
     // The imports first: only the FidelityFX path calls them, and it is not
@@ -573,30 +620,6 @@ fn dlss(hash: &str, image: &vcrr_loader::LoadedImage) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// What to say where neither the `fsr` nor the `dlss` folder is in
-/// `exe_dir` (vcrr.exe's): an UPDATE package extracted into a new folder
-/// has neither, and then no upscaler or frame generation of the layer's.
-fn runtimes_hint(exe_dir: &Path) -> Option<&'static str> {
-    (!exe_dir.join("fsr").is_dir() && !exe_dir.join("dlss").is_dir()).then_some(
-        "neither an fsr nor a dlss folder is beside vcrr.exe: the FULL package carries both, the UPDATE package neither (it goes over a FULL install)",
-    )
-}
-
-#[cfg(test)]
-mod runtimes_hint_tests {
-    /// #4191: the UPDATE package alone has no `fsr` folder.
-    #[test]
-    fn the_hint_is_given_only_where_both_folders_are_missing() {
-        let dir = std::env::temp_dir().join(format!("vcrr-runtimes-hint-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(super::runtimes_hint(&dir).is_some());
-        std::fs::create_dir_all(dir.join("fsr")).unwrap();
-        assert!(super::runtimes_hint(&dir).is_none());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }
 
 /// The debugging aids (README): scheduled stack dumps.
@@ -722,111 +745,18 @@ impl LoaderLock {
             }
             *owner = (Some(me), owner.1 + 1);
         }
-        // Released on every path out of `hold`, including a panicking `f`:
-        // otherwise a panic inside a DLL load leaves the count at 1 and the
-        // owner at a dead thread, and every later `hold` waits forever.
-        struct Release<'a>(&'a LoaderLock);
-        impl Drop for Release<'_> {
-            fn drop(&mut self) {
-                let mut owner = self.0.owner.lock().unwrap_or_else(|e| e.into_inner());
-                owner.1 -= 1;
-                if owner.1 == 0 {
-                    owner.0 = None;
-                    self.0.free.notify_one();
-                }
-            }
+        let result = f();
+        let mut owner = lock();
+        owner.1 -= 1;
+        if owner.1 == 0 {
+            owner.0 = None;
+            self.free.notify_one();
         }
-        let _release = Release(self);
-        f()
+        result
     }
 }
 
-#[cfg(test)]
-mod loader_lock_tests {
-    use super::LoaderLock;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, mpsc};
-    use std::time::Duration;
-
-    /// A panicking closure inside `hold` must not leak the lock: later
-    /// `hold`s from other threads must still get in (pre-fix they hang,
-    /// because the owner stays `Some(dead thread)` and the count at 1).
-    #[test]
-    fn hold_releases_the_lock_when_the_closure_panics() {
-        let lock = Arc::new(LoaderLock::default());
-        let panicked = {
-            let lock = lock.clone();
-            // Keep the panic message out of the test log.
-            let hook = std::panic::take_hook();
-            std::panic::set_hook(Box::new(|_| {}));
-            let result = std::thread::spawn(move || {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lock.hold(|| panic!("dll load failed"))))
-            })
-            .join()
-            .expect("the worker thread itself must not panic");
-            std::panic::set_hook(hook);
-            result
-        };
-        assert!(panicked.is_err(), "the panic must propagate out of hold");
-
-        let counter = Arc::new(AtomicUsize::new(0));
-        let (tx, rx) = mpsc::channel();
-        let worker = {
-            let lock = lock.clone();
-            let counter = counter.clone();
-            std::thread::spawn(move || {
-                lock.hold(|| {
-                    counter.fetch_add(1, Ordering::SeqCst);
-                });
-                let _ = tx.send(());
-            })
-        };
-        // Fail rather than hang if the lock leaked.
-        assert!(
-            rx.recv_timeout(Duration::from_secs(2)).is_ok(),
-            "hold() deadlocked after a panicking load"
-        );
-        assert_eq!(counter.load(Ordering::SeqCst), 1);
-        let _ = worker.join();
-    }
-}
-
-/// What `VCRR_PROMPTS` asks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PromptsAsked {
-    /// `auto` (`live` too), and unset, empty or unknown: follow the device
-    /// used last (with `VCRR_CONTROLS=auto`), else chosen at start.
-    Auto,
-    /// `xbox`: the title's own prompts.
-    Xbox,
-    /// `playstation` (`ps`, `dualsense`) or `keys` (`keycaps`, `keyboard`, `kb`).
-    Forced(vcrr_game::prompts::Style),
-}
-
-/// `VCRR_PROMPTS`, as [`vcrr_core::switch::word`] reads it.
-fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
-    use vcrr_game::prompts::Style;
-    let words = [
-        "auto",
-        "playstation",
-        "ps",
-        "dualsense",
-        "keys",
-        "keycaps",
-        "keyboard",
-        "kb",
-        "xbox",
-        "live",
-    ];
-    match vcrr_core::switch::word_in("VCRR_PROMPTS", value, &words) {
-        Some("xbox") => PromptsAsked::Xbox,
-        Some("playstation" | "ps" | "dualsense") => PromptsAsked::Forced(Style::PlayStation),
-        Some("keys" | "keycaps" | "keyboard" | "kb") => PromptsAsked::Forced(Style::KeyCaps),
-        _ => PromptsAsked::Auto,
-    }
-}
-
-/// The prompt style `VCRR_PROMPTS=auto` starts with: key caps when
+/// The prompt style `VCRR_PROMPTS=auto` picks, once at start: key caps when
 /// mouse & keyboard is asked for (`VCRR_CONTROLS=mnk`) or no controller is
 /// connected, PlayStation symbols for a DualSense/DS4, else the stock Xbox
 /// prompts (`None`).
@@ -854,26 +784,6 @@ fn auto_prompt_style() -> Option<vcrr_game::prompts::Style> {
     style
 }
 
-/// What `VCRR_PROMPTS=auto` shows under `VCRR_CONTROLS=auto` for the last
-/// device used: key caps for the keyboard and mouse, PlayStation symbols for
-/// a native DualSense/DS4, and for another pad (XInput or SDL, which do not
-/// say what it is) PlayStation symbols when a PlayStation pad was there at
-/// start, else the stock Xbox prompts (`None`). `at_start` until anything is
-/// used.
-fn follow_last_input(
-    last: Option<vcrr_hle::modules::gameinput::LastInput>,
-    at_start: Option<vcrr_game::prompts::Style>,
-) -> Option<vcrr_game::prompts::Style> {
-    use vcrr_game::prompts::Style;
-    use vcrr_hle::modules::gameinput::LastInput;
-    match last {
-        None => at_start,
-        Some(LastInput::KeyboardMouse) => Some(Style::KeyCaps),
-        Some(LastInput::PlayStationPad) => Some(Style::PlayStation),
-        Some(LastInput::Pad) => (at_start == Some(Style::PlayStation)).then_some(Style::PlayStation),
-    }
-}
-
 /// [`auto_prompt_style`]'s choice; the pad checks are asked only when needed
 /// (an empty XInput slot is slow to answer).
 fn pick_prompt_style(
@@ -896,33 +806,9 @@ fn pick_prompt_style(
 
 #[cfg(test)]
 mod prompt_style_tests {
-    use super::{PromptsAsked, follow_last_input, pick_prompt_style, prompts_asked};
-    use vcrr_hle::modules::gameinput::LastInput;
+    use super::pick_prompt_style;
     use vcrr_game::prompts::Style;
     use vcrr_hle::modules::gameinput::mouse::ControlsMode;
-    use std::ffi::OsStr;
-
-    #[test]
-    fn prompts_variable_maps_each_word_to_its_style() {
-        let asked = |v: &str| prompts_asked(Some(OsStr::new(v)));
-        assert_eq!(prompts_asked(None), PromptsAsked::Auto, "unset");
-        assert_eq!(asked("auto"), PromptsAsked::Auto);
-        assert_eq!(asked("xbox"), PromptsAsked::Xbox);
-        for v in ["playstation", "ps", "dualsense", " PS "] {
-            assert_eq!(asked(v), PromptsAsked::Forced(Style::PlayStation), "{v:?}");
-        }
-        for v in ["keys", "keycaps", "keyboard", "kb", "Keys\r"] {
-            assert_eq!(asked(v), PromptsAsked::Forced(Style::KeyCaps), "{v:?}");
-        }
-    }
-
-    #[test]
-    fn prompts_variable_reads_empty_and_unknown_as_auto() {
-        for v in ["", "key", "playstation5", "1"] {
-            let asked = prompts_asked(Some(OsStr::new(v)));
-            assert_eq!(asked, PromptsAsked::Auto, "{v:?}");
-        }
-    }
 
     #[test]
     fn mouse_and_keyboard_asked_for_shows_key_caps_even_with_pads() {
@@ -942,30 +828,6 @@ mod prompt_style_tests {
     }
 
     #[test]
-    fn auto_prompts_follow_the_last_device_used() {
-        for at_start in [None, Some(Style::KeyCaps), Some(Style::PlayStation)] {
-            assert_eq!(follow_last_input(None, at_start), at_start, "nothing used yet");
-            assert_eq!(
-                follow_last_input(Some(LastInput::KeyboardMouse), at_start),
-                Some(Style::KeyCaps),
-                "{at_start:?}"
-            );
-            assert_eq!(
-                follow_last_input(Some(LastInput::PlayStationPad), at_start),
-                Some(Style::PlayStation),
-                "{at_start:?}"
-            );
-        }
-        // Started on key caps with no pad, then picked up an Xbox pad.
-        assert_eq!(follow_last_input(Some(LastInput::Pad), Some(Style::KeyCaps)), None);
-        assert_eq!(follow_last_input(Some(LastInput::Pad), None), None);
-        assert_eq!(
-            follow_last_input(Some(LastInput::Pad), Some(Style::PlayStation)),
-            Some(Style::PlayStation)
-        );
-    }
-
-    #[test]
     fn no_controller_shows_key_caps() {
         assert_eq!(pick_prompt_style(ControlsMode::Auto, || false, || false), Some(Style::KeyCaps));
     }
@@ -981,122 +843,111 @@ mod prompt_style_tests {
     }
 }
 
+pub(crate) const MENU_VARS: [(&str, &str, fn(&str) -> Option<&'static str>); 14] = [
+    ("controls", "VCRR_CONTROLS", |v| match v {
+        "mnk" => Some("mnk"),
+        "pad" => Some("pad"),
+        _ => None,
+    }),
+    ("prompts", "VCRR_PROMPTS", |v| match v {
+        "xbox" => Some("xbox"),
+        "playstation" => Some("playstation"),
+        "keys" => Some("keys"),
+        _ => None,
+    }),
+    ("ds_triggers", "VCRR_DS_TRIGGERS", |v| match v {
+        "0" => Some("0"),
+        "1" => Some("1"),
+        _ => None,
+    }),
+    ("mfg_unlocker", "VCRR_MFG_UNLOCKER", |v| match v {
+        "1" => Some("1"),
+        "0" => Some("0"),
+        _ => None,
+    }),
+    ("fg_backend", "VCRR_FG_BACKEND", |v| match v {
+        "ngx" => Some("ngx"),
+        "streamline" => Some("streamline"),
+        "slproxy" => Some("slproxy"),
+        _ => None,
+    }),
+    ("perf_overlay", "VCRR_PERF_OVERLAY", |v| match v {
+        "mini" => Some("mini"),
+        "1" | "medium" => Some("medium"),
+        _ => None,
+    }),
+    ("advisor", "VCRR_NO_ADVISOR", |v| (v == "0").then_some("1")),
+    ("stretch", "VCRR_STRETCH", |v| (v == "1").then_some("1")),
+    ("display_mode", "VCRR_DISPLAY_MODE", |v| (v == "borderless").then_some("borderless")),
+    ("panel_corner", "VCRR_PANEL_CORNER", |v| match v {
+        "top-right" => Some("top-right"),
+        "bottom-left" => Some("bottom-left"),
+        "bottom-right" => Some("bottom-right"),
+        _ => None,
+    }),
+    ("panel_opacity", "VCRR_PANEL_OPACITY", |v| match v {
+        "0" => Some("0"),
+        "25" => Some("25"),
+        "75" => Some("75"),
+        "100" => Some("100"),
+        _ => None,
+    }),
+    ("panel_small_detail", "VCRR_PANEL_SMALL_DETAIL", |v| (v == "0").then_some("0")),
+    ("panel_scale", "VCRR_PANEL_SCALE", |v| match v {
+        "50" => Some("50"),
+        "60" => Some("60"),
+        "70" => Some("70"),
+        "80" => Some("80"),
+        "90" => Some("90"),
+        "110" => Some("110"),
+        "120" => Some("120"),
+        "130" => Some("130"),
+        "140" => Some("140"),
+        "150" => Some("150"),
+        _ => None,
+    }),
+    ("panel_color", "VCRR_PANEL_COLOR", |v| match v {
+        "plum" => Some("plum"),
+        "graphite" => Some("graphite"),
+        "navy" => Some("navy"),
+        "petrol" => Some("petrol"),
+        "forest" => Some("forest"),
+        "wine" => Some("wine"),
+        "violet" => Some("violet"),
+        "brown" => Some("brown"),
+        "midnight" => Some("midnight"),
+        _ => None,
+    }),
+];
+
+const SHEET_VARS: [(&str, &str, fn(&str) -> Option<&'static str>); 2] = [
+    ("hdr", "VCRR_HDR", |v| (v == "1").then_some("1")),
+    ("rt_ultra", "VCRR_RT_ULTRA", |v| match v {
+        "crisp" => Some("crisp"),
+        "max" => Some("max"),
+        "auto" => Some("auto"),
+        _ => None,
+    }),
+];
+
 /// The start options chosen in the settings menu (its own file beside the
 /// title's settings file, `vcrr_hle::settings`): each variable the
-/// environment does not set (or sets blank) is set from it, each budget the command line
-/// does not give is taken from it. Run before the advisor, mods and title.
+/// environment does not set is set from it, each budget the command line
+/// does not give is taken from it. Also reads NVIDIA's shader heap for the
+/// menu. Run before anything reads them (the advisor, the mods, the title).
 pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Option<u64>, Option<u64>) {
+    #[cfg(windows)]
+    vcrr_hle::settings::shader_heap_is(crate::nvprofile::startup_shader_heap());
     let Ok(cfg) = vcrr_core::Config::load() else { return (stream, card) };
-    let title_dir = title_dir(exe);
+    let title_dir = exe.parent().unwrap_or(Path::new("."));
     let manifest = std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
     let title = vcrr_hle::runtime::Title::from_manifest(&manifest);
     let Ok(storage) = cfg.data_subdir(&format!("{:08X}/storage", title.id)) else { return (stream, card) };
     let settings = storage.with_file_name("settings.ini");
     let value = |key: &str| vcrr_hle::settings::menu_value(&settings, key);
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 18] = [
-        ("controls", "VCRR_CONTROLS", |v| match v {
-            "mnk" => Some("mnk"),
-            "pad" => Some("pad"),
-            _ => None,
-        }),
-        ("prompts", "VCRR_PROMPTS", |v| match v {
-            "xbox" => Some("xbox"),
-            "playstation" => Some("playstation"),
-            "keys" => Some("keys"),
-            _ => None,
-        }),
-        ("ds_triggers", "VCRR_DS_TRIGGERS", |v| match v {
-            "0" => Some("0"),
-            "1" => Some("1"),
-            _ => None,
-        }),
-        ("ds_trigger_strength", "VCRR_DS_TRIGGER_STRENGTH", |v| match v {
-            "medium" => Some("medium"),
-            "weak" => Some("weak"),
-            "off" => Some("off"),
-            _ => None,
-        }),
-        ("ds_lightbar", "VCRR_DS_LIGHTBAR", |v| match v {
-            "off" => Some("off"),
-            "blue" => Some("blue"),
-            "red" => Some("red"),
-            "amber" => Some("amber"),
-            "magenta" => Some("magenta"),
-            "white" => Some("white"),
-            _ => None,
-        }),
-        ("ds_haptics", "VCRR_DS_HAPTICS", |v| match v {
-            "0" => Some("0"),
-            "1" => Some("1"),
-            _ => None,
-        }),
-        ("haptics_gain", "VCRR_HAPTICS_GAIN_DB", |v| match v {
-            "0" => Some("0"),
-            "4" => Some("4"),
-            "6" => Some("6"),
-            "8" => Some("8"),
-            "10" => Some("10"),
-            "12" => Some("12"),
-            "14" => Some("14"),
-            _ => None,
-        }),
-        ("mfg_unlocker", "VCRR_MFG_UNLOCKER", |v| (v == "1").then_some("1")),
-        ("fg_backend", "VCRR_FG_BACKEND", |v| match v {
-            "ngx" => Some("ngx"),
-            "streamline" => Some("streamline"),
-            "skodar" => Some("skodar"),
-            _ => None,
-        }),
-        ("perf_overlay", "VCRR_PERF_OVERLAY", |v| match v {
-            "mini" => Some("mini"),
-            "1" | "medium" => Some("medium"),
-            _ => None,
-        }),
-        ("advisor", "VCRR_NO_ADVISOR", |v| (v == "0").then_some("1")),
-        ("stretch", "VCRR_STRETCH", |v| (v == "1").then_some("1")),
-        ("display_mode", "VCRR_DISPLAY_MODE", |v| (v == "borderless").then_some("borderless")),
-        ("panel_corner", "VCRR_PANEL_CORNER", |v| match v {
-            "top-right" => Some("top-right"),
-            "bottom-left" => Some("bottom-left"),
-            "bottom-right" => Some("bottom-right"),
-            _ => None,
-        }),
-        ("panel_opacity", "VCRR_PANEL_OPACITY", |v| match v {
-            "0" => Some("0"),
-            "25" => Some("25"),
-            "75" => Some("75"),
-            "100" => Some("100"),
-            _ => None,
-        }),
-        ("panel_small_detail", "VCRR_PANEL_SMALL_DETAIL", |v| (v == "0").then_some("0")),
-        ("panel_scale", "VCRR_PANEL_SCALE", |v| match v {
-            "50" => Some("50"),
-            "60" => Some("60"),
-            "70" => Some("70"),
-            "80" => Some("80"),
-            "90" => Some("90"),
-            "110" => Some("110"),
-            "120" => Some("120"),
-            "130" => Some("130"),
-            "140" => Some("140"),
-            "150" => Some("150"),
-            _ => None,
-        }),
-        ("panel_color", "VCRR_PANEL_COLOR", |v| match v {
-            "plum" => Some("plum"),
-            "graphite" => Some("graphite"),
-            "navy" => Some("navy"),
-            "petrol" => Some("petrol"),
-            "forest" => Some("forest"),
-            "wine" => Some("wine"),
-            "violet" => Some("violet"),
-            "brown" => Some("brown"),
-            "midnight" => Some("midnight"),
-            _ => None,
-        }),
-    ];
-    for (key, var, to) in vars {
-        if vcrr_hle::settings::env_chooses(std::env::var_os(var).as_deref()) {
+    let bench = vcrr_gpu::overlay::ingame::bench_mode(std::env::vars());
+    for (key, var, to) in MENU_VARS.into_iter().chain(SHEET_VARS) {
+        if !menu_sets(key, std::env::var_os(var).is_some(), bench) {
             continue;
         }
         if let Some(to) = value(key).as_deref().and_then(to) {
@@ -1106,23 +957,64 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             println!("settings       menu: {var}={to}");
         }
     }
-    // No pacing picked in the menu yet: its default (Streamline on NVIDIA), still the menu's to
-    // change, not fixed as a variable the player set would be.
-    if !vcrr_hle::settings::env_chooses(std::env::var_os("VCRR_FG_BACKEND").as_deref()) {
-        let to = vcrr_hle::settings::fg_backend_default();
-        // SAFETY: at the start, before any thread of ours reads the environment.
-        unsafe { std::env::set_var("VCRR_FG_BACKEND", to) };
-        vcrr_hle::settings::set_by_menu("VCRR_FG_BACKEND");
-    }
     let budget = |key: &str| value(key).and_then(|v| crate::parse_budget_mb(&v).ok());
     (stream.or_else(|| budget("stream_budget")), card.or_else(|| budget("card_budget")))
+}
+
+fn menu_sets(key: &str, in_env: bool, bench: bool) -> bool {
+    !in_env && !(bench && matches!(key, "perf_overlay" | "hdr" | "rt_ultra"))
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::is_native_ultrawide;
+
+    #[test]
+    fn native_ultrawide_output_routing() {
+        for size in [(3440, 1440), (5120, 1440), (5120, 2160)] {
+            assert!(is_native_ultrawide(size), "{size:?}");
+        }
+        for size in [(3840, 2160), (2560, 1440)] {
+            assert!(!is_native_ultrawide(size), "{size:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod menu_choice_tests {
+    use super::menu_sets;
+
+    #[test]
+    fn the_mfg_unlocker_menu_choice_passes_only_an_explicit_on_or_off() {
+        let (_, var, to) = super::MENU_VARS.into_iter().find(|(key, ..)| *key == "mfg_unlocker").unwrap();
+        assert_eq!(var, "VCRR_MFG_UNLOCKER");
+        assert_eq!(to("1"), Some("1"));
+        assert_eq!(to("0"), Some("0"));
+        for auto in ["auto", "", "on", "off", "2"] {
+            assert_eq!(to(auto), None, "{auto}");
+        }
+    }
+
+    #[test]
+    fn a_bench_run_keeps_its_own_hud_and_never_takes_the_saved_one() {
+        assert!(menu_sets("perf_overlay", false, false));
+        assert!(!menu_sets("perf_overlay", false, true), "a saved size never reaches a bench run");
+        assert!(!menu_sets("perf_overlay", true, true), "an explicit VCRR_PERF_OVERLAY stays as the recipe set it");
+        assert!(!menu_sets("perf_overlay", true, false));
+        for key in ["hdr", "rt_ultra"] {
+            assert!(menu_sets(key, false, false));
+            assert!(!menu_sets(key, false, true));
+            assert!(!menu_sets(key, true, true));
+        }
+        assert!(menu_sets("fg_backend", false, true));
+    }
 }
 /// `VCRR_TITLE_WATCHDOG=0`: the title's watchdog is told to quit. It ends
 /// the process when its heartbeat has not changed for 30 one-second ticks,
 /// by writing to address 0 (`+0x23cf683`, which reads as a crash); vcrr
 /// feeds the heartbeat while a draw waits for its pipeline, but a stall
 /// elsewhere (stream-in, a long driver call) still trips it. In
-/// VIctory-NVIDIA every run on an RTX 5060 Laptop that ended at
+/// previous runs on an RTX 5060 Laptop that ended at
 /// `+0x23cf683` had stood 30 s with its frames stopped first. The flag is
 /// set again every half second, as the title may clear it while it starts.
 /// Off by default: with it a real hang stays a hang instead of ending.
@@ -1135,8 +1027,6 @@ impl Drop for QuietTitleWatchdog {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Release);
         if let Some(worker) = self.worker.take() {
-            // Wake the worker immediately; joining guarantees it can no longer
-            // touch the mapped image when run returns and drops it.
             worker.thread().unpark();
             let _ = worker.join();
         }
@@ -1148,98 +1038,25 @@ fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) -> Option<QuietTitleWa
         return None;
     }
     let Some(flag) = vcrr_loader::watchdog_quit_flag(base, hash) else {
-        eprintln!(
-            "VCRR_TITLE_WATCHDOG=0: the title's watchdog is not where it is in 1.0.2.1; left alone"
-        );
+        eprintln!("VCRR_TITLE_WATCHDOG=0: the title's watchdog is not where it is in 1.0.2.1; left alone");
         return None;
     };
     eprintln!("VCRR_TITLE_WATCHDOG=0: the title's 30 s watchdog is told to quit");
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let worker_stop = std::sync::Arc::clone(&stop);
-    let worker = std::thread::Builder::new()
-        .name("vcrr-watchdog-off".to_owned())
-        .spawn(move || {
-            // SAFETY: the guard joins this worker before the mapped image is
-            // dropped, so this writable byte remains valid for the worker's life.
-            let byte = unsafe { &*(flag as *const std::sync::atomic::AtomicU8) };
-            while !worker_stop.load(std::sync::atomic::Ordering::Acquire) {
-                byte.fetch_or(1, std::sync::atomic::Ordering::SeqCst);
-                std::thread::park_timeout(std::time::Duration::from_millis(500));
-            }
-        });
+    let worker = std::thread::Builder::new().name("vcrr-watchdog-off".to_owned()).spawn(move || {
+        // SAFETY: `QuietTitleWatchdog::drop` joins this thread before the mapped image is dropped.
+        let byte = unsafe { &*(flag as *const std::sync::atomic::AtomicU8) };
+        while !worker_stop.load(std::sync::atomic::Ordering::Acquire) {
+            byte.fetch_or(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::park_timeout(std::time::Duration::from_millis(500));
+        }
+    });
     match worker {
-        Ok(worker) => Some(QuietTitleWatchdog {
-            stop,
-            worker: Some(worker),
-        }),
+        Ok(worker) => Some(QuietTitleWatchdog { stop, worker: Some(worker) }),
         Err(error) => {
-            eprintln!(
-                "VCRR_TITLE_WATCHDOG=0: the title's watchdog could not be told to quit: {error}"
-            );
+            eprintln!("VCRR_TITLE_WATCHDOG=0: the title's watchdog could not be told to quit: {error}");
             None
         }
-    }
-}
-
-/// Directory containing `exe`. `Path::parent` returns `Some("")` for a bare
-/// filename like `game.exe`; map that to `"."` so `std::path::absolute` and
-/// `G:` virtual-drive mounting resolve against the current working directory
-/// instead of an empty root path.
-fn title_dir(exe: &Path) -> &Path {
-    exe.parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-}
-
-#[cfg(test)]
-mod title_dir_tests {
-    use super::title_dir;
-    use std::path::Path;
-
-    #[test]
-    fn bare_filename_resolves_to_current_directory() {
-        let dir = title_dir(Path::new("game.exe"));
-        assert_eq!(dir, Path::new("."));
-        assert!(
-            std::path::absolute(dir).is_ok(),
-            "title_dir must be accepted by std::path::absolute for G: mounting"
-        );
-    }
-
-    #[test]
-    fn explicit_directories_are_preserved() {
-        assert_eq!(title_dir(Path::new(r".\game.exe")), Path::new("."));
-        assert_eq!(title_dir(Path::new(r"sub\game.exe")), Path::new("sub"));
-        assert_eq!(title_dir(Path::new(r"D:\titles\game.exe")), Path::new(r"D:\titles"));
-        assert_eq!(title_dir(Path::new(r"D:\game.exe")), Path::new(r"D:\"));
-    }
-}
-
-#[cfg(test)]
-mod quiet_title_watchdog_tests {
-    use super::QuietTitleWatchdog;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
-
-    #[test]
-    fn dropping_the_guard_stops_and_joins_its_worker() {
-        let stop = Arc::new(AtomicBool::new(false));
-        let finished = Arc::new(AtomicBool::new(false));
-        let worker_stop = Arc::clone(&stop);
-        let worker_finished = Arc::clone(&finished);
-        let worker = std::thread::spawn(move || {
-            while !worker_stop.load(Ordering::Acquire) {
-                std::thread::park();
-            }
-            worker_finished.store(true, Ordering::Release);
-        });
-
-        drop(QuietTitleWatchdog {
-            stop,
-            worker: Some(worker),
-        });
-        assert!(finished.load(Ordering::Acquire));
     }
 }

@@ -207,3 +207,13 @@ pub fn install(base: usize, hash: &str, original: &[u8], output: (u32, u32)) -> 
     println!("hud            experimental virtual stage {}x{} ({} verified patches)", actual as u32, actual >> 32, applied);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use vcrr_hle::modules::d3d12x::selected_virtual_size;
+
+    #[test]
+    fn native_5k2k_output_uses_the_default_centered_hud_stage() {
+        assert_eq!(selected_virtual_size((5120, 2160)), Some((3840, 2160)));
+    }
+}

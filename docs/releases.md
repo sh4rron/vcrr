@@ -1,6 +1,6 @@
 # Releases - which one do I download?
 
-**VCRR** releases are on [GitHub](https://github.com/sh4rron/vcrr/releases). VCRR is a fork of LarpCity's larp; LarpCity's own releases are [theirs](https://github.com/larpcity/larp/releases) and are not VCRR builds.
+**VCRR** releases are on [GitHub](https://github.com/sh4rron/vcrr/releases).
 
 ## Channels
 

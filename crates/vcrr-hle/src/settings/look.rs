@@ -88,7 +88,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         &[
             ("look.section.output", &["*console", "+display_mode", "resolution", "frame_rate", "sync_interval"]),
             ("look.section.image", &["gamma", "exposure"]),
-            ("look.section.hdr", &["hdr", "hdr_paper_white", "hdr_peak_nits"]),
+            ("look.section.hdr", &["hdr_tonemap", "hdr_peak_nits", "hdr_game_nits", "hdr_vignette", "hdr_black_floor", "hdr_exposure", "hdr_highlights", "hdr_shadows", "hdr_contrast", "hdr_saturation", "hdr_highlight_saturation", "hdr_blowout", "hdr_hue_correction", "hdr_grade_strength", "hdr_white_clip", "hdr_gamma_correction", "hdr_hue_processor", "hdr_per_channel", "hdr_blowout_restoration", "hdr_saturation_correction", "hdr_grade_hue_correction", "hdr_renodx_upgrade", "hdr_dither"]),
             ("look.section.effects", &["vignette", "film_grain", "lens_flares"]),
             ("look.section.fov", &["fov_third_on_foot", "fov_third_vehicle", "fov_first_on_foot", "fov_first_vehicle"]),
             ("look.section.language", &["language"]),
@@ -141,6 +141,19 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
 
 /// The untested options' tabs, by their keys.
 const UNTESTED_TABS: [&str; 4] = ["look.tab.quality", "look.tab.shadows", "look.tab.textures", "look.tab.water"];
+
+/// The menu tab (a message key) whose sections name `key`, if the layout names it.
+pub(super) fn layout_tab(key: &str) -> Option<&'static str> {
+    LAYOUT.iter().find(|(_, sections)| sections.iter().any(|(_, keys)| keys.contains(&key))).map(|(name, _)| *name)
+}
+
+/// The tab an untested settings-file option shows in.
+pub(super) fn untested_tab_name(key: &str) -> &'static str {
+    UNTESTED_TABS[untested_tab(key)]
+}
+
+/// The tab whose "Other" section holds tested options the layout does not name.
+pub(super) const OTHER_TAB: &str = LAYOUT[0].0;
 
 fn untested_tab(key: &str) -> usize {
     if key.contains("shadow") || key.starts_with("rt_") {
@@ -581,7 +594,7 @@ fn upper(text: &str, _chinese: bool) -> String {
     text.to_owned()
 }
 
-/// The sizes of the new look's text: kept value, message key, scale (as Darner's).
+/// The sizes of the new look's text: kept value, message key, scale.
 const TEXTS: [(&str, &str, f32); 4] =
     [("small", "look.text.small", 1.0), ("medium", "look.text.medium", 1.12), ("large", "look.text.large", 1.25), ("xlarge", "look.text.xlarge", 1.4)];
 
@@ -2020,9 +2033,9 @@ mod tests {
     fn the_display_tab_has_the_hdr_and_screen_effect_rows_and_each_is_an_option() {
         let display = LAYOUT.iter().find(|(tab, _)| *tab == "look.tab.display").expect("display tab");
         let section = |title: &str| display.1.iter().find(|(t, _)| *t == title).map(|(_, keys)| *keys);
-        assert_eq!(section("look.section.hdr"), Some(&["hdr", "hdr_paper_white", "hdr_peak_nits"][..]));
+        assert_eq!(section("look.section.hdr"), Some(&["hdr_tonemap", "hdr_peak_nits", "hdr_game_nits", "hdr_vignette", "hdr_black_floor", "hdr_exposure", "hdr_highlights", "hdr_shadows", "hdr_contrast", "hdr_saturation", "hdr_highlight_saturation", "hdr_blowout", "hdr_hue_correction", "hdr_grade_strength", "hdr_white_clip", "hdr_gamma_correction", "hdr_hue_processor", "hdr_per_channel", "hdr_blowout_restoration", "hdr_saturation_correction", "hdr_grade_hue_correction", "hdr_renodx_upgrade", "hdr_dither"][..]));
         assert_eq!(section("look.section.effects"), Some(&["vignette", "film_grain", "lens_flares"][..]));
-        for key in ["hdr", "hdr_paper_white", "hdr_peak_nits", "vignette", "film_grain", "lens_flares", "motion_blur"] {
+        for key in ["hdr_tonemap", "hdr_peak_nits", "hdr_game_nits", "vignette", "film_grain", "lens_flares", "motion_blur"] {
             assert!(vcrr_game::settings::SETTINGS.iter().any(|s| s.key == key), "{key} is no option");
             assert!(
                 LAYOUT.iter().flat_map(|(_, sections)| sections.iter()).any(|(_, keys)| keys.contains(&key)),
@@ -2184,7 +2197,7 @@ mod tests {
         assert!(px.iter().any(|p| p[3] == 204));
     }
 
-    /// A picture of the look in `VCRR_MENU_SHOT` (a .ppm file), to compare with Darner's.
+    /// A picture of the look in `VCRR_MENU_SHOT` (a .ppm file), to compare with a reference picture.
     #[test]
     #[ignore = "writes a picture; run with VCRR_MENU_SHOT"]
     fn look_picture() {

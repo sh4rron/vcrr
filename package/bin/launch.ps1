@@ -32,10 +32,10 @@ if (-not $title -or -not (Test-Path -LiteralPath $title)) {
 
 # The package's own switches below; a VCRR_* switch set in the shell this is started in (as
 # `set VCRR_FRAME_GENERATION=off` before series-s.cmd) is kept and wins over the package's value
-# for the same switch, and is listed at the start. LARP_* switches of other builds are dropped.
+# for the same switch, and is listed at the start.
 $shell = @{}
 Get-ChildItem env:VCRR_* | ForEach-Object { $shell[$_.Name] = $_.Value }
-Get-ChildItem env:VCRR_*, env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
+Get-ChildItem env:VCRR_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
 $env:VCRR_CACHE_DIR = Join-Path $here 'cache'
 $env:VCRR_DATA_DIR = Resolve-DataDir $opt['data_dir'] $here
 # A number in options.ini fixes the frame rate; default leaves it to F10, which changes it at once.

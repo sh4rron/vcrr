@@ -17,6 +17,7 @@ pub(super) fn scale(height: u32) -> f32 {
 /// The small panel, VCRR's: a dark glass capsule with a blue dot, the frame rate (and with frame
 /// generation the rate shown, in blue), then unless hidden the frame time and the 1 % low, each
 /// figure followed by its unit in grey, the groups parted by hairlines.
+#[inline(never)]
 pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
     let k = scale(height) * panels::scale();
     // Groups of (figure, its colour, unit).

@@ -28,25 +28,29 @@ macro_rules! assert_layout {
     }};
 }
 
+pub mod crashguard;
 pub mod firstperson;
 pub mod fov;
-mod host;
-pub mod mousehook;
 pub mod screenfx;
+pub mod rtultra;
+mod host;
+pub mod joinwake;
+pub mod mousehook;
 pub mod modules;
-pub mod inputnames;
 mod registry;
 pub mod rainrange;
+pub mod recguard;
 pub mod runtime;
 pub mod mapmouse;
-pub mod memcheck;
 pub mod settings;
-pub mod weather;
-pub mod spatial_fallback;
+pub mod spin_floor;
 pub mod vehicle;
+pub mod weather_fix;
 
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};
+pub use vcrr_gpu::on_frame_present;
+pub use vcrr_gpu::set_defer_heap_pass;
 pub use vcrr_gpu::bvh;
 pub use vcrr_gpu::cardmem;
 pub use vcrr_gpu::cardzones;
@@ -55,6 +59,8 @@ pub use vcrr_gpu::dlssfg;
 pub use vcrr_gpu::mfg;
 pub use vcrr_gpu::ffx;
 pub use vcrr_gpu::fsr;
+pub use vcrr_gpu::xess;
+pub use vcrr_gpu::xefg;
 pub use vcrr_gpu::sharpen;
 pub use vcrr_gpu::slfg;
 pub use vcrr_gpu::console;
@@ -114,42 +120,10 @@ impl ImportResolver for HleResolver {
         }
         match self.host.resolve(dll, symbol) {
             Some(address) => Resolution::Found {
-                address,
+                address: spin_floor::enter_override(dll, symbol).unwrap_or(address),
                 provenance: Provenance::Host,
             },
             None => Resolution::Missing,
         }
-    }
-}
-
-/// A hook's after stub (`mapmouse`, `vehicle`, `mousehook`) ran on a thread
-/// with no call of the hooked function pending: the return address it would
-/// put back is lost, so the title cannot go on. Said in the log and the
-/// crash log before the process ends (`abort` runs no handler that would
-/// write either, and a report of a silent exit has nothing to go on).
-pub(crate) fn hook_return_lost(hook: &str) -> ! {
-    let text = hook_return_lost_text(hook, std::thread::current().name());
-    tracing::error!("{text}");
-    vcrr_loader::log_crash(&text);
-    std::process::abort();
-}
-
-fn hook_return_lost_text(hook: &str, thread: Option<&str>) -> String {
-    format!(
-        "vcrr: {hook} returned on thread {} with no call of it pending (its return address is lost); ending",
-        thread.unwrap_or("?")
-    )
-}
-
-#[cfg(test)]
-mod hook_return_lost_tests {
-    #[test]
-    fn the_crash_log_names_the_hook_and_the_thread() {
-        let text = super::hook_return_lost_text("the map camera hook", Some("title 7"));
-        assert!(
-            text.starts_with("vcrr: the map camera hook returned on thread title 7 "),
-            "{text}"
-        );
-        assert!(super::hook_return_lost_text("x", None).contains("thread ?"));
     }
 }

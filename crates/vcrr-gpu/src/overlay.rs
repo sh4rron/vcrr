@@ -15,6 +15,7 @@
 //! on the recording threads.
 
 mod font;
+pub mod ingame;
 pub mod perf;
 mod painted;
 pub mod panels;
@@ -153,6 +154,10 @@ enum Place {
 }
 
 const PLACES: [Place; 3] = [Place::Middle, Place::Corner, Place::Top];
+
+fn recorded(shown: impl Fn(Place) -> bool, ingame_usable: bool) -> impl Iterator<Item = Place> {
+    PLACES.into_iter().filter(move |&place| (place != Place::Corner || !ingame_usable) && shown(place))
+}
 
 /// A place's panel: whether it shows, and the panel with its number (one
 /// more at each show, over all places).
@@ -555,49 +560,96 @@ fn half(v: f32) -> u16 {
     ((exp as u16) << 10) | ((bits >> 13) & 0x3FF) as u16
 }
 
-/// Writes `picture` into `to`, rows `pitch` bytes apart, as `texel`s.
-/// The colours are display values: stored as they are in the eight- and
-/// ten-bit formats (which the title's frame fills with display values),
-/// made linear for the float one.
+const PQ_COLOR_SLOTS: usize = 512;
+
+/// Each slot stores a full opaque RGBA key and its encoded PQ word.
+/// A fresh table on each HDR10 upload scopes the entries to its paper white.
+struct PqColors([(u32, u32); PQ_COLOR_SLOTS]);
+
+impl PqColors {
+    fn new() -> Self {
+        Self([(0, 0); PQ_COLOR_SLOTS])
+    }
+
+    fn get_or_insert(&mut self, [r, g, b]: [u8; 3], encode: impl FnOnce() -> u32) -> u32 {
+        let key = u32::from_le_bytes([r, g, b, 255]);
+        let index = (key.wrapping_mul(0x9e37_79b1) >> (u32::BITS - PQ_COLOR_SLOTS.ilog2())) as usize;
+        let entry = &mut self.0[index];
+        if entry.0 != key {
+            *entry = (key, encode());
+        }
+        entry.1
+    }
+}
+
+/// Each scRGB channel only depends on its input byte and the upload's paper white.
+fn scrgb_channels(hdr_white: Option<f32>) -> [u16; 256] {
+    let scale = hdr_white.map_or(1.0, |white| white / 80.0);
+    std::array::from_fn(|byte| {
+        let c = byte as f32 / 255.0;
+        let linear = if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        };
+        half(linear * scale)
+    })
+}
+
+/// # Safety
+/// `to` must be writable for `pitch * picture.height` bytes, and `pitch`
+/// at least `picture.width * size_of::<T>()`.
+unsafe fn encode_rows<T>(
+    picture: &Picture,
+    to: *mut u8,
+    pitch: usize,
+    mut convert: impl FnMut([u8; 3]) -> T,
+) {
+    let width = picture.width as usize;
+    for y in 0..picture.height as usize {
+        let row = &picture.pixels[y * width..(y + 1) * width];
+        // SAFETY: inside the caller's rows.
+        let out = unsafe { to.add(y * pitch) }.cast::<T>();
+        for (x, &rgb) in row.iter().enumerate() {
+            // SAFETY: `x` is below the width and the pitch can hold a full row.
+            unsafe { out.add(x).write_unaligned(convert(rgb)) };
+        }
+    }
+}
+
+/// Writes the solid picture into upload memory. HDR10 maps BT.709 to BT.2020
+/// PQ at the selected paper white. scRGB scales linear light by paper white
+/// over 80 nits. The solid path always writes opaque alpha.
 ///
 /// # Safety
 /// `to` must be writable for `pitch * picture.height` bytes, and `pitch`
 /// at least `picture.width * texel.bytes()`.
-pub(crate) unsafe fn encode(picture: &Picture, texel: Texel, to: *mut u8, pitch: usize) {
-    let linear = |v: u8| {
-        let c = f32::from(v) / 255.0;
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    for y in 0..picture.height as usize {
-        let row = &picture.pixels[y * picture.width as usize..(y + 1) * picture.width as usize];
-        // SAFETY: inside the caller's rows.
-        let out = unsafe { to.add(y * pitch) };
-        for (x, &[r, g, b]) in row.iter().enumerate() {
-            // SAFETY: as above; `x` is below the width.
-            unsafe {
-                match texel {
-                    Texel::Rgba8 => out
-                        .add(4 * x)
-                        .cast::<[u8; 4]>()
-                        .write_unaligned([r, g, b, 255]),
-                    Texel::Bgra8 => out
-                        .add(4 * x)
-                        .cast::<[u8; 4]>()
-                        .write_unaligned([b, g, r, 255]),
-                    Texel::Rgb10a2 => {
-                        let ten = |v: u8| u32::from(v) * 1023 / 255;
-                        let v = ten(r) | ten(g) << 10 | ten(b) << 20 | 3 << 30;
-                        out.add(4 * x).cast::<u32>().write_unaligned(v);
-                    }
-                    Texel::Rgba16f => {
-                        let v = [half(linear(r)), half(linear(g)), half(linear(b)), half(1.0)];
-                        out.add(8 * x).cast::<[u16; 4]>().write_unaligned(v);
-                    }
-                }
+pub(crate) unsafe fn encode(
+    picture: &Picture,
+    texel: Texel,
+    to: *mut u8,
+    pitch: usize,
+    hdr_white: Option<f32>,
+) {
+    // SAFETY: each pixel type below has the size given by texel.bytes().
+    unsafe {
+        match (texel, hdr_white) {
+            (Texel::Rgba8, _) => encode_rows(picture, to, pitch, |[r, g, b]| [r, g, b, 255]),
+            (Texel::Bgra8, _) => encode_rows(picture, to, pitch, |[r, g, b]| [b, g, r, 255]),
+            (Texel::Rgb10a2, None) => encode_rows(picture, to, pitch, |[r, g, b]| {
+                let ten = |v: u8| u32::from(v) * 1023 / 255;
+                ten(r) | ten(g) << 10 | ten(b) << 20 | 3 << 30
+            }),
+            (Texel::Rgb10a2, Some(white)) => {
+                let mut colors = PqColors::new();
+                encode_rows(picture, to, pitch, |rgb| colors.get_or_insert(rgb, || crate::hdr::pq_word(rgb, white)));
+            }
+            (Texel::Rgba16f, _) => {
+                let colors = scrgb_channels(hdr_white);
+                let alpha = half(1.0);
+                encode_rows(picture, to, pitch, |[r, g, b]| {
+                    [colors[r as usize], colors[g as usize], colors[b as usize], alpha]
+                });
             }
         }
     }
@@ -612,7 +664,6 @@ fn picture(
     drawn: u64,
     output: (u32, u32),
     squeeze_by: (f32, f32),
-    need_rgb: bool,
     draw: impl FnOnce(&Panel) -> Option<(Picture, u32)>,
 ) -> Option<(u64, Picture, u32)> {
     let (number, panel) = {
@@ -633,12 +684,7 @@ fn picture(
             if width == 0 || height == 0 || pixels.len() != (width * height) as usize {
                 return None;
             }
-            // Skip allocating/copying RGB when the blend pass consumes RGBA directly.
-            let rgb = if need_rgb {
-                pixels.iter().map(|&[r, g, b, _]| [r, g, b]).collect()
-            } else {
-                Vec::new()
-            };
+            let rgb = pixels.iter().map(|&[r, g, b, _]| [r, g, b]).collect();
             let picture = Picture { width, height, pixels: rgb, rgba: Some(pixels) };
             Some((number, squeeze(picture, squeeze_by.0, squeeze_by.1), 0))
         }
@@ -656,114 +702,54 @@ fn squeeze(picture: Picture, fx: f32, fy: f32) -> Picture {
     if nw == w && nh == h {
         return picture;
     }
-    /// Flat packed area-filter taps along one axis: `ranges[i] = (start, end)`
-    /// into `taps`, avoiding `to` separate `Vec` heap allocations per squeeze.
-    fn weights(from: usize, to: usize) -> (Vec<(u32, u32)>, Vec<(u32, f32)>) {
+    // Each of `to` taking the mean of the `from` it covers, along one axis.
+    fn weights(from: usize, to: usize) -> Vec<Vec<(usize, f32)>> {
         let step = from as f32 / to as f32;
-        let inv_step = 1.0 / step;
-        let mut ranges = Vec::with_capacity(to);
-        let mut taps = Vec::with_capacity(to * 3);
-        for i in 0..to {
-            let start = taps.len() as u32;
-            let (a, b) = (i as f32 * step, (i + 1) as f32 * step);
-            let j0 = a.floor() as usize;
-            let j1 = (b.ceil() as usize).min(from);
-            for j in j0..j1 {
-                let wt = ((j + 1) as f32).min(b) - (j as f32).max(a);
-                if wt > 0.0 {
-                    taps.push((j as u32, wt * inv_step));
-                }
-            }
-            ranges.push((start, taps.len() as u32));
-        }
-        (ranges, taps)
+        (0..to)
+            .map(|i| {
+                let (a, b) = (i as f32 * step, (i + 1) as f32 * step);
+                (a.floor() as usize..(b.ceil() as usize).min(from))
+                    .map(|j| (j, ((j + 1) as f32).min(b) - (j as f32).max(a)))
+                    .filter(|&(_, wt)| wt > 0.0)
+                    .map(|(j, wt)| (j, wt / step))
+                    .collect()
+            })
+            .collect()
     }
-    /// Resamples `N`-channel pixels from `w x h` to `nw x nh`, skipping any
-    /// identity axis and using row-major sequential accumulation for cache locality.
+    // The pixels of `N` channels, `w` x `h`, made `nw` x `nh`.
     fn resample<const N: usize>(from: &[[u8; N]], (w, h): (usize, usize), (nw, nh): (usize, usize)) -> Vec<[u8; N]> {
-        if nw == w {
-            // Vertical-only resize: row-major sequential accumulation directly from `from`.
-            let (yr, yt) = weights(h, nh);
-            let mut pixels = vec![[0u8; N]; nw * nh];
-            let mut row_acc = vec![[0f32; N]; nw];
-            for (y, &(s, e)) in yr.iter().enumerate() {
-                row_acc.fill([0f32; N]);
-                for &(j, wt) in &yt[s as usize..e as usize] {
-                    let src_row = &from[j as usize * nw..(j as usize + 1) * nw];
-                    for (acc, p) in row_acc.iter_mut().zip(src_row.iter()) {
-                        for n in 0..N {
-                            acc[n] += f32::from(p[n]) * wt;
-                        }
-                    }
-                }
-                let dst_row = &mut pixels[y * nw..(y + 1) * nw];
-                for (dst, acc) in dst_row.iter_mut().zip(row_acc.iter()) {
-                    *dst = acc.map(|v| v.round().clamp(0.0, 255.0) as u8);
-                }
-            }
-            return pixels;
-        }
-        let (xr, xt) = weights(w, nw);
-        if nh == h {
-            // Horizontal-only resize: write directly to output u8 pixels.
-            let mut pixels = vec![[0u8; N]; nw * nh];
-            for y in 0..h {
-                let src_row = &from[y * w..(y + 1) * w];
-                let dst_row = &mut pixels[y * nw..(y + 1) * nw];
-                for (dst, &(s, e)) in dst_row.iter_mut().zip(xr.iter()) {
-                    let mut sum = [0f32; N];
-                    for &(j, wt) in &xt[s as usize..e as usize] {
-                        let p = src_row[j as usize];
-                        for n in 0..N {
-                            sum[n] += f32::from(p[n]) * wt;
-                        }
-                    }
-                    *dst = sum.map(|v| v.round().clamp(0.0, 255.0) as u8);
-                }
-            }
-            return pixels;
-        }
-        // Both axes resize: horizontal into `across`, then row-major sequential vertical pass.
-        let (yr, yt) = weights(h, nh);
+        let (wx, wy) = (weights(w, nw), weights(h, nh));
         let mut across = vec![[0f32; N]; nw * h];
         for y in 0..h {
-            let src_row = &from[y * w..(y + 1) * w];
-            let mid_row = &mut across[y * nw..(y + 1) * nw];
-            for (mid, &(s, e)) in mid_row.iter_mut().zip(xr.iter()) {
+            for (x, taps) in wx.iter().enumerate() {
                 let mut sum = [0f32; N];
-                for &(j, wt) in &xt[s as usize..e as usize] {
-                    let p = src_row[j as usize];
+                for &(j, wt) in taps {
+                    let p = from[y * w + j];
                     for n in 0..N {
                         sum[n] += f32::from(p[n]) * wt;
                     }
                 }
-                *mid = sum;
+                across[y * nw + x] = sum;
             }
         }
         let mut pixels = vec![[0u8; N]; nw * nh];
-        let mut row_acc = vec![[0f32; N]; nw];
-        for (y, &(s, e)) in yr.iter().enumerate() {
-            row_acc.fill([0f32; N]);
-            for &(j, wt) in &yt[s as usize..e as usize] {
-                let mid_row = &across[j as usize * nw..(j as usize + 1) * nw];
-                for (acc, p) in row_acc.iter_mut().zip(mid_row.iter()) {
+        for (y, taps) in wy.iter().enumerate() {
+            for x in 0..nw {
+                let mut sum = [0f32; N];
+                for &(j, wt) in taps {
+                    let p = across[j * nw + x];
                     for n in 0..N {
-                        acc[n] += p[n] * wt;
+                        sum[n] += p[n] * wt;
                     }
                 }
-            }
-            let dst_row = &mut pixels[y * nw..(y + 1) * nw];
-            for (dst, acc) in dst_row.iter_mut().zip(row_acc.iter()) {
-                *dst = acc.map(|v| v.round().clamp(0.0, 255.0) as u8);
+                pixels[y * nw + x] = sum.map(|v| v.round().clamp(0.0, 255.0) as u8);
             }
         }
         pixels
     }
-    let has_rgb = !picture.pixels.is_empty();
     let rgba = picture.rgba.as_deref().map(|p| resample(p, (w, h), (nw, nh)));
     let pixels = match &rgba {
-        Some(rgba) if has_rgb => rgba.iter().map(|&[r, g, b, _]| [r, g, b]).collect(),
-        Some(_) => Vec::new(),
+        Some(rgba) => rgba.iter().map(|&[r, g, b, _]| [r, g, b]).collect(),
         None => resample(&picture.pixels, (w, h), (nw, nh)),
     };
     Picture { width: nw as u32, height: nh as u32, pixels, rgba }
@@ -786,7 +772,7 @@ pub(crate) use copy::record;
 
 /// A painted picture blended over the back buffer by each pixel's alpha:
 /// one triangle whose pixel shader reads the picture from an upload
-/// buffer (after Darner's see-through pass, host/overlay.rs).
+/// buffer.
 mod blend {
     use std::sync::{Mutex, OnceLock};
 
@@ -823,6 +809,9 @@ float4 shade(float4 at : SV_Position) : SV_Target {
         float3 lo = c.rgb / 12.92;
         float3 hi = pow((c.rgb + 0.055) / 1.055, 2.4);
         c.rgb = lerp(hi, lo, step(c.rgb, 0.04045));
+        if (linear_light == 2) {
+            c.rgb *= paper_white / 80.0;
+        }
     }
     if (pq != 0) {
         c.rgb = mul(BT709_TO_BT2020, pow(c.rgb, 2.2)) * (paper_white / 10000.0);
@@ -907,6 +896,21 @@ float4 shade(float4 at : SV_Position) : SV_Target {
         p
     }
 
+    /// Returns `(linear_light, pq)` shader mode flags for `format` and HDR state (#93):
+    /// - `R16G16B16A16_FLOAT` in SDR -> `(1, 0)` (sRGB -> linear 1.0);
+    /// - `R16G16B16A16_FLOAT` in HDR -> `(2, 0)` (sRGB -> linear * `paper_white / 80.0`);
+    /// - `R10G10B10A2_UNORM` in HDR  -> `(0, 1)` (BT.709 -> BT.2020 PQ at `paper_white` nits);
+    /// - all other SDR formats       -> `(0, 0)`.
+    pub(super) fn hdr_blend_modes(format: DXGI_FORMAT, hdr_active: bool) -> (u32, u32) {
+        let linear = if format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+            if hdr_active { 2 } else { 1 }
+        } else {
+            0
+        };
+        let pq = u32::from(format == DXGI_FORMAT_R10G10B10A2_UNORM && hdr_active);
+        (linear, pq)
+    }
+
     fn takes(format: DXGI_FORMAT) -> bool {
         [DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT]
             .contains(&format)
@@ -937,8 +941,7 @@ float4 shade(float4 at : SV_Position) : SV_Target {
         let Some(pass) = pass(host) else { return false };
         let Some(pipeline) = pipeline(host, pass, format) else { return false };
         let rtv = host.rtv(0, Some(back), None);
-        let linear = u32::from(format == DXGI_FORMAT_R16G16B16A16_FLOAT);
-        let pq = u32::from(format == DXGI_FORMAT_R10G10B10A2_UNORM && crate::hdr::hdr_active());
+        let (linear, pq) = hdr_blend_modes(format, crate::hdr::hdr_active());
         let words = [at.0, at.1, pitch, linear, size.0.max(1), size.1.max(1), pq, crate::hdr::paper_white().to_bits()];
         let rect = RECT {
             left: at.0 as i32,
@@ -973,140 +976,33 @@ float4 shade(float4 at : SV_Position) : SV_Target {
 
 /// The copy of the drawn panel into the back buffer (D3D12).
 mod copy {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     use windows::Win32::Graphics::Direct3D12::*;
     use windows::Win32::Graphics::Dxgi::Common::*;
 
-    use super::{Look, PLACES, Panel, Place, SLOTS, Texel, encode, picture, raster, scale, size, squeeze, squeeze_of};
-
-    /// A reusable upload buffer with its persistent CPU mapping.
-    /// Safe to overwrite only when `Arc::strong_count == 1` (no in-flight
-    /// command list on either the main queue or the frame-gen queue holds it).
-    struct UploadSlot {
-        resource: ID3D12Resource,
-        data: *mut u8,
-        capacity: u64,
-    }
-    // SAFETY: D3D12 resources and persistent upload mappings are free-threaded;
-    // writes happen exclusively under `DRAWN` lock when `strong_count == 1`.
-    unsafe impl Send for UploadSlot {}
-    unsafe impl Sync for UploadSlot {}
-
-    /// Token returned to callers (`host.rs`, `dlssfg.rs`) so their retire
-    /// queues keep the upload buffer alive until the GPU finishes reading it.
-    #[allow(dead_code)]
-    pub(crate) struct Held(Arc<UploadSlot>, Option<Arc<UploadSlot>>);
+    use super::{Look, Panel, Place, SLOTS, Texel, encode, picture, raster, scale, size, squeeze, squeeze_of};
 
     /// A place's drawn panel: an upload buffer laid out as a texture of the
     /// back buffer's format, for one output, and the number of the panel in
-    /// it. Idle buffers are recycled once all command lists referencing them
-    /// have retired (`Arc::strong_count == 1`), avoiding per-refresh kernel
-    /// resource creation on the Present thread.
+    /// it. A changed panel is drawn into a new buffer; the one before lives
+    /// on with the lists that copy from it.
     struct Drawn {
         output: (u32, u32, i32, (u32, u32)),
-        buffer: Option<(Arc<UploadSlot>, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
-        pool: Vec<Arc<UploadSlot>>,
+        solid_white_bits: Option<u32>,
+        buffer: Option<(ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
         number: u64,
         /// How far the picture stands in from the output's edges (the
         /// corner's panel).
         inset: u32,
         /// The buffer holds RGBA blended over the frame, not a texture copied.
         blend: bool,
-        /// The picture's copy in video memory, read at every present instead
-        /// of the upload buffer (which lies in the PC's memory: a menu over
-        /// a 4K output would cross PCIe at every frame), and idle copies.
-        card: Option<Arc<UploadSlot>>,
-        card_pool: Vec<Arc<UploadSlot>>,
-        /// The upload buffer holds a picture not copied to the card yet.
-        fresh: bool,
-    }
-
-    /// Pops an idle pooled slot (`Arc::strong_count == 1`) whose capacity fits
-    /// `[need, max(2 * need, 64 KiB)]`, evicting idle entries outside that
-    /// range so a resize cannot wedge a full pool, while leaving in-flight
-    /// entries (`strong_count > 1`) intact until their GPU retirement
-    /// completes. Returns `None` when a fresh upload buffer must be allocated.
-    pub(super) fn pop_reusable_slot<T>(
-        pool: &mut Vec<Arc<T>>,
-        need: u64,
-        capacity_of: impl Fn(&T) -> u64,
-    ) -> Option<Arc<T>> {
-        let max_fit = need.saturating_mul(2).max(64 * 1024);
-        let mut picked: Option<Arc<T>> = None;
-        let mut i = 0;
-        while i < pool.len() {
-            if Arc::strong_count(&pool[i]) == 1 {
-                let cap = capacity_of(&pool[i]);
-                if cap > max_fit || cap < need {
-                    pool.swap_remove(i);
-                    continue;
-                }
-                if picked.is_none() {
-                    picked = Some(pool.swap_remove(i));
-                    continue;
-                }
-            }
-            i += 1;
-        }
-        picked
     }
 
     impl Drawn {
-        /// Acquires an upload slot of at least `need` bytes, reusing an idle
-        /// pooled slot when available instead of calling `CreateCommittedResource`.
-        fn take_slot(&mut self, host: &crate::host::Host, need: u64) -> Option<Arc<UploadSlot>> {
-            if let Some((old, _)) = self.buffer.take() {
-                self.pool.push(old);
-            }
-            let reused = pop_reusable_slot(&mut self.pool, need, |s| s.capacity);
-            if self.pool.len() > 4 {
-                self.pool.truncate(4);
-            }
-            if let Some(slot) = reused {
-                return Some(slot);
-            }
-            let (resource, data) = host.upload_buffer(crate::hostmem::Pool::Upload, need)?;
-            Some(Arc::new(UploadSlot { resource, data, capacity: need }))
-        }
-
-        /// The picture's buffer to read this present, and the card's copy it
-        /// is: a new picture is first copied to video memory in `list` (then
-        /// in `read`, the state its reader asks), later presents read that
-        /// copy alone. The upload buffer itself if no copy can be made.
-        fn on_card(
-            &mut self,
-            host: &crate::host::Host,
-            list: &ID3D12GraphicsCommandList,
-            read: D3D12_RESOURCE_STATES,
-        ) -> Option<(Arc<UploadSlot>, Option<Arc<UploadSlot>>)> {
-            let (upload, footprint) = self.buffer.as_ref()?;
-            let upload = Arc::clone(upload);
-            if self.fresh {
-                self.fresh = false;
-                let need = u64::from(footprint.Footprint.RowPitch) * u64::from(footprint.Footprint.Height);
-                if let Some(old) = self.card.take() {
-                    self.card_pool.push(old);
-                }
-                let card = match pop_reusable_slot(&mut self.card_pool, need, |s| s.capacity) {
-                    Some(card) => Some(card),
-                    None => host.uav_buffer(crate::hostmem::Pool::Bind, need).map(|resource| {
-                        Arc::new(UploadSlot { resource, data: std::ptr::null_mut(), capacity: need })
-                    }),
-                };
-                self.card_pool.truncate(2);
-                let Some(card) = card else { return Some((upload, None)) };
-                // SAFETY: an open list; both buffers live (held by the caller
-                // until the list has run); the card's copy is idle (no list
-                // in flight holds it) and starts in the common state.
-                unsafe {
-                    list.CopyBufferRegion(&card.resource, 0, &upload.resource, 0, need);
-                    list.ResourceBarrier(&[crate::host::transition(&card.resource, D3D12_RESOURCE_STATE_COPY_DEST, read)]);
-                }
-                self.card = Some(card);
-            }
-            let card = self.card.clone();
-            Some((upload, card))
+        fn matches_output(&self, output: (u32, u32, i32, (u32, u32)), solid_white_bits: Option<u32>) -> bool {
+            // The blend shader reads HDR mode and white at draw time; its upload holds raw RGBA.
+            self.output == output && (self.blend || self.solid_white_bits == solid_white_bits)
         }
     }
 
@@ -1143,6 +1039,7 @@ mod copy {
     /// a panel first if it changed. Returns the buffers copied from, which
     /// the caller keeps until the list has run; `None` if nothing was
     /// recorded.
+    #[inline(never)]
     pub(crate) fn record(
         host: &crate::host::Host,
         list: &ID3D12GraphicsCommandList,
@@ -1150,12 +1047,11 @@ mod copy {
         format: DXGI_FORMAT,
         width: u32,
         height: u32,
-    ) -> Option<Vec<Held>> {
+    ) -> Option<Vec<ID3D12Resource>> {
         let texel = texel(format)?;
-        let buffers: Vec<Held> = PLACES
-            .iter()
-            .filter(|&&place| SLOTS[place as usize].shown.load(std::sync::atomic::Ordering::Acquire))
-            .filter_map(|&place| record_one(host, list, back, format, texel, width, height, place))
+        let shown = |place: Place| SLOTS[place as usize].shown.load(std::sync::atomic::Ordering::Acquire);
+        let buffers: Vec<ID3D12Resource> = super::recorded(shown, super::perf::ingame_owns_corner())
+            .filter_map(|place| record_one(host, list, back, format, texel, width, height, place))
             .collect();
         (!buffers.is_empty()).then_some(buffers)
     }
@@ -1171,26 +1067,25 @@ mod copy {
         width: u32,
         height: u32,
         place: Place,
-    ) -> Option<Held> {
+    ) -> Option<ID3D12Resource> {
         let mut drawn = DRAWN[place as usize].lock().unwrap_or_else(|e| e.into_inner());
         let sq = squeeze_of(width, height);
+        let hdr_white = (matches!(texel, Texel::Rgb10a2 | Texel::Rgba16f) && crate::hdr::hdr_active())
+            .then(crate::hdr::paper_white);
+        let solid_white_bits = hdr_white.map(f32::to_bits);
         let output = (width, height, format.0, sq);
-        if drawn.as_ref().is_some_and(|d| d.output != output) {
+        if drawn.as_ref().is_some_and(|d| !d.matches_output(output, solid_white_bits)) {
             *drawn = None;
         }
         let d = drawn.get_or_insert_with(|| Drawn {
             output,
+            solid_white_bits,
             buffer: None,
-            pool: Vec::new(),
             number: 0,
             inset: 0,
             blend: false,
-            card: None,
-            card_pool: Vec::new(),
-            fresh: false,
         });
         let (fx, fy) = (sq.0 as f32 / 4096.0, sq.1 as f32 / 4096.0);
-        let can_blend = super::blend::ready(host, format);
         let draw = |panel: &Panel| {
             let (picture, inset) = match place {
                 Place::Middle => {
@@ -1207,13 +1102,12 @@ mod copy {
             };
             Some((squeeze(picture, fx, fy), inset))
         };
-        if let Some((number, picture, inset)) = picture(place, d.number, (width, height), (fx, fy), !can_blend, draw) {
-            if let Some(rgba) = picture.rgba.as_ref().filter(|_| can_blend) {
+        if let Some((number, picture, inset)) = picture(place, d.number, (width, height), (fx, fy), draw) {
+            if let Some(rgba) = picture.rgba.as_ref().filter(|_| super::blend::ready(host, format)) {
                 let pitch = u64::from(picture.width) * 4;
-                let need = pitch * u64::from(picture.height);
-                let slot = d.take_slot(host, need)?;
-                // SAFETY: `slot` is exclusively owned (`strong_count == 1`) with `capacity >= need`.
-                unsafe { std::ptr::copy_nonoverlapping(rgba.as_ptr().cast::<u8>(), slot.data, rgba.len() * 4) };
+                let (resource, data) = host.upload_buffer(crate::hostmem::Pool::Upload, pitch * u64::from(picture.height))?;
+                // SAFETY: the new buffer, mapped, holds the picture's rows; nothing reads it yet.
+                unsafe { std::ptr::copy_nonoverlapping(rgba.as_ptr().cast::<u8>(), data, rgba.len() * 4) };
                 let footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
                     Offset: 0,
                     Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
@@ -1224,18 +1118,15 @@ mod copy {
                         RowPitch: pitch as u32,
                     },
                 };
-                d.buffer = Some((slot, footprint));
+                d.buffer = Some((resource, footprint));
                 d.number = number;
                 d.inset = 0;
                 d.blend = true;
-                d.fresh = true;
                 return blended(host, list, back, format, width, height, d, place);
             }
-            d.blend = false;
             let pitch = (picture.width as u64 * texel.bytes() as u64)
                 .next_multiple_of(u64::from(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT));
-            let need = pitch * u64::from(picture.height);
-            let slot = d.take_slot(host, need)?;
+            let (resource, data) = host.upload_buffer(crate::hostmem::Pool::Upload, pitch * u64::from(picture.height))?;
             let footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
                 Offset: 0,
                 Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
@@ -1246,19 +1137,19 @@ mod copy {
                     RowPitch: pitch as u32,
                 },
             };
-            // SAFETY: `slot` is exclusively owned (`strong_count == 1`) with `capacity >= need`.
-            unsafe { encode(&picture, texel, slot.data, pitch as usize) };
-            d.buffer = Some((slot, footprint));
+            // SAFETY: the new buffer, mapped, is `pitch` bytes a row for the
+            // picture's rows, and nothing reads it yet.
+            unsafe { encode(&picture, texel, data, pitch as usize, hdr_white) };
+            d.buffer = Some((resource, footprint));
             d.number = number;
             d.inset = inset;
-            d.fresh = true;
+            d.solid_white_bits = solid_white_bits;
+            d.blend = false;
         }
         if d.blend {
             return blended(host, list, back, format, width, height, d, place);
         }
-        let footprint = d.buffer.as_ref()?.1;
-        let (upload, card) = d.on_card(host, list, D3D12_RESOURCE_STATE_COPY_SOURCE)?;
-        let buffer = &card.as_ref().unwrap_or(&upload).resource;
+        let (buffer, footprint) = d.buffer.as_ref()?;
         let f = footprint.Footprint;
         let inset = d.inset;
         if f.Width + inset > width || f.Height + inset > height {
@@ -1273,7 +1164,7 @@ mod copy {
             // SAFETY: a borrowed pointer the location never releases.
             pResource: unsafe { std::mem::transmute_copy(buffer) },
             Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: *footprint },
         };
         let to = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: as above.
@@ -1285,7 +1176,7 @@ mod copy {
         // holds the footprint at (x, y); the caller keeps the buffer until
         // the list has run.
         unsafe { list.CopyTextureRegion(&to, x, y, 0, &from, None) };
-        Some(Held(upload, card))
+        Some(buffer.clone())
     }
 
     /// The painted picture in `d`, blended over the middle of the output.
@@ -1296,10 +1187,11 @@ mod copy {
         format: DXGI_FORMAT,
         width: u32,
         height: u32,
-        d: &mut Drawn,
+        d: &Drawn,
         place: Place,
-    ) -> Option<Held> {
-        let f = d.buffer.as_ref()?.1.Footprint;
+    ) -> Option<ID3D12Resource> {
+        let (buffer, footprint) = d.buffer.as_ref()?;
+        let f = footprint.Footprint;
         if f.Width > width || f.Height > height {
             return None;
         }
@@ -1307,17 +1199,40 @@ mod copy {
             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), (14 * height).div_ceil(941)),
             _ => ((width - f.Width) / 2, (height - f.Height) / 2),
         };
-        let (upload, card) = d.on_card(host, list, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)?;
-        let picture = &card.as_ref().unwrap_or(&upload).resource;
-        super::blend::draw(host, list, back, format, (width, height), picture, f.RowPitch, at, (f.Width, f.Height))
-            .then(|| Held(upload, card))
+        super::blend::draw(host, list, back, format, (width, height), buffer, f.RowPitch, at, (f.Width, f.Height))
+            .then(|| buffer.clone())
     }
 
+    #[test]
+    fn only_solid_hdr_uploads_depend_on_paper_white() {
+        let output = (1920, 1080, DXGI_FORMAT_R10G10B10A2_UNORM.0, (4096, 4096));
+        let white = Some(203.0f32.to_bits());
+        let mut drawn = Drawn { output, solid_white_bits: white, buffer: None, number: 1, inset: 0, blend: false };
+
+        assert!(drawn.matches_output(output, white));
+        assert!(!drawn.matches_output(output, Some(400.0f32.to_bits())));
+        assert!(!drawn.matches_output(output, None));
+
+        drawn.blend = true;
+        assert!(drawn.matches_output(output, Some(400.0f32.to_bits())));
+        assert!(drawn.matches_output(output, None));
+        let changed_format = (1920, 1080, DXGI_FORMAT_R16G16B16A16_FLOAT.0, (4096, 4096));
+        assert!(!drawn.matches_output(changed_format, white));
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Band, Panel, Row, Span, Tone};
+    use super::{Band, PLACES, Panel, Place, Row, Span, Tone, recorded};
+
+    #[test]
+    fn the_classic_hud_is_suppressed_when_the_in_game_overlay_owns_the_corner() {
+        assert_eq!(recorded(|_| true, false).collect::<Vec<_>>(), PLACES, "Classic records every shown panel");
+        assert_eq!(recorded(|_| true, true).collect::<Vec<_>>(), [Place::Middle, Place::Top], "Quick takes the corner before either pass records");
+        assert_eq!(recorded(|place| place == Place::Corner, false).collect::<Vec<_>>(), [Place::Corner]);
+        assert!(recorded(|place| place == Place::Corner, true).next().is_none());
+        assert!(recorded(|_| false, false).next().is_none(), "a hidden panel is never recorded");
+    }
 
     fn row(spans: &[(u16, &str)]) -> Row {
         Row {
@@ -1381,247 +1296,122 @@ mod tests {
     }
 
     #[test]
-    fn squeeze_fast_paths_match_reference_box_filter() {
-        let (w, h) = (37u32, 23u32);
-        let rgba: Vec<[u8; 4]> = (0..(w * h) as usize)
-            .map(|i| [(i * 13 % 256) as u8, (i * 37 % 256) as u8, (i * 71 % 256) as u8, (i * 19 % 256) as u8])
+    fn pq_color_cache_hits_for_repeated_pixels_and_checks_the_full_key() {
+        use super::{PQ_COLOR_SLOTS, PqColors};
+
+        let mut colors = PqColors::new();
+        let mut conversions = 0;
+        for _ in 0..16_384 {
+            let word = colors.get_or_insert([0, 0, 0], || {
+                conversions += 1;
+                3 << 30
+            });
+            assert_eq!(word, 3 << 30);
+        }
+        assert_eq!(conversions, 1);
+
+        // More distinct keys than slots guarantees collisions.
+        for color in 0..=PQ_COLOR_SLOTS as u32 {
+            let [r, g, b, _] = color.to_le_bytes();
+            assert_eq!(colors.get_or_insert([r, g, b], || color | (3 << 30)), color | (3 << 30));
+        }
+        assert_eq!(colors.get_or_insert([0, 0, 0], || 3 << 30), 3 << 30);
+    }
+
+    #[test]
+    fn solid_upload_matches_direct_color_conversion_across_output_changes() {
+        use super::{Picture, Texel, encode, half};
+
+        let rgba: Vec<_> = [0, 1, 127, 255]
+            .into_iter()
+            .flat_map(|alpha| (0..=255u8).map(move |r| [r, 255 - r, r.wrapping_mul(151), alpha]))
             .collect();
-        for (fx, fy) in [(0.75f32, 1.0f32), (1.0, 0.75), (0.73, 0.81), (1.0, 1.0)] {
-            let pic = super::Picture { width: w, height: h, pixels: Vec::new(), rgba: Some(rgba.clone()) };
-            let out = super::squeeze(pic, fx, fy);
-            assert!(out.pixels.is_empty(), "skipped rgb copy must stay empty");
-            let nw = ((w as f32 * fx).round() as usize).clamp(1, w as usize);
-            let nh = ((h as f32 * fy).round() as usize).clamp(1, h as usize);
-            assert_eq!((out.width as usize, out.height as usize), (nw, nh));
-            let out_rgba = out.rgba.as_ref().unwrap();
-            assert_eq!(out_rgba.len(), nw * nh);
-            // Reference 2D box area mean.
-            let sx = w as f32 / nw as f32;
-            let sy = h as f32 / nh as f32;
-            for y in 0..nh {
-                let (ya, yb) = (y as f32 * sy, (y + 1) as f32 * sy);
-                for x in 0..nw {
-                    let (xa, xb) = (x as f32 * sx, (x + 1) as f32 * sx);
-                    let mut acc = [0f32; 4];
-                    for iy in (ya.floor() as usize)..(yb.ceil() as usize).min(h as usize) {
-                        let wy = ((iy + 1) as f32).min(yb) - (iy as f32).max(ya);
-                        for ix in (xa.floor() as usize)..(xb.ceil() as usize).min(w as usize) {
-                            let wx = ((ix + 1) as f32).min(xb) - (ix as f32).max(xa);
-                            let p = rgba[iy * w as usize + ix];
-                            for n in 0..4 {
-                                acc[n] += f32::from(p[n]) * wx * wy / (sx * sy);
+        let picture = Picture {
+            width: 256,
+            height: 4,
+            pixels: rgba.iter().map(|&[r, g, b, _]| [r, g, b]).collect(),
+            rgba: Some(rgba),
+        };
+        let scrgb = |byte, white: Option<f32>| {
+            let c = f32::from(byte) / 255.0;
+            let linear = if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+            half(linear * white.map_or(1.0, |nits| nits / 80.0))
+        };
+        let ten = |v| u32::from(v) * 1023 / 255;
+        for white in [Some(80.0), Some(203.0), Some(400.0), None, Some(203.0)] {
+            for texel in [Texel::Rgb10a2, Texel::Rgba16f, Texel::Rgba8, Texel::Bgra8] {
+                let pitch = picture.width as usize * texel.bytes() + 3;
+                let mut output = vec![0xa5; pitch * picture.height as usize];
+                // SAFETY: output has all rows and pitch covers width * texel.bytes().
+                unsafe { encode(&picture, texel, output.as_mut_ptr(), pitch, white) };
+                let rgba = picture.rgba.as_deref().unwrap();
+                for (row, input) in output.chunks_exact(pitch).zip(rgba.chunks_exact(picture.width as usize)) {
+                    let mut pixels = row.chunks_exact(texel.bytes());
+                    for (actual, &[r, g, b, _]) in pixels.by_ref().zip(input) {
+                        match texel {
+                            Texel::Rgba8 => assert_eq!(actual, [r, g, b, 255]),
+                            Texel::Bgra8 => assert_eq!(actual, [b, g, r, 255]),
+                            Texel::Rgb10a2 => {
+                                let expected = match white {
+                                    Some(white) => crate::hdr::pq_word([r, g, b], white),
+                                    None => ten(r) | ten(g) << 10 | ten(b) << 20 | 3 << 30,
+                                };
+                                assert_eq!(actual, expected.to_le_bytes());
+                            }
+                            Texel::Rgba16f => {
+                                let expected = [scrgb(r, white), scrgb(g, white), scrgb(b, white), half(1.0)];
+                                let actual: [u16; 4] = std::array::from_fn(|i| {
+                                    u16::from_le_bytes([actual[2 * i], actual[2 * i + 1]])
+                                });
+                                assert_eq!(actual, expected);
                             }
                         }
                     }
-                    let got = out_rgba[y * nw + x];
-                    for n in 0..4 {
-                        let exp = acc[n].round().clamp(0.0, 255.0) as u8;
-                        assert!(got[n].abs_diff(exp) <= 1, "mismatch at ({x},{y}) ch {n}: got {}, exp {exp}", got[n]);
-                    }
+                    assert_eq!(pixels.remainder(), [0xa5; 3]);
                 }
             }
         }
     }
 
     #[test]
-    fn upload_pool_distinguishes_cold_allocations_from_steady_state_reuse() {
-        use std::collections::VecDeque;
-        use std::sync::Arc;
-
-        struct MockSlot {
-            capacity: u64,
-        }
-
-        let need = 512 * 1024u64;
-        let mut current: Option<Arc<MockSlot>> = None;
-        let mut pool: Vec<Arc<MockSlot>> = Vec::new();
-        // Simulate a 2-frame in-flight GPU queue holding `Held(Arc<_>)` tokens
-        // (slot retired after 2 subsequent presents, so 3 cold slots cover
-        // 2 in-flight frames + 1 newly prepared frame).
-        let mut in_flight: VecDeque<Arc<MockSlot>> = VecDeque::new();
-        let mut cold_allocs = 0usize;
-        let mut steady_allocs = 0usize;
-
-        for refresh in 0..100usize {
-            if let Some(old) = current.take()
-                && pool.len() < 4
-            {
-                pool.push(old);
-            }
-            let slot = match super::copy::pop_reusable_slot(&mut pool, need, |s| s.capacity) {
-                Some(reused) => reused,
-                None => {
-                    if refresh < 3 {
-                        cold_allocs += 1;
-                    } else {
-                        steady_allocs += 1;
-                    }
-                    Arc::new(MockSlot { capacity: need })
-                }
-            };
-            in_flight.push_back(slot.clone());
-            current = Some(slot);
-            if in_flight.len() > 2 {
-                in_flight.pop_front();
-            }
-        }
-        assert_eq!(cold_allocs, 3, "cold pool needs 3 slots while 2 previous frames remain in flight");
-        assert_eq!(steady_allocs, 0, "steady-state refreshes must incur zero new allocations");
-    }
-
-    #[test]
-    fn upload_pool_evicts_idle_oversized_and_undersized_slots_across_resizes() {
-        use std::sync::Arc;
-        struct MockSlot {
-            capacity: u64,
-        }
-        let acquire = |pool: &mut Vec<Arc<MockSlot>>, current: &mut Option<Arc<MockSlot>>, need: u64| -> (Arc<MockSlot>, bool) {
-            if let Some(old) = current.take() {
-                pool.push(old);
-            }
-            let reused = super::copy::pop_reusable_slot(pool, need, |s| s.capacity);
-            if pool.len() > 4 {
-                pool.truncate(4);
-            }
-            match reused {
-                Some(slot) => (slot, false),
-                None => (Arc::new(MockSlot { capacity: need }), true),
-            }
+    fn hdr_overlay_encode_maps_rgb10a2_and_rgba16f_to_paper_white_and_keeps_sdr_unchanged() {
+        use crate::overlay::{Picture, Texel, blend, encode, half};
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM,
         };
+        let rgb = [255u8, 255, 255];
+        let pic = Picture { width: 1, height: 1, pixels: vec![rgb], rgba: None };
+        let mut buf = [0u8; 16];
 
-        // Case 1: pool full of 4 idle oversized slots, then `need` shrinks.
-        let large = 1024 * 1024u64;
-        let small = 16 * 1024u64;
-        let mut pool: Vec<Arc<MockSlot>> = (0..4).map(|_| Arc::new(MockSlot { capacity: large })).collect();
-        let mut current: Option<Arc<MockSlot>> = Some(Arc::new(MockSlot { capacity: large }));
-        let mut first_allocs = 0usize;
-        let mut steady_allocs = 0usize;
-        for refresh in 0..20usize {
-            let (slot, allocated) = acquire(&mut pool, &mut current, small);
-            if refresh == 0 {
-                first_allocs += usize::from(allocated);
-                assert!(pool.is_empty(), "all idle oversized slots must be evicted on shrink");
-            } else {
-                steady_allocs += usize::from(allocated);
-            }
-            current = Some(slot);
+        // 1. SDR R10G10B10A2 writes raw 10-bit values (unchanged).
+        unsafe { encode(&pic, Texel::Rgb10a2, buf.as_mut_ptr(), 16, None) };
+        let sdr_word = u32::from_le_bytes(buf[..4].try_into().unwrap());
+        assert_eq!(sdr_word, 0xFFFF_FFFF);
+
+        // 2. HDR10 R10G10B10A2 remaps SDR white to BT.2020 PQ at paper_white (203 nits), NOT 1023 (10,000 nits).
+        unsafe { encode(&pic, Texel::Rgb10a2, buf.as_mut_ptr(), 16, Some(203.0)) };
+        let hdr_word = u32::from_le_bytes(buf[..4].try_into().unwrap());
+        assert_eq!(hdr_word, crate::hdr::pq_word(rgb, 203.0));
+        let r10 = hdr_word & 0x3ff;
+        assert!(r10 > 550 && r10 < 620, "203-nit PQ white should be ~594, got {r10}");
+        assert!(r10 < 1023);
+
+        // 3. scRGB R16G16B16A16_FLOAT scales linear white by paper_white / 80.0 in HDR, 1.0 in SDR.
+        let mut sdr16 = [0u8; 16];
+        let mut hdr16 = [0u8; 16];
+        unsafe {
+            encode(&pic, Texel::Rgba16f, sdr16.as_mut_ptr(), 16, None);
+            encode(&pic, Texel::Rgba16f, hdr16.as_mut_ptr(), 16, Some(240.0));
         }
-        assert_eq!(first_allocs, 1, "shrinking below oversized pool allocates one small slot");
-        assert_eq!(steady_allocs, 0, "subsequent refreshes reuse the small slot with zero allocations");
+        assert_eq!(u16::from_le_bytes(sdr16[0..2].try_into().unwrap()), half(1.0));
+        assert_eq!(u16::from_le_bytes(hdr16[0..2].try_into().unwrap()), half(3.0));
+        assert_eq!(u16::from_le_bytes(hdr16[6..8].try_into().unwrap()), half(1.0));
 
-        // Case 2: mix of in-flight (strong_count > 1) and idle oversized slots on shrink.
-        let in_flight_a = Arc::new(MockSlot { capacity: large });
-        let in_flight_b = Arc::new(MockSlot { capacity: large });
-        let mut held = vec![in_flight_a.clone(), in_flight_b.clone()];
-        let mut pool = vec![
-            in_flight_a,
-            Arc::new(MockSlot { capacity: large }),
-            in_flight_b,
-            Arc::new(MockSlot { capacity: large }),
-        ];
-        let mut current: Option<Arc<MockSlot>> = None;
-        let (slot, allocated) = acquire(&mut pool, &mut current, small);
-        assert!(allocated);
-        assert_eq!(pool.len(), 2, "in-flight oversized entries must remain until GPU retirement");
-        assert!(pool.iter().all(|s| Arc::strong_count(s) > 1));
-        current = Some(slot);
-
-        // Once the in-flight oversized entries retire, the next refresh evicts them and reuses `small`.
-        held.clear();
-        let (reused, allocated) = acquire(&mut pool, &mut current, small);
-        assert!(!allocated, "idle small slot must be reused");
-        assert_eq!(reused.capacity, small);
-        assert!(pool.is_empty(), "retired oversized slots must be evicted once strong_count == 1");
-
-        // Case 3: pool full of 4 idle undersized slots, then `need` grows.
-        let mut pool: Vec<Arc<MockSlot>> = (0..4).map(|_| Arc::new(MockSlot { capacity: small })).collect();
-        let mut current: Option<Arc<MockSlot>> = Some(Arc::new(MockSlot { capacity: small }));
-        let (slot, allocated) = acquire(&mut pool, &mut current, large);
-        assert!(allocated);
-        assert!(pool.is_empty(), "idle undersized slots must be evicted on growth");
-        current = Some(slot);
-        let (_, allocated_next) = acquire(&mut pool, &mut current, large);
-        assert!(!allocated_next, "steady-state refresh after growth must reuse without allocating");
-    }
-
-    #[test]
-    #[ignore = "microbenchmark: run in --release with -- --ignored --nocapture"]
-    fn bench_squeeze_old_vs_new() {
-        fn old_squeeze_rgba(from: &[[u8; 4]], (w, h): (usize, usize), (nw, nh): (usize, usize)) -> Vec<[u8; 4]> {
-            fn weights(from: usize, to: usize) -> Vec<Vec<(usize, f32)>> {
-                let step = from as f32 / to as f32;
-                (0..to)
-                    .map(|i| {
-                        let (a, b) = (i as f32 * step, (i + 1) as f32 * step);
-                        (a.floor() as usize..(b.ceil() as usize).min(from))
-                            .filter_map(|j| {
-                                let w = ((j + 1) as f32).min(b) - (j as f32).max(a);
-                                (w > 0.0).then_some((j, w / step))
-                            })
-                            .collect()
-                    })
-                    .collect()
-            }
-            let (xs, ys) = (weights(w, nw), weights(h, nh));
-            let mut across = vec![[0f32; 4]; nw * h];
-            for y in 0..h {
-                for (x, taps) in xs.iter().enumerate() {
-                    let mut sum = [0f32; 4];
-                    for &(j, wt) in taps {
-                        let p = from[y * w + j];
-                        for n in 0..4 {
-                            sum[n] += f32::from(p[n]) * wt;
-                        }
-                    }
-                    across[y * nw + x] = sum;
-                }
-            }
-            let mut pixels = vec![[0u8; 4]; nw * nh];
-            for (y, taps) in ys.iter().enumerate() {
-                for x in 0..nw {
-                    let mut sum = [0f32; 4];
-                    for &(j, wt) in taps {
-                        let p = across[j * nw + x];
-                        for n in 0..4 {
-                            sum[n] += p[n] * wt;
-                        }
-                    }
-                    pixels[y * nw + x] = sum.map(|v| v.round().clamp(0.0, 255.0) as u8);
-                }
-            }
-            pixels
-        }
-
-        let (w, h) = (640u32, 480u32);
-        let rgba: Vec<[u8; 4]> = (0..(w * h) as usize)
-            .map(|i| [(i * 13 % 256) as u8, (i * 37 % 256) as u8, (i * 71 % 256) as u8, (i * 19 % 256) as u8])
-            .collect();
-        let iters = 200usize;
-        for (label, fx, fy) in [
-            ("2D 640x480 -> 480x360", 0.75f32, 0.75f32),
-            ("X-only 640x480 -> 480x480", 0.75f32, 1.0f32),
-            ("Y-only 640x480 -> 640x360", 1.0f32, 0.75f32),
-        ] {
-            let nw = ((w as f32 * fx).round() as usize).clamp(1, w as usize);
-            let nh = ((h as f32 * fy).round() as usize).clamp(1, h as usize);
-            let old_inputs: Vec<Vec<[u8; 4]>> = (0..iters).map(|_| rgba.clone()).collect();
-            let t0 = std::time::Instant::now();
-            for buf in old_inputs {
-                let out = old_squeeze_rgba(std::hint::black_box(&buf), (w as usize, h as usize), (nw, nh));
-                std::hint::black_box(out[0]);
-            }
-            let old_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
-
-            let new_inputs: Vec<super::Picture> = (0..iters)
-                .map(|_| super::Picture { width: w, height: h, pixels: Vec::new(), rgba: Some(rgba.clone()) })
-                .collect();
-            let t1 = std::time::Instant::now();
-            for pic in new_inputs {
-                let out = super::squeeze(std::hint::black_box(pic), fx, fy);
-                std::hint::black_box(out.rgba.as_ref().unwrap()[0]);
-            }
-            let new_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
-            eprintln!("{label}: old={old_us:7.1} us, new={new_us:7.1} us ({:.2}x)", old_us / new_us);
-        }
+        // 4. Blend shader mode selection covers both PQ HDR10 and scRGB HDR.
+        assert_eq!(blend::hdr_blend_modes(DXGI_FORMAT_R8G8B8A8_UNORM, false), (0, 0));
+        assert_eq!(blend::hdr_blend_modes(DXGI_FORMAT_R10G10B10A2_UNORM, false), (0, 0));
+        assert_eq!(blend::hdr_blend_modes(DXGI_FORMAT_R10G10B10A2_UNORM, true), (0, 1));
+        assert_eq!(blend::hdr_blend_modes(DXGI_FORMAT_R16G16B16A16_FLOAT, false), (1, 0));
+        assert_eq!(blend::hdr_blend_modes(DXGI_FORMAT_R16G16B16A16_FLOAT, true), (2, 0));
     }
 }

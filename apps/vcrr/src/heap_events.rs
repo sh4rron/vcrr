@@ -13,6 +13,8 @@ use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 use vcrr_game::hooks::{Function, HeapEvents, ViewItems};
 use vcrr_hle::heapfeed::{self, Event};
 
+mod view_guard;
+
 /// The build's table and the image's base, set before the first detour is
 /// placed.
 static TABLE: OnceLock<(HeapEvents, usize)> = OnceLock::new();
@@ -120,29 +122,6 @@ impl Pool {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{AtomicUsize, Ordering, Pool};
-
-    #[test]
-    fn mark_selects_only_aligned_pages_inside_the_pool() {
-        let pool = Pool {
-            base: 0x1000,
-            page: 0x100,
-            marks: Box::new([AtomicUsize::new(0), AtomicUsize::new(0)]),
-        };
-
-        pool.mark(0x1000).unwrap().store(0x1010, Ordering::Relaxed);
-        pool.mark(0x1100).unwrap().store(0x1120, Ordering::Relaxed);
-        assert_eq!(pool.marks[0].load(Ordering::Relaxed), 0x1010);
-        assert_eq!(pool.marks[1].load(Ordering::Relaxed), 0x1120);
-
-        for address in [0x0f00, 0x0fff, 0x1001, 0x11ff, 0x1200] {
-            assert!(pool.mark(address).is_none(), "{address:#x}");
-        }
-    }
-}
-
 /// The detours' own state: how far each frame heap's write-back job went
 /// (per heap of `FrameHeapGlobals::written_back`, the base it wrote back
 /// from and the end of its range; (0, 0) none since the last flip), and the
@@ -218,7 +197,12 @@ extern "system" fn written_back(address: usize, len: usize) -> u64 {
             }
         }
     }
-    original(address, len)
+    // On Xbox UMA, `xmem_cache_writeback_range` (`0x4e4b670`) only runs a
+    // `clwb` cache-line writeback loop so the console GPU sees CPU writes in
+    // unified DRAM. On PC with `heapfeed::on()`, the host GPU never reads
+    // title memory directly (Vcrr already copied the range to upload memory
+    // via CPU), so skipping `clwb` avoids evicting hot CPU cache lines.
+    0
 }
 
 /// In place of `frameheap_flip()`: before the function, the bottom-up
@@ -455,15 +439,18 @@ static LAST_KEPT: Mutex<BTreeMap<usize, (usize, usize)>> = Mutex::new(BTreeMap::
 unsafe fn enqueue_pages(t: &HeapEvents, image: usize, batch: usize, held: Held) {
     let tp = &t.transient;
     let mut freed = Vec::new();
+    let mut sends = Sends::new(heapfeed::fast_copy_on(), heapfeed::written, heapfeed::written_all);
     // SAFETY: by the contract.
     unsafe {
         walk_freed(t, image, batch, |pool, memory, page| {
             freed.push(memory);
-            release_page(pool, memory, page);
+            if let Some((from, len)) = released(pool, memory, page) {
+                sends.send(from, len, Event::TransientRelease);
+            }
         });
         walk_pages(t, image, batch, tp.entry_taken_at, tp.page_next_taken_at, |_, memory, page| {
             if memory != 0 && memory != held.kept && !freed.contains(&memory) {
-                heapfeed::written(memory, page, Event::TransientRetired);
+                sends.send(memory, page, Event::TransientRetired);
             }
         });
     }
@@ -474,15 +461,49 @@ unsafe fn enqueue_pages(t: &HeapEvents, image: usize, batch: usize, held: Held) 
         && let Some(mark) = MARKS.pool(t, image).and_then(|p| p.mark(memory))
         && mark.load(Ordering::Acquire) == cursor
     {
-        heapfeed::written(memory, cursor - memory, Event::TransientRetired);
+        sends.send(memory, cursor - memory, Event::TransientRetired);
+    }
+    sends.finish();
+}
+
+struct Sends {
+    batched: Option<Vec<(usize, usize, Event)>>,
+    write: fn(usize, usize, Event),
+    write_all: fn(&[(usize, usize, Event)]),
+}
+
+impl Sends {
+    fn new(batch: bool, write: fn(usize, usize, Event), write_all: fn(&[(usize, usize, Event)])) -> Self {
+        Sends { batched: batch.then(Vec::new), write, write_all }
+    }
+
+    fn send(&mut self, address: usize, len: usize, event: Event) {
+        match &mut self.batched {
+            Some(all) => all.push((address, len, event)),
+            None => (self.write)(address, len, event),
+        }
+    }
+
+    fn finish(self) {
+        if let Some(all) = self.batched
+            && !all.is_empty()
+        {
+            (self.write_all)(&all);
+        }
     }
 }
 
 /// One released page at `memory`, `page` bytes.
 fn release_page(pool: Option<&Pool>, memory: usize, page: usize) {
+    if let Some((from, len)) = released(pool, memory, page) {
+        heapfeed::written(from, len, Event::TransientRelease);
+    }
+}
+
+fn released(pool: Option<&Pool>, memory: usize, page: usize) -> Option<(usize, usize)> {
     if memory == 0 {
         seen(OUTSIDE, 1);
-        return;
+        return None;
     }
     let end = memory + page;
     let mark = match pool.and_then(|p| p.mark(memory)) {
@@ -500,9 +521,7 @@ fn release_page(pool: Option<&Pool>, memory: usize, page: usize) {
             end
         }
     };
-    if top > memory {
-        heapfeed::written(memory, top - memory, Event::TransientRelease);
-    }
+    (top > memory).then(|| (memory, top - memory))
 }
 
 /// A context's page state as it stands.
@@ -890,29 +909,46 @@ unsafe fn table_written(t: &HeapEvents, of: &Instances) {
 /// (`gbuf_material_copy_param_q`, which takes texture slot references
 /// before it runs the texture-index setter, itself counted) passes a
 /// material placed, cloned or made in the same call.
+#[repr(align(64))]
 struct Setters {
     materials: Mutex<Vec<usize>>,
     done: Condvar,
+    mask: AtomicU64,
+    waiters: AtomicUsize,
 }
 
-static SETTERS: Setters = Setters { materials: Mutex::new(Vec::new()), done: Condvar::new() };
+impl Setters {
+    const fn new() -> Self {
+        Self { materials: Mutex::new(Vec::new()), done: Condvar::new(), mask: AtomicU64::new(0), waiters: AtomicUsize::new(0) }
+    }
+}
 
-/// How many entries [`SETTERS`] holds: read by every bind with no lock, so
-/// that binds take the lock only while some setter is in flight.
-static SETTING: AtomicUsize = AtomicUsize::new(0);
+const SETTER_SHARDS: usize = 32;
+
+static SETTERS: [Setters; SETTER_SHARDS] = [const { Setters::new() }; SETTER_SHARDS];
+
+fn setters(material: usize) -> &'static Setters {
+    &SETTERS[(material >> 4) & (SETTER_SHARDS - 1)]
+}
+
+#[inline]
+fn material_bit(material: usize) -> u64 {
+    1u64 << ((material >> 4).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58)
+}
 
 /// A setter of the material's instances in flight on this thread, from
 /// before its function to after its announcement.
 struct Setting(usize);
 
 impl Setting {
-    /// Entered before the title's function: the count's increment is a
+    /// Entered before the title's function: setting the material's bit is a
     /// locked instruction, so it is visible before any store or load of
     /// the function (the handle's store, the stamp's test).
     fn new(material: usize) -> Self {
-        let mut materials = SETTERS.materials.lock().unwrap_or_else(PoisonError::into_inner);
+        let shard = setters(material);
+        let mut materials = shard.materials.lock().unwrap_or_else(PoisonError::into_inner);
         materials.push(material);
-        SETTING.fetch_add(1, Ordering::SeqCst);
+        shard.mask.fetch_or(material_bit(material), Ordering::SeqCst);
         Setting(material)
     }
 }
@@ -920,28 +956,40 @@ impl Setting {
 impl Drop for Setting {
     /// Left after the setter's announcement is queued.
     fn drop(&mut self) {
-        let mut materials = SETTERS.materials.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(i) = materials.iter().position(|&m| m == self.0) {
-            materials.swap_remove(i);
+        let shard = setters(self.0);
+        let wake = {
+            let mut materials = shard.materials.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(i) = materials.iter().position(|&m| m == self.0) {
+                materials.swap_remove(i);
+            }
+            let mut mask = 0u64;
+            for &m in materials.iter() {
+                mask |= material_bit(m);
+            }
+            shard.mask.store(mask, Ordering::SeqCst);
+            shard.waiters.load(Ordering::Relaxed) != 0
+        };
+        if wake {
+            shard.done.notify_all();
         }
-        SETTING.fetch_sub(1, Ordering::SeqCst);
-        drop(materials);
-        SETTERS.done.notify_all();
     }
 }
 
-/// At the end of a bind of `material`, with a setter in flight somewhere:
+/// At the end of a bind of `material`, with a matching setter bit in flight:
 /// waits until no setter of `material` is (its announcement is queued).
 fn setters_done(material: usize) {
     seen(BIND_WHILE_SETTING, 1);
-    let mut materials = SETTERS.materials.lock().unwrap_or_else(PoisonError::into_inner);
+    let shard = setters(material);
+    let mut materials = shard.materials.lock().unwrap_or_else(PoisonError::into_inner);
     if !materials.contains(&material) {
         return;
     }
     seen(BIND_WAITED, 1);
+    shard.waiters.fetch_add(1, Ordering::Relaxed);
     while materials.contains(&material) {
-        materials = SETTERS.done.wait(materials).unwrap_or_else(PoisonError::into_inner);
+        materials = shard.done.wait(materials).unwrap_or_else(PoisonError::into_inner);
     }
+    shard.waiters.fetch_sub(1, Ordering::Relaxed);
 }
 
 /// The instances of the material at `material`, as its writer left them.
@@ -1129,7 +1177,7 @@ extern "system" fn material_binding(material: usize, ctx: usize, descriptor: usi
     }
     let result = original(material, ctx, descriptor);
     fence(Ordering::SeqCst);
-    if SETTING.load(Ordering::Relaxed) != 0 {
+    if setters(material).mask.load(Ordering::Relaxed) & material_bit(material) != 0 {
         setters_done(material);
     }
     result
@@ -1592,5 +1640,129 @@ pub fn heap_events(blake3_hex: &str, base: usize) {
         }
     }
     heapfeed::hooked();
+    // Bounded probe guard on `frameheap_view_finish_fill_items` (VCRR_VIEW_FINISH_GUARD=0 disables).
+    // SAFETY: mapped title image; no title thread runs yet.
+    unsafe { view_guard::install(blake3_hex, base) };
     tracing::debug!("hook: heap events: all 17 hooks in; the title's statements that a range of the graphics heap is written are heard");
+}
+
+#[cfg(test)]
+mod setter_shard_tests {
+    use super::*;
+
+    #[test]
+    fn a_setter_marks_only_its_own_shard_and_its_drop_clears_it() {
+        let a = 0x1000_0010usize;
+        let b = a + 0x10;
+        assert!(!std::ptr::eq(setters(a), setters(b)));
+        assert!(std::ptr::eq(setters(a), setters(a + (SETTER_SHARDS << 4))));
+        assert_eq!(std::mem::align_of::<Setters>(), 64);
+        let outer = Setting::new(a);
+        let inner = Setting::new(a);
+        assert_ne!(setters(a).mask.load(Ordering::SeqCst) & material_bit(a), 0);
+        assert_eq!(setters(b).mask.load(Ordering::SeqCst), 0);
+        drop(inner);
+        assert_ne!(setters(a).mask.load(Ordering::SeqCst) & material_bit(a), 0);
+        drop(outer);
+        assert_eq!(setters(a).mask.load(Ordering::SeqCst), 0);
+        assert!(setters(a).materials.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_bind_waits_for_its_materials_setter_and_not_for_another_shards() {
+        let a = 0x2000_0040usize;
+        let b = a + 0x10;
+        let setting = Setting::new(a);
+        let started = std::time::Instant::now();
+        setters_done(b);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        let waiter = std::thread::spawn(move || {
+            setters_done(a);
+            std::time::Instant::now()
+        });
+        while setters(a).waiters.load(Ordering::SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+        let released = std::time::Instant::now();
+        drop(setting);
+        let woke = waiter.join().unwrap();
+        assert!(woke >= released);
+        assert_eq!(setters(a).waiters.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[cfg(test)]
+mod enqueue_sends_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static LOG: RefCell<Vec<(&'static str, Vec<(usize, usize, Event)>)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn one(address: usize, len: usize, event: Event) {
+        LOG.with(|l| l.borrow_mut().push(("one", vec![(address, len, event)])));
+    }
+
+    fn all(ranges: &[(usize, usize, Event)]) {
+        LOG.with(|l| l.borrow_mut().push(("all", ranges.to_vec())));
+    }
+
+    fn taken() -> Vec<(&'static str, Vec<(usize, usize, Event)>)> {
+        LOG.with(|l| std::mem::take(&mut *l.borrow_mut()))
+    }
+
+    const SENT: [(usize, usize, Event); 4] = [
+        (0x1000, 0x400, Event::TransientRelease),
+        (0x3000, 0x1000, Event::TransientRetired),
+        (0x1000, 0x400, Event::TransientRetired),
+        (0x8000, 0x80, Event::TransientRetired),
+    ];
+
+    #[test]
+    fn unbatched_sends_go_one_by_one_as_they_come() {
+        taken();
+        let mut sends = Sends::new(false, one, all);
+        for (i, &(a, n, e)) in SENT.iter().enumerate() {
+            sends.send(a, n, e);
+            assert_eq!(taken(), vec![("one", vec![SENT[i]])]);
+        }
+        sends.finish();
+        assert!(taken().is_empty());
+    }
+
+    #[test]
+    fn batched_sends_go_together_at_finish_in_the_order_they_came() {
+        taken();
+        let mut sends = Sends::new(true, one, all);
+        for &(a, n, e) in &SENT {
+            sends.send(a, n, e);
+        }
+        assert!(taken().is_empty());
+        sends.finish();
+        assert_eq!(taken(), vec![("all", SENT.to_vec())]);
+        Sends::new(true, one, all).finish();
+        assert!(taken().is_empty());
+    }
+
+    fn pool(base: usize, page: usize, marks: &[usize]) -> Pool {
+        Pool { base, page, marks: marks.iter().map(|&m| AtomicUsize::new(m)).collect() }
+    }
+
+    #[test]
+    fn a_released_page_goes_up_below_its_mark_and_the_mark_clears() {
+        let (base, page) = (0x10_0000usize, 0x1000usize);
+        let p = pool(base, page, &[base + 0x240, 0, base + page + 0x10_000, base + 3 * page, base + page]);
+        assert_eq!(released(Some(&p), base, page), Some((base, 0x240)));
+        assert_eq!(p.marks[0].load(Ordering::SeqCst), 0);
+        assert_eq!(released(Some(&p), base, page), Some((base, page)));
+        assert_eq!(released(Some(&p), base + page, page), Some((base + page, page)));
+        assert_eq!(released(Some(&p), base + 2 * page, page), Some((base + 2 * page, page)));
+        assert_eq!(p.marks[2].load(Ordering::SeqCst), 0);
+        assert_eq!(released(Some(&p), base + 3 * page, page), None);
+        assert_eq!(released(Some(&p), base + 4 * page, page), Some((base + 4 * page, page)));
+        assert_eq!(released(Some(&p), base + 0x10, page), Some((base + 0x10, page)));
+        assert_eq!(released(None, base, page), Some((base, page)));
+        assert_eq!(released(Some(&p), 0, page), None);
+    }
 }

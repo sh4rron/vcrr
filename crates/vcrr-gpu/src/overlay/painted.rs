@@ -1,7 +1,6 @@
 //! The small performance panel, painted: the frame thread only records frame times ([`frame`]); a
 //! thread of its own paints the panel twice a second (GDI, Windows' own fonts) into a picture the
-//! overlay blends over the output. The drawing is the author's own, ported from his panels for
-//! VIctory and Darner (`painted/*`).
+//! overlay blends over the output. The drawing is the author's own (`painted/*`).
 
 mod canvas;
 mod paint;
@@ -145,6 +144,7 @@ fn painter() -> Sender<Snapshot> {
     to
 }
 
+#[inline(never)]
 fn paint_loop(from: Receiver<Snapshot>) {
     while let Ok(mut s) = from.recv() {
         // Only the newest.

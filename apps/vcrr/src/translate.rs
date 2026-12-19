@@ -179,14 +179,9 @@ pub fn run(
     shader_replace::open().map_err(anyhow::Error::msg)?;
     // `VCRR_HOST_MAX_WAVE=32`: translate as for a host whose waves have
     // at most 32 lanes (as the runtime does on such a card).
-    if let Some(n) = host_max_wave_from_env(std::env::var("VCRR_HOST_MAX_WAVE").ok().as_deref()) {
+    if let Some(n) = std::env::var("VCRR_HOST_MAX_WAVE").ok().and_then(|v| v.parse().ok()) {
         vcrr_shader::emit::set_host_max_wave(n);
     }
-    let nvidia = std::env::var("VCRR_HOST_NVIDIA").ok().is_some_and(|v| {
-        let s = v.trim();
-        s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true")
-    });
-    vcrr_shader::emit::set_host_nvidia(nvidia);
     let dll = validate.then(Validator::default_path).flatten();
     if validate {
         Validator::load(dll.as_deref()).map_err(anyhow::Error::msg)?;
@@ -337,6 +332,21 @@ fn translate(
     // The hash a run's log names the shader by (`hash=` in "first bind",
     // "shader does not translate", "host pipeline refused").
     let hash = blake3::hash(&bytes).to_hex()[..16].to_owned();
+    // `VCRR_TRANSLATE_ONLY=<hash,hash...>` (each the start of a program's hash): only those
+    // programs, for reading one program's translation or its ray-query sites without the
+    // minutes the whole set takes.
+    static ONLY: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let only = ONLY.get_or_init(|| {
+        std::env::var("VCRR_TRANSLATE_ONLY")
+            .unwrap_or_default()
+            .split(',')
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .collect()
+    });
+    if !only.is_empty() && !only.iter().any(|h| hash.starts_with(h.as_str())) {
+        return;
+    }
     let _zone = vcrr_tracy::zone!("translate (offline)", "{hash}");
     let example = || format!("{}{} #{hash}", path.display(), source.label());
     t.containers += 1;
@@ -419,6 +429,7 @@ fn translate_program(
     let mut emitted = false;
     match vcrr_shader::spill::build(p) {
         Ok(program) => {
+            emit::sites::report_offline(container, p, &program);
             // Listed structure walks as host ray queries, as the layer translates them.
             let program = emit::sites::substituted(container, p, &program).unwrap_or(program);
             t.translated += 1;
@@ -484,6 +495,9 @@ fn translate_program(
                     Ok(mut shader) => {
                         *counter(t, p.stage, 1) += 1;
                         emitted = true;
+                        if t.list {
+                            t.lines.push(format!("{}  {} bytes of DXIL", label(), shader.dxil.len()));
+                        }
                         // Kills whose killed lanes go on with their quad.
                         let [by_quad, on] = emit::live_quads_lowered();
                         if by_quad + on > 0 {
@@ -824,29 +838,4 @@ fn tally_structured(program: &ir::Program, s: &structure::Structured, t: &mut Ta
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Parses the `VCRR_HOST_MAX_WAVE` override. Trim shell-added whitespace,
-/// as other VCRR switches do.
-fn host_max_wave_from_env(value: Option<&str>) -> Option<u32> {
-    value.and_then(|value| value.trim().parse().ok())
-}
-
-#[cfg(test)]
-mod host_max_wave_tests {
-    use super::host_max_wave_from_env;
-
-    #[test]
-    fn host_max_wave_accepts_shell_whitespace() {
-        assert_eq!(host_max_wave_from_env(Some("32 ")), Some(32));
-        assert_eq!(host_max_wave_from_env(Some(" 64\n")), Some(64));
-        assert_eq!(host_max_wave_from_env(Some("\t32\r\n")), Some(32));
-    }
-
-    #[test]
-    fn host_max_wave_ignores_missing_or_invalid_values() {
-        for value in [None, Some(""), Some("   "), Some("abc"), Some("4294967296")] {
-            assert_eq!(host_max_wave_from_env(value), None, "{value:?}");
-        }
-    }
 }

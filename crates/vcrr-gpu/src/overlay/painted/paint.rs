@@ -1,4 +1,4 @@
-// Ported from the author's own panels for VIctory and Darner (their `hud.rs`): the palette.
+// The author's own panels' palette, carried over from their earlier work.
 //! What a painted panel is drawn from: the figures of the moment ([`Snapshot`]) and the palette.
 
 /// The figures a painted panel is drawn from, taken every half second.

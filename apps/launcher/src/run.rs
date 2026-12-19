@@ -19,11 +19,10 @@ pub fn hide_window(cmd: &mut Command) {
     let _ = cmd;
 }
 
-/// Whether an inherited variable is left out of what `vcrr.exe` gets: every `VCRR_*` and old
-/// `LARP_*` one, as `launch.ps1` removes them, so only the launcher's switches count.
+/// Whether an inherited variable is left out of what `vcrr.exe` gets: every `VCRR_*` one, as
+/// `launch.ps1` removes them, so only the launcher's switches count.
 pub fn stripped(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    upper.starts_with("VCRR_") || upper.starts_with("LARP_")
+    name.to_ascii_uppercase().starts_with("VCRR_")
 }
 
 /// Starts `program args` in `dir` with stdout and stderr read line by line into the returned
@@ -160,7 +159,18 @@ pub fn reveal(path: &Path) {
 mod tests {
     #[test]
     fn only_the_layers_variables_are_left_out() {
-        assert!(super::stripped("VCRR_CACHE_DIR") && super::stripped("larp_log"));
+        assert!(super::stripped("VCRR_CACHE_DIR") && super::stripped("vcrr_log"));
         assert!(!super::stripped("PATH") && !super::stripped("MY_VCRR_X"));
     }
+}
+
+/// `vcrr.exe translator-id`: the identity of its shader translator (64 hex digits), or none from a
+/// build without the command.
+pub fn translator_id(vcrr: &Path) -> Option<String> {
+    let mut cmd = Command::new(vcrr);
+    cmd.arg("translator-id");
+    hide_window(&mut cmd);
+    let out = cmd.output().ok()?;
+    let id = String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase();
+    (out.status.success() && id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
 }

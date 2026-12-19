@@ -9,7 +9,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod checks;
+mod dll_search;
 mod errors;
+mod fg;
 mod game;
 mod heap;
 mod hw;
@@ -17,8 +19,10 @@ mod libs;
 mod options;
 mod places;
 mod prepared;
+mod presence;
 mod presets;
 mod progress;
+mod reflex2;
 mod report;
 mod run;
 mod saves;
@@ -48,6 +52,8 @@ struct App {
     game: Mutex<Option<game::GameCheck>>,
     /// BLAKE3 of vcrr.exe.
     vcrr_hash: Option<String>,
+    /// `vcrr translator-id` of the vcrr.exe beside the launcher (none from builds without it).
+    translator: Option<String>,
     /// vcrr.exe changed since the last start (an update).
     updated: AtomicBool,
     /// A preparation's job (stopping it ends vcrr.exe).
@@ -58,6 +64,8 @@ struct App {
     fetching: AtomicBool,
     /// The game runs.
     playing: AtomicBool,
+    /// Where the Community page says to report presence while the game runs.
+    presence: Mutex<Option<presence::Config>>,
     /// How the last game ended, kept for the window made again after it (the window is closed
     /// while the game runs, so WebView2 takes no memory or CPU from it).
     game_end: Mutex<Option<serde_json::Value>>,
@@ -142,10 +150,17 @@ impl App {
             ("VCRR_DATA_DIR".to_string(), path(o.data_folder(here))),
             ("VCRR_DLSS_PATH".to_string(), path(self.places.bin.join("dlss"))),
             ("VCRR_FSR_PATH".to_string(), path(self.places.bin.join("fsr"))),
-            ("VCRR_DISPLAY_MODE".to_string(), "borderless".to_string()),
+            ("VCRR_DISPLAY_MODE".to_string(), self.settings().display_mode_arg().to_string()),
         ];
         if o.resolution != "default" {
             env.push(("VCRR_RESOLUTION".into(), o.resolution.clone()));
+        }
+        // Reflex 2: Apply writes `frame_warp = on`; the warp runs through NVIDIA's late warp in bin\reflex2.
+        // Frame Warp disables Streamline, so never pass VCRR_FRAME_WARP while frame generation is enabled.
+        if reflex2::installed(&self.places.bin)
+            && self.title_ini().is_some_and(|ini| reflex2::on(&ini) && !fg_active(&ini))
+        {
+            env.push(("VCRR_FRAME_WARP".into(), "ngx".into()));
         }
         // Frame generation pacing is the menu's (F10): Streamline by default on NVIDIA, which the
         // game picks itself, so the player can change it there.
@@ -157,9 +172,7 @@ impl App {
         let s = self.settings();
         let (o, _) = self.options();
         let mut a = vec!["run".to_string(), exe.to_string_lossy().into_owned(), "--execute".to_string()];
-        if s.console == "series-s" || s.safer {
-            a.extend(["--console".into(), "series-s".into()]);
-        }
+        a.extend(["--console".into(), s.console_arg().into()]);
         if o.stream_budget != "default" {
             a.extend(["--stream-budget".into(), o.stream_budget.clone()]);
         }
@@ -174,6 +187,7 @@ impl App {
         prepared::state(&prepared::Seen {
             cache: &self.places.cache(),
             vcrr: self.vcrr_hash.as_deref(),
+            translator: self.translator.as_deref(),
             driver: &self.hw.driver,
             data: &self.places.data,
         })
@@ -191,14 +205,26 @@ impl App {
     fn apply_title_lines(&self) -> bool {
         let s = self.settings();
         let Some(ini) = self.title_ini() else { return false };
-        let mut lines = presets::by_id(&s.preset)
-            .map(|p| presets::title_lines(&presets::for_display(p, self.hw.display), self.hw.nvidia, self.hw.framegen))
+        let preset = presets::by_id(&s.preset);
+        let mut lines = preset
+            .map(|p| presets::title_lines(&presets::for_display(p, self.hw.display, self.hw.vram_gb), self.hw.nvidia, self.hw.framegen))
             .unwrap_or_default();
+        if let Some(p) = preset
+            && title::set(&ini, "untested", &presets::graphics_lines(p, self.hw.vram_gb)).is_err()
+        {
+            return false;
+        }
         if s.safer {
             lines.push(("texture_detail", presets::SAFER_TEXTURES));
         }
         if lines.is_empty() || title::set(&ini, "picture", &lines).is_err() {
             return false;
+        }
+        let enables_fg = lines.iter().any(|(k, v)| {
+            *k == "frame_generation" && !v.eq_ignore_ascii_case("off") && !v.eq_ignore_ascii_case("default")
+        });
+        if enables_fg && reflex2::on(&ini) {
+            let _ = title::set(&ini, "layer", &[("frame_warp", "off")]);
         }
         let mut s = s;
         s.preset_pending = false;
@@ -238,6 +264,49 @@ impl App {
         std::fs::File::open(self.places.play_log()).ok()?.take(4 << 20).read_to_end(&mut head).ok()?;
         hw::adapter_in_log(&String::from_utf8_lossy(&head))
     }
+
+    fn last_run(&self) -> Option<LastRun> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file = std::fs::File::open(self.places.play_log()).ok()?;
+        let len = file.metadata().ok()?.len();
+        let start = len.saturating_sub(256 << 10);
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut buf = Vec::new();
+        file.read_to_end(&mut buf).ok()?;
+        parse_last_run(&String::from_utf8_lossy(&buf))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct LastRun {
+    fps: f64,
+    minutes: u32,
+    vram_mb: Option<u32>,
+    budget_mb: Option<u32>,
+}
+
+/// Extracts the latest `session watch` line from `play.log` (in-world FPS and VRAM usage).
+fn parse_last_run(text: &str) -> Option<LastRun> {
+    let take_u32 = |haystack: &str, needle: &str| -> Option<u32> {
+        let rest = haystack.split_once(needle)?.1;
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    };
+    for line in text.lines().rev() {
+        let Some((_, after_min)) = line.split_once("session watch: minute ") else { continue };
+        let Some((min_str, rest)) = after_min.split_once(':') else { continue };
+        let Ok(minutes) = min_str.trim().parse::<u32>() else { continue };
+        let Some((_, after_world)) = rest.split_once("in the world ") else { continue };
+        let Some((fps_str, _)) = after_world.split_once(" fps") else { continue };
+        let Ok(fps) = fps_str.trim().parse::<f64>() else { continue };
+        if !fps.is_finite() || fps <= 0.0 {
+            continue;
+        }
+        let vram_mb = take_u32(rest, "the card's own in use ");
+        let budget_mb = take_u32(rest, "its budget ");
+        return Some(LastRun { fps, minutes, vram_mb, budget_mb });
+    }
+    None
 }
 
 fn append(path: &Path, text: &str) -> std::io::Result<()> {
@@ -265,6 +334,8 @@ struct Init {
     package: String,
     /// What the title's `settings.ini` has for the upscaler now (F10 may have changed it).
     title: Option<serde_json::Value>,
+    /// Performance summary from the last `play.log`, when available.
+    last_run: Option<LastRun>,
 }
 
 #[tauri::command]
@@ -275,8 +346,8 @@ fn init(app: State<'_, Arc<App>>) -> Init {
         options,
         option_problems,
         hw: app.hw.clone(),
-        recommended: presets::recommended(app.hw.vram_gb, app.hw.laptop),
-        presets: presets::all_for_display(app.hw.display),
+        recommended: presets::recommended(app.hw.vram_gb, app.hw.laptop, app.hw.display),
+        presets: presets::all_for_display(app.hw.display, app.hw.vram_gb),
         resolutions: &options::RESOLUTIONS,
         vcrr_found: app.places.vcrr.is_some(),
         source_tree: app.places.source_tree.is_some(),
@@ -291,18 +362,27 @@ fn init(app: State<'_, Arc<App>>) -> Init {
                 "upscaler": get("upscaler"),
                 "upscaler_mode": get("upscaler_mode"),
                 "frame_generation": get("frame_generation"),
+                "frame_generator": get("frame_generator"),
                 "frame_rate": get("frame_rate"),
+                "frame_warp": reflex2::on(&ini),
             })
         }),
+        last_run: app.last_run(),
     }
 }
 
-/// The launcher's own choices (language, theme, intro video).
+#[tauri::command]
+fn last_run(app: State<'_, Arc<App>>) -> Option<LastRun> {
+    app.last_run()
+}
+
+/// The launcher's own choices (language, theme, display mode, intro video).
 #[tauri::command]
 fn save_settings(app: State<'_, Arc<App>>, settings: Settings) -> Res<Settings> {
     let mut s = app.settings();
     s.language = settings.language;
     s.theme = settings.theme;
+    s.display_mode = if settings.display_mode == "windowed" { "windowed".into() } else { "borderless".into() };
     s.intro = settings.intro;
     s.wizard_done = settings.wizard_done;
     app.store(s.clone())?;
@@ -315,7 +395,7 @@ fn save_settings(app: State<'_, Arc<App>>, settings: Settings) -> Res<Settings> 
 fn set_option(app: State<'_, Arc<App>>, key: String, value: String) -> Res<options::Options> {
     let value = value.trim().to_ascii_lowercase();
     let ok = match key.as_str() {
-        "frame_rate" => options::FRAME_RATES.contains(&value.as_str()),
+        "frame_rate" => value == "unlimited" || options::FRAME_RATES.contains(&value.as_str()),
         "resolution" => value == "default" || options::RESOLUTIONS.contains(&value.as_str()),
         "stream_budget" => options::valid_budget(&value),
         _ => false,
@@ -359,7 +439,7 @@ async fn check_game(app: State<'_, Arc<App>>, dir: Option<PathBuf>) -> Res<Optio
 /// Picks a preset: the console, `options.ini`'s output size and the title's upscaler lines.
 #[tauri::command]
 fn apply_preset(app: State<'_, Arc<App>>, id: String) -> Res<Settings> {
-    let p = presets::for_display(presets::by_id(&id).ok_or("bad-preset")?, app.hw.display);
+    let p = presets::for_display(presets::by_id(&id).ok_or("bad-preset")?, app.hw.display, app.hw.vram_gb);
     options::set(&app.places.options_ini(), "resolution", p.resolution).map_err(err)?;
     let mut s = app.settings();
     s.preset = p.id.into();
@@ -511,11 +591,189 @@ fn open(app: State<'_, Arc<App>>, what: String) -> bool {
             let _ = std::fs::create_dir_all(app.places.logs());
             app.places.logs().to_string_lossy().into_owned()
         }
+        "saves" => {
+            let dir = app.data_folder();
+            let _ = std::fs::create_dir_all(&dir);
+            dir.to_string_lossy().into_owned()
+        }
+        "game" => {
+            let Some(dir) = app.game_dir() else { return false };
+            dir.to_string_lossy().into_owned()
+        }
         "package" => app.places.here.to_string_lossy().into_owned(),
         "options" => app.places.options_ini().to_string_lossy().into_owned(),
         _ => return false,
     };
     run::open(&target)
+}
+
+/// Home's frame generation choices: the counts this card runs, the count and way picked.
+#[tauri::command]
+fn get_fg(app: State<'_, Arc<App>>) -> Option<serde_json::Value> {
+    let ini = app.title_ini()?;
+    let rtx_gen = hw::rtx_generation(&app.hw.gpu);
+    let counts = fg::counts(app.hw.nvidia, rtx_gen);
+    let dlss_fg = fg::uses_dlss(app.hw.nvidia, rtx_gen);
+    let generator = fg::generator(app.hw.nvidia, rtx_gen);
+    let count = title::get(&ini, "frame_generation").filter(|c| counts.contains(&c.as_str())).unwrap_or_else(|| "off".into());
+    let backend = title::get(&ini.with_file_name("menu_style.ini"), "fg_backend")
+        .filter(|b| fg::BACKENDS.contains(&b.as_str()))
+        .unwrap_or_else(|| "streamline".into());
+    Some(json!({
+        "counts": counts,
+        "count": count,
+        "backends": if dlss_fg { &fg::BACKENDS[..] } else { &[] },
+        "backend": backend,
+        "generator": generator,
+    }))
+}
+
+/// Picks the frame count and the way frames are made, for the next Play.
+#[tauri::command]
+fn set_fg(app: State<'_, Arc<App>>, count: String, backend: String) -> Res<Option<serde_json::Value>> {
+    let ini = app.title_ini().ok_or("no-game")?;
+    let rtx_gen = hw::rtx_generation(&app.hw.gpu);
+    let counts = fg::counts(app.hw.nvidia, rtx_gen);
+    let dlss_fg = fg::uses_dlss(app.hw.nvidia, rtx_gen);
+    let generator = fg::generator(app.hw.nvidia, rtx_gen);
+    if !counts.contains(&count.as_str()) || (dlss_fg && !fg::BACKENDS.contains(&backend.as_str())) {
+        return Err("bad-option".into());
+    }
+    let mut lines = vec![("frame_generation", count.as_str())];
+    if count != "off" {
+        lines.push(("frame_generator", generator));
+    }
+    title::set(&ini, "picture", &lines).map_err(err)?;
+    let mut reflex2_disabled = false;
+    if count != "off" && reflex2::on(&ini) {
+        // Reflex 2 Frame Warp disables Streamline; turn it off whenever frame generation is enabled.
+        title::set(&ini, "layer", &[("frame_warp", "off")]).map_err(err)?;
+        reflex2_disabled = true;
+    }
+    if dlss_fg {
+        fg::set_flat(&ini.with_file_name("menu_style.ini"), "fg_backend", &backend).map_err(err)?;
+    }
+    if fg::needs_unlocker(rtx_gen, &count) {
+        fg::set_flat(&ini.with_file_name("menu_style.ini"), "mfg_unlocker", "1").map_err(err)?;
+    }
+    let mut out = get_fg(app);
+    if let Some(serde_json::Value::Object(map)) = out.as_mut() {
+        map.insert("reflex2_disabled".into(), json!(reflex2_disabled));
+    }
+    Ok(out)
+}
+
+/// Reflex 2 Frame Warp: whether its library is in place, whether it is on, and whether this card can run it.
+#[tauri::command]
+fn reflex2_status(app: State<'_, Arc<App>>) -> serde_json::Value {
+    let on = app.title_ini().is_some_and(|ini| reflex2::on(&ini));
+    json!({ "installed": reflex2::installed(&app.places.bin), "on": on, "nvidia": app.hw.nvidia })
+}
+
+/// The player picks the `nvngx_latewarp.dll` they downloaded: it is checked, copied into bin\reflex2 and the warp
+/// turned on. None where the pick was cancelled.
+#[tauri::command]
+async fn reflex2_add(handle: AppHandle, app: State<'_, Arc<App>>) -> Res<Option<serde_json::Value>> {
+    let Some(picked) = handle.dialog().file().add_filter("nvngx_latewarp.dll", &["dll"]).blocking_pick_file() else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(err)?;
+    reflex2::add(&app.places.bin, &path)?;
+    let ini = app.title_ini().ok_or("no-game")?;
+    title::set(&ini, "layer", &[("frame_warp", "on")]).map_err(err)?;
+    let mut fg_disabled = false;
+    if fg_active(&ini) {
+        title::set(&ini, "picture", &[("frame_generation", "off")]).map_err(err)?;
+        fg_disabled = true;
+    }
+    let mut out = reflex2_status(app);
+    if let serde_json::Value::Object(map) = &mut out {
+        map.insert("fg_disabled".into(), json!(fg_disabled));
+    }
+    Ok(Some(out))
+}
+
+/// Download: fetches the archive that carries `nvngx_latewarp.dll`, keeps it only with the pinned SHA-256 and puts it
+/// in bin\reflex2. Apply ([`reflex2_set`]) turns it on afterwards.
+#[tauri::command]
+async fn reflex2_download(app: State<'_, Arc<App>>) -> Res<serde_json::Value> {
+    let app = Arc::clone(&app);
+    let done = tauri::async_runtime::spawn_blocking({
+        let app = Arc::clone(&app);
+        move || -> Res<()> {
+            let work = app.places.cache().join("reflex2-download");
+            let command = reflex2::fetch_command(&work);
+            let args: Vec<String> = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &command].map(String::from).to_vec();
+            let (mut child, rx) = run::spawn(Path::new("powershell.exe"), &args, &app.places.here, &[]).map_err(err)?;
+            let mut log = String::new();
+            for line in rx {
+                log.push_str(line.trim());
+                log.push('\n');
+            }
+            let _ = child.wait();
+            let _ = std::fs::write(app.log_path("reflex2"), &log);
+            if !log.contains("unpacked") {
+                let _ = std::fs::remove_dir_all(&work);
+                return Err("reflex2-download".into());
+            }
+            reflex2::take_fetched(&app.places.bin, &work).map_err(Into::into)
+        }
+    })
+    .await
+    .map_err(err)?;
+    done?;
+    Ok(json!({ "installed": reflex2::installed(&app.places.bin), "on": app.title_ini().is_some_and(|ini| reflex2::on(&ini)), "nvidia": app.hw.nvidia }))
+}
+
+/// Turns the warp on or off for the next Play (on only with the library in place).
+#[tauri::command]
+fn reflex2_set(app: State<'_, Arc<App>>, on: bool) -> Res<serde_json::Value> {
+    if on && !reflex2::installed(&app.places.bin) {
+        return Err("reflex2-missing".into());
+    }
+    let ini = app.title_ini().ok_or("no-game")?;
+    title::set(&ini, "layer", &[("frame_warp", if on { "on" } else { "off" })]).map_err(err)?;
+    let mut fg_disabled = false;
+    if on && fg_active(&ini) {
+        title::set(&ini, "picture", &[("frame_generation", "off")]).map_err(err)?;
+        fg_disabled = true;
+    }
+    let mut out = reflex2_status(app);
+    if let serde_json::Value::Object(map) = &mut out {
+        map.insert("fg_disabled".into(), json!(fg_disabled));
+    }
+    Ok(out)
+}
+
+/// Whether `settings.ini` enables frame generation (`2x`..`6x`, anything other than `off`/`default`).
+fn fg_active(ini: &Path) -> bool {
+    title::get(ini, "frame_generation")
+        .is_some_and(|v| !v.eq_ignore_ascii_case("off") && !v.eq_ignore_ascii_case("default"))
+}
+
+/// A web link a player posted, as one the browser may open: http(s) only, no spaces or control
+/// characters, so a post can never start a program or open a local file.
+fn web_link(url: &str) -> Option<&str> {
+    let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
+    let ok = (lower.starts_with("https://") || lower.starts_with("http://"))
+        && url.len() <= 2048
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"');
+    ok.then_some(url)
+}
+
+/// Opens a link from the Community tab in the player's browser.
+#[tauri::command]
+fn open_link(url: String) -> bool {
+    web_link(&url).is_some_and(run::open)
+}
+
+/// The newest game log for the Community tab's "send my log", without the player's name or
+/// folders, at most its last 4 MB (the tab gzips it before it leaves).
+#[tauri::command]
+fn last_log(app: State<'_, Arc<App>>) -> Option<String> {
+    let bytes = std::fs::read(app.places.play_log()).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    Some(app.scrub(report::tail(&text, 4_000_000)))
 }
 
 /// The command Play runs, for the Advanced page.
@@ -613,7 +871,7 @@ fn prepare_start(handle: AppHandle, app: State<'_, Arc<App>>) -> Res<()> {
         *app.prepare.lock().unwrap() = None;
         let done = tracker.done() && status.is_some_and(|s| s.success());
         if done && let Some(hash) = &app.vcrr_hash {
-            let _ = prepared::finished(&app.places.data, hash, &app.hw.driver, &app.places.cache(), tracker.elapsed_s());
+            let _ = prepared::finished(&app.places.data, hash, app.translator.as_deref(), &app.hw.driver, &app.places.cache(), tracker.elapsed_s());
         }
         let error = if done || app.prepare_paused.load(Ordering::SeqCst) { None } else { errors::classify(status.and_then(|s| s.code()), &tail) };
         let details = app.scrub(report::tail(&tail, 6000));
@@ -626,11 +884,31 @@ fn prepare_start(handle: AppHandle, app: State<'_, Arc<App>>) -> Res<()> {
     Ok(())
 }
 
-/// WebView2's switches: Tauri's own (`--disable-features=...`) plus what keeps a page this simple
-/// light: software drawing instead of a GPU process, one renderer, and no background downloads.
-const WEBVIEW_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+/// WebView2's switches: Tauri's own (`--disable-features=...`) plus aggressive memory/CPU limits:
+/// software drawing instead of a GPU process, one renderer capped at 96 MB V8 heap, 1 MB disk/media
+/// caches, and no crashpad/telemetry/Edge background services.
+const WEBVIEW_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msEdgeCollections,msEdgeSidebar,msEdgeShopping,Translate,MediaRouter,OptimizationHints,InterestFeedContentSuggestions,AutofillServerCommunication \
     --disable-gpu --disable-gpu-compositing --renderer-process-limit=1 --no-first-run \
-    --disable-background-networking --disable-component-update --disable-extensions";
+    --disable-background-networking --disable-component-update --disable-extensions \
+    --disable-breakpad --disable-domain-reliability --disable-sync --disable-translate \
+    --disable-speech-api --disable-default-apps --no-default-browser-check --metrics-recording-only \
+    --disk-cache-size=1048576 --media-cache-size=1048576 --js-flags=--max-old-space-size=96";
+
+/// Asks Windows to trim this launcher process's resident working set while waiting on the game.
+#[cfg(windows)]
+fn trim_working_set() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetProcessWorkingSetSize(process: isize, min: usize, max: usize) -> i32;
+    }
+    // SAFETY: -1 is the Win32 GetCurrentProcess() pseudo-handle; (MAX, MAX) trims the working set.
+    unsafe {
+        let _ = SetProcessWorkingSetSize(-1, usize::MAX, usize::MAX);
+    }
+}
+
+#[cfg(not(windows))]
+fn trim_working_set() {}
 
 /// Makes the window again (after a game), or brings it forward.
 fn show_window(handle: &AppHandle) {
@@ -724,6 +1002,11 @@ fn start_game(handle: AppHandle, app: Arc<App>) -> Res<()> {
             return Err(e);
         }
     };
+    // The F10 menu shows its own stored console; the run takes the one passed here (`--console`).
+    // Keep them the same so the menu does not show Series S on a Series X run.
+    if let Some(ini) = app.title_ini() {
+        let _ = fg::set_flat(&ini.with_file_name("menu_style.ini"), "console", app.settings().console_arg());
+    }
     let began = Instant::now();
     let mut s = app.settings();
     s.vcrr_hash = app.vcrr_hash.clone();
@@ -734,6 +1017,8 @@ fn start_game(handle: AppHandle, app: Arc<App>) -> Res<()> {
     if let Some(w) = handle.get_webview_window("main") {
         let _ = w.destroy();
     }
+    trim_working_set();
+
     std::thread::spawn(move || {
         let log = app.places.play_log();
         let tail = pump_log(rx, &log, |_| {});
@@ -757,6 +1042,18 @@ fn start_game(handle: AppHandle, app: Arc<App>) -> Res<()> {
         show_window(&handle);
     });
     Ok(())
+}
+
+/// The Community page's sign-in, for presence while the game runs (none when signed out).
+#[tauri::command]
+fn presence_config(app: State<'_, Arc<App>>, server: String, token: Option<String>, spotify: bool) {
+    *app.presence.lock().unwrap() = token.filter(|t| !t.is_empty() && server.starts_with("https://")).map(|token| presence::Config { server, token, spotify });
+}
+
+/// What Spotify plays now and where it is in it, for the Community page.
+#[tauri::command]
+async fn spotify_now() -> Option<presence::Playing> {
+    tauri::async_runtime::spawn_blocking(presence::spotify_playing).await.ok().flatten()
 }
 
 /// Crash Guard's "Play again with safer settings".
@@ -833,6 +1130,8 @@ struct UpdateInfo {
     current: String,
     /// A newer release, when there is one.
     release: Option<update::Release>,
+    /// How many releases are newer than this one (at least 1 when `release` is there).
+    behind: u32,
     /// Updates are installed from here (not a build out of the repository).
     can_install: bool,
     rollbacks: Vec<String>,
@@ -844,9 +1143,16 @@ async fn check_update(app: State<'_, Arc<App>>) -> Res<UpdateInfo> {
     let latest = tauri::async_runtime::spawn_blocking(update::latest).await.map_err(err)?;
     let latest = latest.map_err(|e| app.scrub(&e.to_string()))?;
     let release = Some(latest).filter(|r| update::newer(&r.tag, &update::current()));
+    let behind = if release.is_some() {
+        let counted = tauri::async_runtime::spawn_blocking(|| update::behind(&update::current())).await.ok().and_then(Result::ok);
+        counted.unwrap_or(0).max(1)
+    } else {
+        0
+    };
     Ok(UpdateInfo {
         current: update::current(),
         release,
+        behind,
         can_install: app.places.source_tree.is_none() && app.places.vcrr.is_some(),
         rollbacks: update::rollbacks(&app.places.data),
     })
@@ -954,12 +1260,15 @@ fn play_command_text(app: &App) -> String {
 }
 
 fn main() {
+    #[cfg(windows)]
+    dll_search::restrict();
     let places = Places::find();
     let mut settings = Settings::load(&places.data);
     let hw = hw::detect();
     let vcrr_hash = places.vcrr.as_deref().and_then(|v| game::hash_file(v).ok());
+    let translator = places.vcrr.as_deref().and_then(run::translator_id);
     let updated = matches!((&settings.vcrr_hash, &vcrr_hash), (Some(old), Some(new)) if old != new);
-    if settings.vcrr_hash.is_none() && vcrr_hash.is_some() {
+    if (settings.vcrr_hash.is_none() || updated) && vcrr_hash.is_some() {
         settings.vcrr_hash = vcrr_hash.clone();
         let _ = settings.save(&places.data);
     }
@@ -969,13 +1278,23 @@ fn main() {
         hw,
         game: Mutex::new(None),
         vcrr_hash,
+        translator,
         updated: AtomicBool::new(updated),
         prepare: Mutex::new(None),
         prepare_paused: AtomicBool::new(false),
         fetching: AtomicBool::new(false),
         playing: AtomicBool::new(false),
+        presence: Mutex::new(None),
         game_end: Mutex::new(None),
     });
+    {
+        // Community presence (in game, Spotify): a sleeping thread until the page signs in.
+        let app = Arc::clone(&app);
+        std::thread::Builder::new()
+            .name("presence".into())
+            .spawn(move || presence::run(|| app.presence.lock().unwrap().clone(), || app.playing.load(Ordering::SeqCst)))
+            .ok();
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(app)
@@ -985,6 +1304,11 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             init,
+            last_run,
+            reflex2_status,
+            reflex2_add,
+            reflex2_download,
+            reflex2_set,
             save_settings,
             set_option,
             pick_folder,
@@ -996,6 +1320,12 @@ fn main() {
             fetch_libs,
             heap_status,
             heap_fix,
+            open_link,
+            last_log,
+            get_fg,
+            set_fg,
+            presence_config,
+            spotify_now,
             checks,
             open,
             play_command,
@@ -1027,6 +1357,48 @@ fn main() {
                 api.prevent_exit();
             }
         });
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::web_link;
+
+    #[test]
+    fn only_web_links_open() {
+        assert!(web_link("https://youtu.be/abc").is_some());
+        assert!(web_link("HTTP://medal.tv/clip").is_some());
+        for bad in ["file:///C:/Windows/system32/calc.exe", "calc.exe", "ms-settings:display", "https://a.b/ x", "https://a\"b", "javascript:alert(1)", ""] {
+            assert!(web_link(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn fg_active_detects_only_enabled_multipliers() {
+        let dir = tempfile::tempdir().unwrap();
+        let ini = dir.path().join("settings.ini");
+        std::fs::write(&ini, "[picture]\nframe_generation = off\n").unwrap();
+        assert!(!super::fg_active(&ini));
+        std::fs::write(&ini, "[picture]\nframe_generation = default\n").unwrap();
+        assert!(!super::fg_active(&ini));
+        for on in ["2x", "3x", "4x", "6x"] {
+            std::fs::write(&ini, format!("[picture]\nframe_generation = {on}\n")).unwrap();
+            assert!(super::fg_active(&ini), "{on}");
+        }
+    }
+
+    #[test]
+    fn parse_last_run_reads_latest_session_watch() {
+        let log = "\
+2026-12-19T08:50:55Z INFO session watch: minute 1: in the world 22.2 fps with 0.0 ms a frame; the card's own in use 6339, its budget 6958
+2026-12-19T08:55:58Z INFO session watch: minute 6: in the world 25.7 fps with 0.0 ms a frame (best: 28.8 fps); the card's own in use 6263 (-137), its budget 6949 (-112)
+";
+        let got = super::parse_last_run(log).unwrap();
+        assert_eq!(got.minutes, 6);
+        assert!((got.fps - 25.7).abs() < 0.01);
+        assert_eq!(got.vram_mb, Some(6263));
+        assert_eq!(got.budget_mb, Some(6949));
+        assert!(super::parse_last_run("no session watch lines here").is_none());
+    }
 }
 
 #[cfg(test)]

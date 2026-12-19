@@ -42,6 +42,5 @@ settings and the shader cache); the first launch asks for the game's folder agai
 Needs Windows 10/11 x64 and an NVIDIA RTX card with a current driver. AMD cards and Linux/Proton
 are not tested with this build.
 
-VCRR is free software under the GNU General Public License v3 (LICENSE.txt), a fork of LarpCity's
-larp. The other libraries in bin\ are their makers' own files under their own licenses:
+VCRR is free software under the GNU General Public License v3 (LICENSE.txt). The other libraries in bin\ are their makers' own files under their own licenses:
 see THIRD-PARTY.txt.

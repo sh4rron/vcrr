@@ -126,6 +126,20 @@ fn register_batch() -> Vec<Arc<Shader>> {
 
 #[test]
 fn catalog_shares_registered_shader_payloads() {
+    crate::cardmem::isolated_gpu_test(
+        concat!(module_path!(), "::catalog_shares_registered_shader_payloads"),
+        None,
+        check_registered_shader_payloads,
+    );
+}
+
+fn check_registered_shader_payloads() {
+    // Keep registration on the real pipeline path without sending the
+    // synthetic containers to the background translator.
+    #[cfg(windows)]
+    unsafe {
+        std::env::set_var("VCRR_PIPELINE_DEMAND_ONLY", "1");
+    }
     let dir = TestDir::new();
     super::super::blobs::use_pipeline_cache(dir.0.clone());
     let live = register_batch();
@@ -172,8 +186,8 @@ fn catalog_shares_registered_shader_payloads() {
         assert_eq!(listed.len(), CONTAINER_COUNT);
         for (recipe, owner) in listed.iter().zip(&live) {
             assert_eq!(
-                recipe.shaders(),
-                &[("compute", u64::from_str_radix(&owner.hash, 16).unwrap())]
+                recipe.shaders.as_slice(),
+                &[("compute", owner.hash.clone())]
             );
         }
         let payload = CONTAINER_COUNT * CONTAINER_SIZE;
@@ -233,20 +247,42 @@ fn catalog_shares_registered_shader_payloads() {
     for shader in [&first[0], &first[1], &second[1]] {
         assert_eq!(counts.get(&shader.hash), Some(&1));
     }
-    let recipes_bytes = std::fs::read(recipes_path).unwrap();
-    let (listed, _) = parse(&recipes_bytes);
+    let (listed, _) = parse(&std::fs::read(recipes_path).unwrap());
     for shaders in [&first, &second] {
         let stages: Vec<_> = shaders
             .iter()
-            .map(|shader| (shader.stage, u64::from_str_radix(&shader.hash, 16).unwrap()))
+            .map(|shader| (shader.stage, shader.hash.clone()))
             .collect();
         assert_eq!(
             listed
                 .iter()
-                .filter(|recipe| recipe.shaders() == stages.as_slice())
+                .filter(|recipe| recipe.shaders == stages)
                 .count(),
             1
         );
     }
     println!("concurrent registration: two recipes, one stored record for their shared container");
+}
+
+#[test]
+fn seed_keys_join_the_cache_lists_without_duplicates_unless_switched_off() {
+    let a = "0123456789abcdef0123456789abcdef";
+    let b = "fe82fb68eae0270d80818df967132d79";
+    let c = "ffffffffffffffffffffffffffffffff";
+    let local: HashSet<String> = [a, b].map(str::to_owned).into();
+    let seed = format!("{b}\n{c}\n");
+    let on = with_seed(local.clone(), &seed, true);
+    assert_eq!(on, [a, b, c].map(str::to_owned).into());
+    assert_eq!(with_seed(local.clone(), &seed, false), local);
+    assert_eq!(with_seed(HashSet::new(), "", true), HashSet::new());
+}
+
+#[test]
+fn seeding_is_on_unless_set_to_zero_false_or_off() {
+    for on in [None, Some("1"), Some("on"), Some("true"), Some("")] {
+        assert!(parse_seeding(on), "{on:?}");
+    }
+    for off in [Some("0"), Some(" false "), Some("OFF")] {
+        assert!(!parse_seeding(off), "{off:?}");
+    }
 }

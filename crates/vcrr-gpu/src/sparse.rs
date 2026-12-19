@@ -78,6 +78,38 @@ const TILE: u64 = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES as u64;
 
 /// How long a mapped chunk stands with no user before it is unmapped, in microseconds.
 const IDLE_US: u64 = 2_000_000;
+/// Faster unmap timeout when card memory is over budget so idle RT/geometry
+/// tiles return to the pools promptly on tight 8 GB cards.
+const PRESSURE_IDLE_US: u64 = 500_000;
+
+fn idle_timeout_for(over_budget: impl FnOnce() -> bool) -> u64 {
+    if over_budget() { PRESSURE_IDLE_US } else { IDLE_US }
+}
+
+fn idle_timeout_us() -> u64 {
+    idle_timeout_for(|| {
+        thread_local! {
+            static CALM: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+        }
+        let frame = crate::frame::current();
+        let now = crate::host::now_us();
+        if CALM.get().is_some_and(|(last, until)| frame == last && now < until) {
+            return false;
+        }
+        let over = crate::cardmem::figures().is_some_and(|f| f.used > f.budget);
+        if !over {
+            CALM.set(Some((frame, now + 50_000)));
+        }
+        over
+    })
+}
+
+fn idle_cutoff(now: u64, oldest: u64, timeout: impl FnOnce() -> u64) -> Option<u64> {
+    if now.saturating_sub(oldest) < PRESSURE_IDLE_US {
+        return None;
+    }
+    now.checked_sub(timeout()).filter(|&cutoff| oldest <= cutoff)
+}
 
 /// What a buffer is for, for the counts.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -95,6 +127,13 @@ pub(crate) enum Class {
 const CLASSES: usize = 3;
 
 impl Class {
+    fn tile_kind(self) -> crate::heaps::Kind {
+        match self {
+            Class::Positions => crate::heaps::Kind::CardRtTiles,
+            Class::Structures | Class::Geometry => crate::heaps::Kind::CardTiles,
+        }
+    }
+
     /// The pool of the memory account its chunks' memory is counted in.
     fn pool(self) -> crate::hostmem::Pool {
         match self {
@@ -233,7 +272,7 @@ fn tier(device: &ID3D12Device) -> i32 {
         TIER.store(tier, Ordering::Relaxed);
         return tier;
     }
-    if tier >= D3D12_TILED_RESOURCES_TIER_1.0 && vcrr_core::switch::on("VCRR_RT_WHOLE") {
+    if tier >= D3D12_TILED_RESOURCES_TIER_1.0 && std::env::var_os("VCRR_RT_WHOLE").is_some() {
         tracing::info!(
             tier,
             "VCRR_RT_WHOLE: ray tracing's structure memory and positions' pool are made whole although the host \
@@ -292,16 +331,10 @@ fn span_chunks(width: u64, chunk: u64, at: u64, len: u64) -> Option<(u32, u32)> 
 }
 
 /// Dedicated VRAM threshold for committing streamed geometry buffers whole:
-/// 14 GiB.
-///
-/// Using 14 GiB instead of an exact `16 << 30` includes 16 GB GPUs whose
-/// driver/OS reserves a few dozen MiB (for example, cards reporting ~16,064 to
-/// 16,338 MiB instead of 16,384 MiB), while keeping 8–12 GB GPUs on sparse
-/// tile-mapped buffers.
-const GEOMETRY_WHOLE_VRAM: u64 = 14 << 30;
+/// 19.5 GiB (covers 20/24/32 GB GPUs while keeping 8-16 GB GPUs on sparse
+/// tile-mapped buffers so 256 MiB geometry pools do not pin unused VRAM).
+const GEOMETRY_WHOLE_VRAM: u64 = 19_968 << 20;
 
-/// Whether an adapter with `dedicated_vram` bytes has enough dedicated VRAM to
-/// commit streamed geometry buffers whole instead of tile-mapping them.
 #[inline]
 fn geometry_whole_fits(dedicated_vram: u64) -> bool {
     dedicated_vram >= GEOMETRY_WHOLE_VRAM
@@ -314,11 +347,6 @@ impl Sparse {
     /// where it cannot be made (said once): the caller makes the buffer whole.
     pub(crate) fn new(size: u64, chunk: u64, state: D3D12_RESOURCE_STATES, class: Class) -> Option<Arc<Sparse>> {
         let host = crate::host::host()?;
-        // Streamed geometry on a card with >= 14 GiB dedicated VRAM: commit
-        // whole in VRAM instead of tile-mapping. Each `UpdateTileMappings` on
-        // the graphics queue stalls the copy queue (`Host::copies_behind_tiles`),
-        // causing streaming hitches; `pieces` commits a DEFAULT VRAM buffer
-        // whole when `None` is returned (zero system RAM commit).
         if class == Class::Geometry {
             let vram = host.adapter_memory();
             if geometry_whole_fits(vram) {
@@ -327,7 +355,7 @@ impl Sparse {
                     tracing::info!(
                         vram_mb = vram >> 20,
                         "streamed geometry: buffers committed whole in VRAM, not tile-mapped \
-                         (dedicated VRAM >= 14 GiB)"
+                         (dedicated VRAM >= 19.5 GiB)"
                     );
                 });
                 return None;
@@ -397,7 +425,8 @@ impl Sparse {
                 k.idle_at = None;
                 continue;
             }
-            match crate::heaps::tiles(&host.device, crate::heaps::Kind::Card, self.class.pool(), self.chunk) {
+            let kind = self.class.tile_kind();
+            match crate::heaps::tiles(&host.device, kind, self.class.pool(), self.chunk) {
                 Some(tiles) => {
                     entry.chunks.insert(c, Chunk { users: 1, tiles, mapped: false, idle_at: None });
                     to_map.insert((self.id, c));
@@ -514,10 +543,21 @@ pub(crate) fn send(host: &crate::host::Host) {
     }
     let now = crate::host::now_us();
     let (mut maps, mut unmaps) = (Vec::new(), Vec::new());
-    // Whether a chunk of the pieces' buffers is among those mapped (module comment).
-    let mut geometry = false;
+    // Whether a chunk of the pieces' buffers is among these updates.
+    let (mut geometry_mapped, mut geometry_unmapped) = (false, false);
     let mut back: Vec<crate::heaps::Tiles> = Vec::new();
     let mut ended: Vec<ID3D12Resource> = Vec::new();
+    let idle_deadline = {
+        let mut cutoff = None;
+        let oldest = {
+            let r = registry();
+            r.idle.front().map(|&(at, _, _)| at)
+        };
+        if let Some(oldest) = oldest {
+            cutoff = idle_cutoff(now, oldest, idle_timeout_us);
+        }
+        cutoff
+    };
     {
         let mut r = registry();
         let Registry { buffers, to_map, idle, dead, .. } = &mut *r;
@@ -528,7 +568,7 @@ pub(crate) fn send(host: &crate::host::Host) {
                 continue;
             }
             k.mapped = true;
-            geometry |= e.class == Class::Geometry;
+            geometry_mapped |= e.class == Class::Geometry;
             let tiles = (e.chunk / TILE) as u32;
             maps.push(Op {
                 resource: e.resource.clone(),
@@ -539,26 +579,30 @@ pub(crate) fn send(host: &crate::host::Host) {
             MAPPED[e.class as usize].fetch_add(1, Ordering::Relaxed);
             MAPS[e.class as usize].fetch_add(1, Ordering::Relaxed);
         }
-        while let Some(&(at, id, c)) = idle.front() {
-            if at + IDLE_US > now {
-                break;
+        if let Some(cutoff) = idle_deadline {
+            while let Some(&(at, id, c)) = idle.front() {
+                if at > cutoff {
+                    break;
+                }
+                idle.pop_front();
+                let Some(e) = buffers.get_mut(&id).filter(|e| !e.dead) else { continue };
+                if !e.chunks.get(&c).is_some_and(|k| k.mapped && k.users == 0 && k.idle_at == Some(at)) {
+                    continue;
+                }
+                let Some(k) = e.chunks.remove(&c) else { continue };
+                geometry_unmapped |= e.class == Class::Geometry;
+                let tiles = (e.chunk / TILE) as u32;
+                unmaps.push(Op { resource: e.resource.clone(), tile: c * tiles, tiles, heap: None });
+                back.push(k.tiles);
+                let class = e.class as usize;
+                MAPPED[class].fetch_sub(1, Ordering::Relaxed);
+                UNMAPS[class].fetch_add(1, Ordering::Relaxed);
+                HELD[class].fetch_sub(e.chunk, Ordering::Relaxed);
             }
-            idle.pop_front();
-            let Some(e) = buffers.get_mut(&id).filter(|e| !e.dead) else { continue };
-            if !e.chunks.get(&c).is_some_and(|k| k.mapped && k.users == 0 && k.idle_at == Some(at)) {
-                continue;
-            }
-            let Some(k) = e.chunks.remove(&c) else { continue };
-            let tiles = (e.chunk / TILE) as u32;
-            unmaps.push(Op { resource: e.resource.clone(), tile: c * tiles, tiles, heap: None });
-            back.push(k.tiles);
-            let class = e.class as usize;
-            MAPPED[class].fetch_sub(1, Ordering::Relaxed);
-            UNMAPS[class].fetch_add(1, Ordering::Relaxed);
-            HELD[class].fetch_sub(e.chunk, Ordering::Relaxed);
         }
         for id in std::mem::take(dead) {
             let Some(e) = buffers.remove(&id) else { continue };
+            geometry_unmapped |= e.class == Class::Geometry && !e.chunks.is_empty();
             let (tiles, class) = ((e.chunk / TILE) as u32, e.class as usize);
             for (c, k) in e.chunks {
                 unmaps.push(Op { resource: e.resource.clone(), tile: c * tiles, tiles, heap: None });
@@ -573,13 +617,16 @@ pub(crate) fn send(host: &crate::host::Host) {
         }
         PENDING.store(!to_map.is_empty() || !idle.is_empty() || !dead.is_empty(), Ordering::Release);
     }
+    if geometry_mapped || geometry_unmapped {
+        host.geometry_tiles_behind_copies();
+    }
     if !unmaps.is_empty() {
         host.tiles_send(true, |queue| update(queue, &mut unmaps));
     }
     if !maps.is_empty() {
         host.tiles_send(false, |queue| update(queue, &mut maps));
     }
-    if geometry {
+    if geometry_mapped || geometry_unmapped {
         host.geometry_tiles_sent();
     }
     // The buffers before their pieces: no buffer left maps a piece given back.
@@ -588,35 +635,147 @@ pub(crate) fn send(host: &crate::host::Host) {
     }
 }
 
-/// `ops` on `queue`: one `UpdateTileMappings` a buffer and heap (to NULL: a buffer).
+/// A coalesced tile run within one `(resource, heap)` `UpdateTileMappings` batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TileRun {
+    tile: u32,
+    tiles: u32,
+    heap_tile: Option<u32>,
+}
+
+/// Coalesces adjacent virtual and physical ranges in one sorted
+/// (resource, heap) group. NULL mappings need only be adjacent virtually.
+fn coalesce_runs(sorted: impl IntoIterator<Item = TileRun>) -> impl Iterator<Item = TileRun> {
+    let mut sorted = sorted.into_iter().peekable();
+    std::iter::from_fn(move || {
+        let mut run = sorted.next()?;
+        while let Some(next) = sorted.peek() {
+            if run.tile.checked_add(run.tiles) != Some(next.tile) {
+                break;
+            }
+            let contiguous = match (run.heap_tile, next.heap_tile) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.checked_add(run.tiles) == Some(b),
+                _ => false,
+            };
+            let Some(tiles) = run.tiles.checked_add(next.tiles).filter(|_| contiguous) else { break };
+            run.tiles = tiles;
+            sorted.next();
+        }
+        Some(run)
+    })
+}
+
+/// Four entries live on the stack. A larger batch uses reusable overflow
+/// storage so it can still be sent with one UpdateTileMappings call.
+#[derive(Default)]
+struct TileArray<T: Copy + Default> {
+    inline: [T; 4],
+    len: usize,
+    overflow: Vec<T>,
+}
+
+impl<T: Copy + Default> TileArray<T> {
+    fn clear(&mut self) {
+        self.len = 0;
+        self.overflow.clear();
+    }
+
+    fn push(&mut self, value: T) {
+        match self.len.cmp(&self.inline.len()) {
+            std::cmp::Ordering::Less => self.inline[self.len] = value,
+            std::cmp::Ordering::Equal => {
+                self.overflow.extend_from_slice(&self.inline);
+                self.overflow.push(value);
+            }
+            std::cmp::Ordering::Greater => self.overflow.push(value),
+        }
+        self.len += 1;
+    }
+
+    fn as_slice(&self) -> &[T] {
+        if self.len <= self.inline.len() { &self.inline[..self.len] } else { &self.overflow }
+    }
+}
+
+// Keep short batches inline. Larger arrays live only until this update
+// finishes and can serve the next resource/heap pair in the same call.
+#[derive(Default)]
+struct TileBatch {
+    coords: TileArray<D3D12_TILED_RESOURCE_COORDINATE>,
+    sizes: TileArray<D3D12_TILE_REGION_SIZE>,
+    flags: TileArray<D3D12_TILE_RANGE_FLAGS>,
+    offsets: TileArray<u32>,
+    counts: TileArray<u32>,
+}
+
+impl TileBatch {
+    fn fill(&mut self, runs: impl IntoIterator<Item = TileRun>) {
+        self.coords.clear();
+        self.sizes.clear();
+        self.flags.clear();
+        self.offsets.clear();
+        self.counts.clear();
+        for r in runs {
+            self.coords.push(D3D12_TILED_RESOURCE_COORDINATE { X: r.tile, Y: 0, Z: 0, Subresource: 0 });
+            self.sizes.push(D3D12_TILE_REGION_SIZE { NumTiles: r.tiles, UseBox: false.into(), ..Default::default() });
+            self.flags.push(if r.heap_tile.is_some() { D3D12_TILE_RANGE_FLAG_NONE } else { D3D12_TILE_RANGE_FLAG_NULL });
+            self.offsets.push(r.heap_tile.unwrap_or(0));
+            self.counts.push(r.tiles);
+        }
+    }
+}
+
+#[test]
+fn tile_batch_reuses_storage_without_carrying_mapped_ranges_into_unmaps() {
+    let mut batch = TileBatch::default();
+    let mapped = TileRun { tile: 3, tiles: 2, heap_tile: Some(5) };
+    batch.fill([mapped]);
+    assert!(batch.coords.overflow.is_empty() && batch.sizes.overflow.is_empty() && batch.flags.overflow.is_empty());
+    assert!(batch.offsets.overflow.is_empty() && batch.counts.overflow.is_empty());
+    batch.fill([mapped; 8]);
+    assert_eq!(batch.flags.as_slice(), &[D3D12_TILE_RANGE_FLAG_NONE; 8]);
+    assert_eq!(batch.offsets.as_slice(), &[5; 8]);
+    let storage = batch.coords.overflow.as_ptr();
+    batch.fill([TileRun { tile: 17, tiles: 6, heap_tile: None }]);
+    assert_eq!(batch.coords.overflow.as_ptr(), storage);
+    assert_eq!(batch.coords.as_slice().len(), 1);
+    assert_eq!(batch.coords.as_slice()[0].X, 17);
+    assert_eq!(batch.sizes.as_slice().len(), 1);
+    assert_eq!(batch.sizes.as_slice()[0].NumTiles, 6);
+    assert_eq!(batch.flags.as_slice(), &[D3D12_TILE_RANGE_FLAG_NULL]);
+    assert_eq!(batch.offsets.as_slice(), &[0]);
+    assert_eq!(batch.counts.as_slice(), &[6]);
+}
+
+/// `ops` on `queue`: one `UpdateTileMappings` a buffer and heap (to NULL: a buffer),
+/// with contiguous tile runs coalesced into fewer regions/ranges.
 fn update(queue: &ID3D12CommandQueue, ops: &mut [Op]) {
-    let key = |o: &Op| (o.resource.as_raw() as usize, o.heap.as_ref().map_or(0, |h| h.0.as_raw() as usize));
-    ops.sort_by_key(key);
-    for group in ops.chunk_by(|a, b| key(a) == key(b)) {
-        let coords: Vec<D3D12_TILED_RESOURCE_COORDINATE> =
-            group.iter().map(|o| D3D12_TILED_RESOURCE_COORDINATE { X: o.tile, Y: 0, Z: 0, Subresource: 0 }).collect();
-        let sizes: Vec<D3D12_TILE_REGION_SIZE> =
-            group.iter().map(|o| D3D12_TILE_REGION_SIZE { NumTiles: o.tiles, UseBox: false.into(), ..Default::default() }).collect();
-        let flags: Vec<D3D12_TILE_RANGE_FLAGS> = group
-            .iter()
-            .map(|o| if o.heap.is_some() { D3D12_TILE_RANGE_FLAG_NONE } else { D3D12_TILE_RANGE_FLAG_NULL })
-            .collect();
-        let offsets: Vec<u32> = group.iter().map(|o| o.heap.as_ref().map_or(0, |h| h.1)).collect();
-        let counts: Vec<u32> = group.iter().map(|o| o.tiles).collect();
-        let n = group.len() as u32;
+    let group_key = |o: &Op| (o.resource.as_raw() as usize, o.heap.as_ref().map_or(0, |h| h.0.as_raw() as usize));
+    ops.sort_by_key(|o| (group_key(o), o.tile));
+    let mut batch = TileBatch::default();
+    for group in ops.chunk_by(|a, b| group_key(a) == group_key(b)) {
+        let runs = coalesce_runs(group.iter().map(|o| TileRun {
+            tile: o.tile,
+            tiles: o.tiles,
+            heap_tile: o.heap.as_ref().map(|h| h.1),
+        }));
+        batch.fill(runs);
+        let TileBatch { coords, sizes, flags, offsets, counts } = &batch;
+        let n = coords.len as u32;
         // SAFETY: our queue, a live reserved buffer and heap; arrays of `n` each; the regions lie
         // in the buffer and the heap ranges in the heap (pieces of it).
         unsafe {
             queue.UpdateTileMappings(
                 &group[0].resource,
                 n,
-                Some(coords.as_ptr()),
-                Some(sizes.as_ptr()),
+                Some(coords.as_slice().as_ptr()),
+                Some(sizes.as_slice().as_ptr()),
                 group[0].heap.as_ref().map(|h| &h.0),
                 n,
-                Some(flags.as_ptr()),
-                Some(offsets.as_ptr()),
-                Some(counts.as_ptr()),
+                Some(flags.as_slice().as_ptr()),
+                Some(offsets.as_slice().as_ptr()),
+                Some(counts.as_slice().as_ptr()),
                 D3D12_TILE_MAPPING_FLAG_NONE,
             );
         }
@@ -663,21 +822,7 @@ pub(crate) fn counts(class: Class) -> Counts {
 
 #[cfg(test)]
 mod span_tests {
-    use super::{geometry_whole_fits, round_up_to_chunk, span_chunks};
-
-    #[test]
-    fn geometry_whole_threshold_includes_16gb_cards_with_os_reserve_and_excludes_12gb() {
-        // Unknown (0), 8 GB, and 12 GB cards stay sparse/tiled.
-        assert!(!geometry_whole_fits(0));
-        assert!(!geometry_whole_fits(8 << 30));
-        assert!(!geometry_whole_fits(12 << 30));
-        assert!(!geometry_whole_fits((14 << 30) - 1));
-        // 14 GiB boundary and 16 GB cards with slightly < 16,384 MiB reported VRAM.
-        assert!(geometry_whole_fits(14 << 30));
-        assert!(geometry_whole_fits(16_064 << 20));
-        assert!(geometry_whole_fits(16_338 << 20));
-        assert!(geometry_whole_fits(24 << 30));
-    }
+    use super::{round_up_to_chunk, span_chunks};
 
     #[test]
     fn rounds_nonempty_width_without_overflow() {
@@ -701,4 +846,39 @@ mod span_tests {
         assert_eq!(span_chunks(16, 4, 15, u64::MAX), Some((3, 3)));
         assert_eq!(span_chunks(16, 4, 8, u64::MAX), Some((2, 3)));
     }
+}
+
+
+#[test]
+fn tile_runs_preserve_every_virtual_and_physical_mapping() {
+    let runs = [
+        TileRun { tile: 1, tiles: 2, heap_tile: Some(9) },
+        TileRun { tile: 3, tiles: 1, heap_tile: Some(11) },
+        TileRun { tile: 4, tiles: 2, heap_tile: Some(22) },
+        TileRun { tile: 6, tiles: 2, heap_tile: None },
+        TileRun { tile: 8, tiles: 1, heap_tile: None },
+        TileRun { tile: 10, tiles: 1, heap_tile: None },
+    ];
+    let expand = |runs: &[TileRun]| {
+        runs.iter().flat_map(|r| (0..r.tiles).map(|i| (r.tile + i, r.heap_tile.map(|at| at + i)))).collect::<Vec<_>>()
+    };
+    let merged: Vec<_> = coalesce_runs(runs).collect();
+    assert_eq!(merged.len(), 4);
+    assert_eq!(expand(&runs), expand(&merged));
+    assert_eq!(Class::Positions.tile_kind(), crate::heaps::Kind::CardRtTiles);
+    assert_eq!(Class::Geometry.tile_kind(), crate::heaps::Kind::CardTiles);
+}
+
+#[test]
+fn pressure_idle_cutoff_unmaps_at_half_second_only_when_over_budget() {
+    let t0 = 10_000_000;
+    // Below 500 ms: never queries pressure or expires.
+    let mut queried = false;
+    assert_eq!(idle_cutoff(t0 + 499_999, t0, || { queried = true; PRESSURE_IDLE_US }), None);
+    assert!(!queried);
+    // At 500 ms under pressure: expires.
+    assert_eq!(idle_cutoff(t0 + 500_000, t0, || idle_timeout_for(|| true)), Some(t0));
+    // At 500 ms calm: waits until 2 seconds.
+    assert_eq!(idle_cutoff(t0 + 500_000, t0, || idle_timeout_for(|| false)), None);
+    assert_eq!(idle_cutoff(t0 + 2_000_000, t0, || idle_timeout_for(|| false)), Some(t0));
 }
