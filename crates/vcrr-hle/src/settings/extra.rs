@@ -307,6 +307,9 @@ pub(super) fn current(s: &State, i: usize) -> usize {
         // (What shows now: F9 changes it too.)
         return vcrr_gpu::overlay::perf::size() as usize;
     }
+    if o.key == "depth_of_field" {
+        return usize::from(!super::dof_enabled());
+    }
     if fixed(i)
         && let Some(raw) = o.first.and_then(first_raw)
         && let Some(idx) = match_first_value(o, &raw)
@@ -528,6 +531,11 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         // Also at once, as Alt+Enter does.
         let now = vcrr_gpu::set_borderless(value == "borderless");
         println!("settings       menu: display_mode -> {}{}", name(o.values[to].1), if now { "" } else { " at the next start" });
+        return;
+    }
+    if o.key == "depth_of_field" {
+        super::set_dof_enabled(value == "on");
+        println!("settings       menu: depth_of_field -> {}", name(o.values[to].1));
         return;
     }
     if o.key == "ds_trigger_strength" {

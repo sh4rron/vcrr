@@ -190,6 +190,14 @@ fn host_profile() -> &'static [u8; 32] {
             u8::from(vcrr_shader::emit::heap_first_lane()),
             u8::from(vcrr_shader::emit::bvh_fences_enabled()),
         ]);
+        if vcrr_shader::emit::host_is_amd() || vcrr_shader::emit::heap_first_lane() {
+            hash.update(b"amd-safe-v3");
+            hash.update(&[
+                u8::from(vcrr_shader::emit::host_is_rdna2()),
+                u8::from(vcrr_shader::emit::coherent_views_enabled()),
+                u8::from(vcrr_shader::emit::shader_d2()),
+            ]);
+        }
         // So are the switches a translation reads: without them here a
         // run with a translator switch set is served the translations an
         // earlier run of the same executable cached with the switch unset.

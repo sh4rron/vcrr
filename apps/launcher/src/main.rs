@@ -28,6 +28,7 @@ mod run;
 mod saves;
 mod settings;
 mod title;
+mod tray;
 mod update;
 
 use std::io::Write as _;
@@ -64,6 +65,10 @@ struct App {
     fetching: AtomicBool,
     /// The game runs.
     playing: AtomicBool,
+    /// True once the player chose Quit from the tray menu or triggered an update restart.
+    quitting: AtomicBool,
+    /// Windows system tray icon + native toast/balloon notification handle.
+    tray: Mutex<Option<tray::Tray>>,
     /// Where the Community page says to report presence while the game runs.
     presence: Mutex<Option<presence::Config>>,
     /// How the last game ended, kept for the window made again after it (the window is closed
@@ -913,6 +918,7 @@ fn trim_working_set() {}
 /// Makes the window again (after a game), or brings it forward.
 fn show_window(handle: &AppHandle) {
     if let Some(w) = handle.get_webview_window("main") {
+        let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
         return;
@@ -921,8 +927,28 @@ fn show_window(handle: &AppHandle) {
     let data = handle.state::<Arc<App>>().places.data.join("webview");
     if let Some(config) = handle.config().app.windows.first()
         && let Ok(builder) = tauri::WebviewWindowBuilder::from_config(handle, config)
+        && let Ok(win) = builder.data_directory(data).additional_browser_args(WEBVIEW_ARGS).build()
     {
-        let _ = builder.data_directory(data).additional_browser_args(WEBVIEW_ARGS).build();
+        let h = handle.clone();
+        win.on_window_event(move |event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let app = h.state::<Arc<App>>();
+                if !app.quitting.load(Ordering::SeqCst)
+                    && !app.playing.load(Ordering::SeqCst)
+                    && app.settings().close_to_tray
+                {
+                    api.prevent_close();
+                    if let Some(w) = h.get_webview_window("main") {
+                        let _ = w.hide();
+                    }
+                    trim_working_set();
+                } else if !app.playing.load(Ordering::SeqCst)
+                    && let Some(t) = app.tray.lock().unwrap().as_ref()
+                {
+                    t.remove();
+                }
+            }
+        });
     }
 }
 
@@ -1042,6 +1068,34 @@ fn start_game(handle: AppHandle, app: Arc<App>) -> Res<()> {
         show_window(&handle);
     });
     Ok(())
+}
+
+/// Native Windows notification for Community replies and @mentions (skipped while playing or
+/// while the player is already looking at that room in a focused window).
+#[tauri::command]
+fn notify_chat(
+    handle: AppHandle,
+    app: State<'_, Arc<App>>,
+    title: String,
+    body: String,
+    room: String,
+    active_room: bool,
+) {
+    if app.playing.load(Ordering::SeqCst) {
+        return;
+    }
+    if active_room
+        && handle.get_webview_window("main").is_some_and(|w| {
+            w.is_visible().unwrap_or(false)
+                && w.is_focused().unwrap_or(false)
+                && !w.is_minimized().unwrap_or(false)
+        })
+    {
+        return;
+    }
+    if let Some(t) = app.tray.lock().unwrap().as_ref() {
+        t.notify(&title, &body, Some(room));
+    }
 }
 
 /// The Community page's sign-in, for presence while the game runs (none when signed out).
@@ -1190,6 +1244,11 @@ async fn rollback(handle: AppHandle, app: State<'_, Arc<App>>, tag: String) -> R
 }
 
 fn restart(handle: &AppHandle) {
+    let app = handle.state::<Arc<App>>();
+    app.quitting.store(true, Ordering::SeqCst);
+    if let Some(t) = app.tray.lock().unwrap().as_ref() {
+        t.remove();
+    }
     if let Ok(me) = std::env::current_exe() {
         let _ = std::process::Command::new(me).args(std::env::args_os().skip(1)).spawn();
     }
@@ -1284,6 +1343,8 @@ fn main() {
         prepare_paused: AtomicBool::new(false),
         fetching: AtomicBool::new(false),
         playing: AtomicBool::new(false),
+        quitting: AtomicBool::new(false),
+        tray: Mutex::new(None),
         presence: Mutex::new(None),
         game_end: Mutex::new(None),
     });
@@ -1299,7 +1360,28 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(app)
         .setup(|app| {
-            show_window(app.handle());
+            let handle = app.handle().clone();
+            let open_h = handle.clone();
+            let quit_h = handle.clone();
+            let icon = tray::Tray::start(
+                move |room| {
+                    let state = open_h.state::<Arc<App>>();
+                    if state.playing.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    show_window(&open_h);
+                    if let Some(room) = room {
+                        let _ = open_h.emit("community-open", json!({ "room": room }));
+                    }
+                },
+                move || {
+                    let state = quit_h.state::<Arc<App>>();
+                    state.quitting.store(true, Ordering::SeqCst);
+                    quit_h.exit(0);
+                },
+            );
+            *handle.state::<Arc<App>>().tray.lock().unwrap() = icon;
+            show_window(&handle);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1325,6 +1407,7 @@ fn main() {
             get_fg,
             set_fg,
             presence_config,
+            notify_chat,
             spotify_now,
             checks,
             open,
@@ -1351,10 +1434,18 @@ fn main() {
         .expect("the launcher could not start")
         .run(|handle, event| {
             // The window closes while the game runs; the launcher stays to wait on the game.
-            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event
-                && handle.state::<Arc<App>>().playing.load(Ordering::SeqCst)
-            {
-                api.prevent_exit();
+            match event {
+                tauri::RunEvent::ExitRequested { code: None, api, .. } => {
+                    if handle.state::<Arc<App>>().playing.load(Ordering::SeqCst) {
+                        api.prevent_exit();
+                    }
+                }
+                tauri::RunEvent::Exit => {
+                    if let Some(t) = handle.state::<Arc<App>>().tray.lock().unwrap().as_ref() {
+                        t.remove();
+                    }
+                }
+                _ => {}
             }
         });
 }

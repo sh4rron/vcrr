@@ -672,6 +672,19 @@ const UNCAPPED_VIEWS: u32 = 1 << 21;
 /// the world: a compute program read view slot 16,777,088 (0xffff80) of a
 /// heap of 1,507,328, past its end. Unclamped, that index is undefined on
 /// any host.
+fn views_for_host(is_amd: bool, uncapped_env: Option<&str>, missing_wide: usize, uncapped_fits: bool) -> u32 {
+    let allow_uncapped = if is_amd {
+        uncapped_env.is_some_and(|v| v.trim() == "1")
+    } else {
+        true
+    };
+    if allow_uncapped && missing_wide == 0 && uncapped_fits {
+        UNCAPPED_VIEWS
+    } else {
+        PORTABLE_VIEWS
+    }
+}
+
 pub(crate) fn probe_view_limit() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -689,12 +702,16 @@ pub(crate) fn probe_view_limit() {
             };
             made.is_ok()
         };
+        // Default to PORTABLE_VIEWS (1,000,000) on AMD unless VCRR_UNCAPPED_VIEWS=1:
+        // amdxc64 has crashed/faulted on larger view heaps and replacement shaders target 1M slots.
         let missing_wide_variants = crate::shader_replace::missing_wide_variants();
-        let views = if missing_wide_variants == 0 && fits(UNCAPPED_VIEWS) {
-            UNCAPPED_VIEWS
-        } else {
-            PORTABLE_VIEWS
-        };
+        let uncapped_env = std::env::var("VCRR_UNCAPPED_VIEWS").ok();
+        let views = views_for_host(
+            host.is_amd(),
+            uncapped_env.as_deref(),
+            missing_wide_variants,
+            fits(UNCAPPED_VIEWS),
+        );
         tracing::info!(
             views,
             missing_wide_variants,
@@ -7044,5 +7061,16 @@ mod buffer_bitsets_tests {
         assert!(!bits.mark_changed_if_buffer(64));
         assert!(bits.mark_changed_if_buffer(9999));
         assert_eq!(bits.take_changes(), vec![9999]);
+    }
+
+    #[test]
+    fn views_for_host_caps_amd_at_portable_unless_opted_in() {
+        use super::{PORTABLE_VIEWS, UNCAPPED_VIEWS, views_for_host};
+        assert_eq!(views_for_host(true, None, 0, true), PORTABLE_VIEWS);
+        assert_eq!(views_for_host(true, Some("0"), 0, true), PORTABLE_VIEWS);
+        assert_eq!(views_for_host(true, Some("1"), 0, true), UNCAPPED_VIEWS);
+        assert_eq!(views_for_host(true, Some("1"), 1, true), PORTABLE_VIEWS);
+        assert_eq!(views_for_host(false, None, 0, false), PORTABLE_VIEWS);
+        assert_eq!(views_for_host(false, None, 0, true), UNCAPPED_VIEWS);
     }
 }

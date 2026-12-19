@@ -815,6 +815,7 @@ function renderSettings() {
   const sw = (id, on, fn) => { const b = $(id); b.setAttribute('aria-checked', on ? 'true' : 'false'); b.onclick = () => fn(!on); };
   sw('sw-safer', s.safer, async on => { S.settings = await invoke('set_safer', { on }); renderSettings(); renderHome(); });
   sw('sw-intro', s.intro, async on => { await saveSettings({ intro: on }); renderSettings(); });
+  sw('sw-tray', s.close_to_tray !== false, async on => { await saveSettings({ close_to_tray: on }); renderSettings(); });
   seg($('seg-theme'), [['system', t('th.system')], ['light', t('th.light')], ['dark', t('th.dark')]], s.theme || 'dark', async v => {
     await saveSettings({ theme: v }); applyTheme(); renderSettings();
   });
@@ -1038,6 +1039,12 @@ async function start() {
   }
   const ended = await invoke('game_end');
   if (ended && S.settings.wizard_done) gameEnded(ended);
+  listen('community-open', p => {
+    if (!S.settings || !S.settings.wizard_done) return;
+    if ($('app').dataset.mode !== 'main') showMain('community');
+    else nav('community');
+    if (window.Community && Community.openRoom && p && p.room) Community.openRoom(p.room);
+  });
   setTimeout(() => checkUpdate(true), 1200);
 }
 start();

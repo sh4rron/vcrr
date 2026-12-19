@@ -12,16 +12,61 @@ const CM_KEY = 'vcrr.community';
 
 // ---------- pure helpers (also loaded by the tests under Node) ----------
 
-/** Escaped text with its http(s) links as anchors the tab opens in the browser. */
-function cmLinkify(text, escape) {
+const CM_MENTION_RE = /(^|[^A-Za-z0-9_-])@([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/g;
+
+/** Unique lowercase logins mentioned via @username (skips email addresses). */
+function cmMentions(text) {
+  const seen = new Set();
+  for (const m of String(text || '').matchAll(CM_MENTION_RE)) {
+    seen.add(m[2].toLowerCase());
+  }
+  return [...seen];
+}
+
+/** Whether `text` tags `meLogin` via @mention (case-insensitive). */
+function cmMentionsMe(text, meLogin) {
+  return !!meLogin && cmMentions(text).includes(String(meLogin).toLowerCase());
+}
+
+/** Active @mention token right before the cursor for composer autocomplete, or null. */
+function cmMentionQuery(value, cursor) {
+  const s = String(value || '');
+  const pos = cursor == null ? s.length : cursor;
+  const before = s.slice(0, pos);
+  const m = before.match(/(?:^|[\s(])@([A-Za-z0-9-]{0,39})$/);
+  if (!m) return null;
+  const start = before.length - m[1].length - 1;
+  return { start, end: before.length, query: m[1].toLowerCase() };
+}
+
+/** Escapes plain text and turns @mentions into clickable spans. */
+function cmHighlightMentions(text, escape, meLogin) {
+  const s = String(text);
+  const me = meLogin ? String(meLogin).toLowerCase() : '';
   let out = '';
   let last = 0;
-  for (const m of String(text).matchAll(/https?:\/\/[^\s<>"')]+/gi)) {
-    out += escape(text.slice(last, m.index));
+  for (const m of s.matchAll(CM_MENTION_RE)) {
+    const at = m.index + m[1].length;
+    const user = m[2];
+    out += escape(s.slice(last, at));
+    const cls = me && user.toLowerCase() === me ? 'cm-mention me' : 'cm-mention';
+    out += `<span class="${cls}" data-user="${escape(user)}">@${escape(user)}</span>`;
+    last = at + 1 + user.length;
+  }
+  return out + escape(s.slice(last));
+}
+
+/** Escaped text with http(s) links as anchors and @mentions as profile pills. */
+function cmLinkify(text, escape, meLogin) {
+  const s = String(text);
+  let out = '';
+  let last = 0;
+  for (const m of s.matchAll(/https?:\/\/[^\s<>"')]+/gi)) {
+    out += cmHighlightMentions(s.slice(last, m.index), escape, meLogin);
     out += `<a data-href="${escape(m[0])}">${escape(m[0])}</a>`;
     last = m.index + m[0].length;
   }
-  return out + escape(String(text).slice(last));
+  return out + cmHighlightMentions(s.slice(last), escape, meLogin);
 }
 
 /** A YouTube link's video id, for its thumbnail. */
@@ -40,14 +85,18 @@ function cmJoined(prev, m) {
   return !!prev && prev.author.id === m.author.id && m.at - prev.at < 5 * 60_000 && !m.reply;
 }
 
-if (typeof module !== 'undefined') module.exports = { cmLinkify, cmYoutubeId, cmJoined };
+if (typeof module !== 'undefined') {
+  module.exports = { cmLinkify, cmYoutubeId, cmJoined, cmMentions, cmMentionsMe, cmMentionQuery };
+}
 
 // ---------- the tab ----------
 if (typeof window !== 'undefined' && window.__TAURI__) (() => {
   const C = {
-    session: null, me: null, tab: 'chat', room: 'general', ws: null, retry: 0, retryTimer: null,
+    session: null, me: null, tab: 'chat', room: 'general',
+    socks: {}, retries: {}, retryTimers: {}, roomMsgs: {}, roomAuthors: {}, roomOnline: {},
+    knownUsers: new Map(), mentionState: null, mentionIdx: 0,
     msgs: [], unread: {}, reply: null, attach: [], formAttach: [], thread: null, shown: false, up: null,
-    presence: {}, spotify: true,
+    presence: {}, spotify: true, online: 0,
   };
   try { Object.assign(C, JSON.parse(localStorage.getItem(CM_KEY) || '{}')); } catch { /* fresh */ }
   const keep = () => {
@@ -134,13 +183,14 @@ if (typeof window !== 'undefined' && window.__TAURI__) (() => {
       if (r.session) {
         C.session = r.session; C.me = r.user; keep();
         closeSheet(); toast(t('cm.hello', r.user.login));
-        renderMe(); reconnect(); if (C.tab === 'threads') loadThreads();
+        renderMe(); resetAllSockets(); if (C.tab === 'threads') loadThreads();
         return;
       }
     }
   }
   function signOut() {
-    C.session = null; C.me = null; C.presence = {}; keep(); renderMe(); reconnect();
+    C.session = null; C.me = null; C.presence = {}; C.unread = {};
+    keep(); updateBadges(); renderMe(); resetAllSockets();
   }
   function renderMe() {
     const box = $('cm-me');
@@ -158,60 +208,162 @@ if (typeof window !== 'undefined' && window.__TAURI__) (() => {
   }
 
   // ---------- chat ----------
+  function rememberUser(a, at) {
+    if (!a || !a.login) return;
+    const key = a.login.toLowerCase();
+    const prev = C.knownUsers.get(key);
+    C.knownUsers.set(key, {
+      id: a.id, login: a.login, avatar: a.avatar || (prev && prev.avatar) || '',
+      role: a.role || (prev && prev.role) || '', at: Math.max(at || 0, prev ? prev.at : 0),
+    });
+  }
+  function recordAuthor(room, id, authorId) {
+    let map = C.roomAuthors[room];
+    if (!map) map = C.roomAuthors[room] = new Map();
+    map.set(id, authorId);
+    if (map.size > 300) {
+      const first = map.keys().next().value;
+      if (first !== undefined) map.delete(first);
+    }
+  }
+  function updateBadges() {
+    const total = CM_ROOMS.reduce((n, r) => n + (C.unread[r] || 0), 0);
+    const nav = $('nav-chat');
+    if (nav) {
+      nav.classList.toggle('hidden', total === 0);
+      nav.textContent = total > 99 ? '99+' : String(total);
+    }
+    if (C.shown && C.tab === 'chat') {
+      $$('#cm-rooms button').forEach(b => {
+        const dot = b.querySelector('i');
+        const has = !!C.unread[b.dataset.room];
+        if (has && !dot) b.insertAdjacentHTML('beforeend', '<i></i>');
+        else if (!has && dot) dot.remove();
+      });
+    }
+  }
+  function clearUnread(room) {
+    if (!C.unread[room]) return;
+    delete C.unread[room];
+    updateBadges();
+  }
+  function activeWs() { return C.socks[C.room] || null; }
   function renderRooms() {
     $('cm-rooms').innerHTML = CM_ROOMS.map(r => `<button data-room="${r}" class="${r === C.room ? 'on' : ''}">${icon('i-hash', 'ic sm')}<span>${esc(t('cm.room.' + r))}</span>${C.unread[r] ? '<i></i>' : ''}</button>`).join('');
-    $$('#cm-rooms button').forEach(b => b.onclick = () => { C.room = b.dataset.room; keep(); renderRooms(); reconnect(); });
+    $$('#cm-rooms button').forEach(b => b.onclick = () => switchRoom(b.dataset.room));
     $('cm-room-name').textContent = '# ' + t('cm.room.' + C.room);
     $('cm-topic').textContent = t('cm.topic.' + C.room);
     $('cm-topic').title = t('cm.topic.' + C.room);
+    $('cm-text').placeholder = C.me ? t('cm.say', C.room) : t('cm.read');
+  }
+  function switchRoom(room) {
+    if (!CM_ROOMS.includes(room)) return;
+    C.room = room;
+    C.reply = null;
+    closeMentions();
+    clearUnread(room);
+    keep();
+    renderRooms();
+    renderReply();
+    C.msgs = C.roomMsgs[room] || [];
+    C.online = C.roomOnline[room] || 0;
+    syncSockets();
+    renderMsgs(true);
   }
   function note(text) {
     $('cm-note').textContent = text || '';
     $('cm-note').classList.toggle('hidden', !text);
   }
-  function connect() {
-    if (!COMMUNITY_SERVER) return note(t('cm.soon'));
-    if (C.ws) return;
+  function desiredRooms() {
+    if (!COMMUNITY_SERVER) return [];
+    if (C.me && C.session) return CM_ROOMS;
+    if (C.shown && C.tab === 'chat' && !document.hidden) return [C.room];
+    return [];
+  }
+  function connectRoom(room) {
+    if (!COMMUNITY_SERVER || C.socks[room]) return;
+    clearTimeout(C.retryTimers[room]);
     const q = C.session ? '?token=' + encodeURIComponent(C.session) : '';
-    const ws = new WebSocket(COMMUNITY_SERVER.replace(/^http/, 'ws') + '/ws/' + C.room + q);
-    C.ws = ws;
-    ws.onopen = () => { C.retry = 0; note(''); };
-    ws.onmessage = e => { try { onEvent(JSON.parse(e.data)); } catch { /* malformed frame */ } };
+    const ws = new WebSocket(COMMUNITY_SERVER.replace(/^http/, 'ws') + '/ws/' + room + q);
+    C.socks[room] = ws;
+    ws.onopen = () => {
+      C.retries[room] = 0;
+      if (room === C.room && C.shown && C.tab === 'chat') note('');
+    };
+    ws.onmessage = e => { try { onEvent(room, JSON.parse(e.data)); } catch { /* malformed frame */ } };
     ws.onclose = () => {
-      if (C.ws !== ws) return;
-      C.ws = null;
-      if (!C.shown || C.tab !== 'chat') return;
-      note(t('cm.offline'));
-      const wait = Math.min(30_000, 1000 * 2 ** C.retry++);
-      C.retryTimer = setTimeout(connect, wait);
+      if (C.socks[room] !== ws) return;
+      delete C.socks[room];
+      if (!desiredRooms().includes(room)) return;
+      if (room === C.room && C.shown && C.tab === 'chat') note(t('cm.offline'));
+      const wait = Math.min(30_000, 1000 * 2 ** (C.retries[room] = (C.retries[room] || 0) + 1));
+      C.retryTimers[room] = setTimeout(() => { if (desiredRooms().includes(room)) connectRoom(room); }, wait);
     };
   }
-  function disconnect() {
-    clearTimeout(C.retryTimer);
-    if (C.ws) { const ws = C.ws; C.ws = null; ws.close(); }
+  function disconnectRoom(room) {
+    clearTimeout(C.retryTimers[room]);
+    delete C.retryTimers[room];
+    const ws = C.socks[room];
+    if (ws) { delete C.socks[room]; ws.close(); }
   }
-  function reconnect() {
-    disconnect();
-    C.msgs = []; C.reply = null; renderMsgs(); renderReply();
-    if (C.shown && C.tab === 'chat') connect();
+  function syncSockets() {
+    if (!COMMUNITY_SERVER) { if (C.shown) note(t('cm.soon')); return; }
+    const want = new Set(desiredRooms());
+    for (const r of Object.keys(C.socks)) {
+      if (!want.has(r)) disconnectRoom(r);
+    }
+    for (const r of want) connectRoom(r);
   }
-  function onEvent(e) {
+  function resetAllSockets() {
+    for (const r of Object.keys(C.socks)) disconnectRoom(r);
+    C.roomMsgs = {}; C.roomAuthors = {}; C.roomOnline = {};
+    C.msgs = []; C.reply = null; C.online = 0;
+    if (C.shown && C.tab === 'chat') { renderMsgs(); renderReply(); }
+    syncSockets();
+  }
+  function onEvent(room, e) {
+    const viewing = C.shown && C.tab === 'chat' && room === C.room;
     if (e.t === 'hello') {
-      C.msgs = e.history; C.online = e.online;
-      if (e.me && C.me) { C.me = { ...C.me, role: e.me.role }; keep(); renderMe(); }
-      renderMsgs(true);
+      C.roomMsgs[room] = e.history || [];
+      C.roomOnline[room] = e.online || 0;
+      for (const m of C.roomMsgs[room]) {
+        recordAuthor(room, m.id, m.author.id);
+        rememberUser(m.author, m.at);
+      }
+      if (e.me && C.me && e.me.role !== C.me.role) { C.me = { ...C.me, role: e.me.role }; keep(); renderMe(); }
+      if (viewing) { C.msgs = C.roomMsgs[room]; C.online = C.roomOnline[room]; renderMsgs(true); }
     } else if (e.t === 'msg') {
-      const stick = atBottom();
-      C.msgs.push(e);
-      if (C.msgs.length > 300) C.msgs.splice(0, C.msgs.length - 300);
-      renderMsgs(stick);
+      const stick = viewing && atBottom();
+      const list = C.roomMsgs[room] || (C.roomMsgs[room] = []);
+      list.push(e);
+      const cap = viewing ? 300 : 80;
+      if (list.length > cap) list.splice(0, list.length - cap);
+      recordAuthor(room, e.id, e.author.id);
+      rememberUser(e.author, e.at);
+      if (viewing) { C.msgs = list; renderMsgs(stick); }
+      if (C.me && e.author.id !== C.me.id) {
+        const isReply = !!(e.reply && C.roomAuthors[room] && C.roomAuthors[room].get(e.reply) === C.me.id);
+        const isMention = cmMentionsMe(e.text, C.me.login);
+        if (isReply || isMention) {
+          if (!viewing || document.hidden) {
+            C.unread[room] = (C.unread[room] || 0) + 1;
+            updateBadges();
+          }
+          const title = t(isReply ? 'cm.notif.reply' : 'cm.notif.mention', e.author.login, t('cm.room.' + room));
+          const body = (e.text || '').trim().slice(0, 180) || (e.media && e.media.length ? t('cm.notif.media') : '');
+          invoke('notify_chat', { title, body, room, activeRoom: viewing }).catch(() => {});
+        }
+      }
     } else if (e.t === 'deleted') {
-      C.msgs = C.msgs.filter(m => m.id !== e.id); renderMsgs();
+      if (C.roomMsgs[room]) C.roomMsgs[room] = C.roomMsgs[room].filter(m => m.id !== e.id);
+      if (viewing) { C.msgs = C.roomMsgs[room] || []; renderMsgs(); }
     } else if (e.t === 'refused' || e.t === 'error') {
-      toast(refusal(e.t === 'refused' ? { error: 'automod', ...e } : e));
+      if (viewing) toast(refusal(e.t === 'refused' ? { error: 'automod', ...e } : e));
     } else if (e.t === 'you') {
-      if (e.ban_until > Date.now()) toast(t('am.banned', when(e.ban_until)));
-      else if (e.mute_until > Date.now()) toast(t('am.muted', clock(e.mute_until)));
+      if (room === C.room || viewing) {
+        if (e.ban_until > Date.now()) toast(t('am.banned', when(e.ban_until)));
+        else if (e.mute_until > Date.now()) toast(t('am.muted', clock(e.mute_until)));
+      }
     }
   }
   const atBottom = () => { const b = $('cm-msgs'); return b.scrollHeight - b.scrollTop - b.clientHeight < 80; };
@@ -233,17 +385,19 @@ if (typeof window !== 'undefined' && window.__TAURI__) (() => {
     const joined = cmJoined(prev, m);
     const quoted = m.reply && C.msgs.find(x => x.id === m.reply);
     const mine = C.me && (m.author.id === C.me.id || C.me.role === 'owner' || C.me.role === 'mod');
-    return `<div class="cm-m${joined ? ' cont' : ''}" data-id="${m.id}">${avatar(m.author)}
+    const ping = C.me && m.author.id !== C.me.id && ((quoted && quoted.author.id === C.me.id) || cmMentionsMe(m.text, C.me.login));
+    return `<div class="cm-m${joined ? ' cont' : ''}${ping ? ' cm-ping' : ''}" data-id="${m.id}">${avatar(m.author)}
       <div class="cm-who">${name(m.author)}${role(m.author)}${game(m.author)}<time>${esc(clock(m.at))}</time></div>
       ${quoted ? `<div class="cm-quote">↪ ${esc(quoted.author.login)}: ${esc(quoted.text.slice(0, 120))}</div>` : ''}
-      ${m.text ? `<div class="cm-body">${cmLinkify(m.text, esc)}</div>` : ''}
+      ${m.text ? `<div class="cm-body">${cmLinkify(m.text, esc, C.me && C.me.login)}</div>` : ''}
       ${mediaHtml(m.media)}${(m.previews || []).map(previewHtml).join('')}
       <div class="cm-tools">${C.me ? `<button data-reply="${m.id}">${esc(t('cm.reply'))}</button>` : ''}${mine ? `<button data-del="${m.id}">${esc(t('cm.delete'))}</button>` : ''}</div></div>`;
   }
   function renderMsgs(scroll) {
     const box = $('cm-msgs');
-    $('cm-online').textContent = C.ws && C.online ? t('cm.online', C.online) : '';
-    if (!C.msgs.length) { box.innerHTML = `<div class="cm-sys">${esc(!COMMUNITY_SERVER ? t('cm.soon') : C.ws ? t('cm.empty') : t('cm.loading'))}</div>`; return; }
+    const ws = activeWs();
+    $('cm-online').textContent = ws && C.online ? t('cm.online', C.online) : '';
+    if (!C.msgs.length) { box.innerHTML = `<div class="cm-sys">${esc(!COMMUNITY_SERVER ? t('cm.soon') : ws ? t('cm.empty') : t('cm.loading'))}</div>`; return; }
     box.innerHTML = C.msgs.map((m, i) => msgHtml(m, C.msgs[i - 1])).join('');
     if (scroll) box.scrollTop = box.scrollHeight;
   }
@@ -260,13 +414,62 @@ if (typeof window !== 'undefined' && window.__TAURI__) (() => {
     $('cm-gifs').classList.add('hidden');
     $('cm-gif-grid').innerHTML = '';
   }
+  function closeMentions() {
+    C.mentionState = null;
+    C.mentionIdx = 0;
+    const box = $('cm-mentions');
+    if (box) { box.classList.add('hidden'); box.innerHTML = ''; }
+  }
+  function mentionCandidates(q) {
+    const self = C.me ? C.me.login.toLowerCase() : '';
+    const all = [...C.knownUsers.values()].filter(u => u.login.toLowerCase() !== self);
+    const hits = q ? all.filter(u => u.login.toLowerCase().includes(q)) : all;
+    hits.sort((a, b) => {
+      if (q) {
+        const ap = a.login.toLowerCase().startsWith(q) ? 0 : 1;
+        const bp = b.login.toLowerCase().startsWith(q) ? 0 : 1;
+        if (ap !== bp) return ap - bp;
+      }
+      return (b.at || 0) - (a.at || 0);
+    });
+    return hits.slice(0, 6);
+  }
+  function applyMention(login) {
+    const st = C.mentionState;
+    if (!st) return;
+    const x = $('cm-text');
+    const insert = '@' + login + ' ';
+    x.value = x.value.slice(0, st.start) + insert + x.value.slice(st.end);
+    const pos = st.start + insert.length;
+    x.setSelectionRange(pos, pos);
+    closeMentions();
+    growText();
+    x.focus();
+  }
+  function updateMentions() {
+    if (!C.me) return closeMentions();
+    const x = $('cm-text');
+    const st = cmMentionQuery(x.value, x.selectionStart);
+    if (!st) return closeMentions();
+    const list = mentionCandidates(st.query);
+    if (!list.length) return closeMentions();
+    C.mentionState = { ...st, list };
+    if (C.mentionIdx >= list.length) C.mentionIdx = 0;
+    const box = $('cm-mentions');
+    box.innerHTML = list.map((u, i) => `<button type="button" role="option" class="${i === C.mentionIdx ? 'on' : ''}" data-pick-mention="${esc(u.login)}">${avatar(u, 'cm-av sm')}<b>@${esc(u.login)}</b>${role(u)}</button>`).join('');
+    box.classList.remove('hidden');
+    box.querySelectorAll('[data-pick-mention]').forEach(b => {
+      b.onmousedown = ev => { ev.preventDefault(); applyMention(b.dataset.pickMention); };
+    });
+  }
   function send() {
     const text = $('cm-text').value;
     if (!C.me) return signIn();
     if (!text.trim() && !C.attach.length) return;
-    if (!C.ws || C.ws.readyState !== 1) return toast(t('cm.offline'));
-    C.ws.send(JSON.stringify({ t: 'say', text, media: C.attach.map(a => a.id), reply: C.reply }));
-    $('cm-text').value = ''; growText();
+    const ws = activeWs();
+    if (!ws || ws.readyState !== 1) return toast(t('cm.offline'));
+    ws.send(JSON.stringify({ t: 'say', text, media: C.attach.map(a => a.id), reply: C.reply }));
+    $('cm-text').value = ''; closeMentions(); growText();
     freeAttach(C.attach); C.reply = null; renderAttach('cm-attach', C.attach); renderReply();
   }
   function growText() {
@@ -339,7 +542,8 @@ if (typeof window !== 'undefined' && window.__TAURI__) (() => {
       const r = await api('/api/gifs?q=' + encodeURIComponent(q || ''));
       grid.innerHTML = r.gifs.map(g => `<img src="${esc(g.preview)}" data-gif="${esc(g.url)}" loading="lazy" alt="">`).join('') || `<div class="cm-sys">${esc(t('cm.nogif'))}</div>`;
       grid.querySelectorAll('[data-gif]').forEach(img => img.onclick = () => {
-        if (C.ws && C.ws.readyState === 1) C.ws.send(JSON.stringify({ t: 'say', text: '', media: ['gif:' + img.dataset.gif], reply: C.reply }));
+        const ws = activeWs();
+        if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'say', text: '', media: ['gif:' + img.dataset.gif], reply: C.reply }));
         closeGifs();
       });
     } catch { grid.innerHTML = `<div class="cm-sys">${esc(t('cm.nogif'))}</div>`; }
@@ -381,7 +585,7 @@ if (typeof window !== 'undefined' && window.__TAURI__) (() => {
       <div class="cm-who">${avatar(p.author, 'cm-av sm')}${name(p.author)}${role(p.author)}${game(p.author)}<time>${esc(when(p.created))}</time>
       ${mod ? `<button class="link" data-mod-hide="${target}" data-hidden="${p.hidden ? 1 : 0}">${esc(t(p.hidden ? 'cm.mod.unhide' : 'cm.mod.hide'))}</button>` : ''}</div>
       ${op ? `<span class="cm-tag ${th.tag}">${esc(t('cm.tag.' + th.tag))}</span><h2>${esc(th.title)}</h2>` : ''}
-      <div class="cm-body">${cmLinkify(p.body, esc)}</div>${mediaHtml(p.media)}
+      <div class="cm-body">${cmLinkify(p.body, esc, C.me && C.me.login)}</div>${mediaHtml(p.media)}
       ${reactsHtml(target, p.reactions)}</div>`;
     box.innerHTML = `<button class="link" id="cm-back">← ${esc(t('cm.back'))}</button>
       ${post(th, 't' + th.id, true)}${r.replies.map(p => post(p, 'r' + p.id)).join('')}
@@ -456,7 +660,17 @@ if (typeof window !== 'undefined' && window.__TAURI__) (() => {
     $$('#cm-tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
     ['chat', 'threads', 'mod'].forEach(x => $('cm-' + x).classList.toggle('on', x === tab));
     note('');
-    if (tab === 'chat') { renderRooms(); connect(); } else disconnect();
+    if (tab === 'chat') {
+      clearUnread(C.room);
+      renderRooms();
+      C.msgs = C.roomMsgs[C.room] || [];
+      C.online = C.roomOnline[C.room] || 0;
+      syncSockets();
+      renderMsgs(true);
+    } else {
+      closeMentions();
+      syncSockets();
+    }
     if (tab === 'threads') loadThreads();
     if (tab === 'mod') renderMod();
   }
@@ -474,7 +688,7 @@ if (typeof window !== 'undefined' && window.__TAURI__) (() => {
       return document.body.append(v);
     }
     if (x.dataset.reply) { C.reply = Number(x.dataset.reply); renderReply(); return $('cm-text').focus(); }
-    if (x.dataset.del) return C.ws && C.ws.send(JSON.stringify({ t: 'delete', id: Number(x.dataset.del) }));
+    if (x.dataset.del) { const ws = activeWs(); return ws && ws.send(JSON.stringify({ t: 'delete', id: Number(x.dataset.del) })); }
     if (x.dataset.thread) return openThread(Number(x.dataset.thread));
     if (x.dataset.emoji) {
       if (!C.me) return signIn();
@@ -493,8 +707,19 @@ if (typeof window !== 'undefined' && window.__TAURI__) (() => {
     }
   });
   $('cm-send').onclick = send;
-  $('cm-text').addEventListener('input', growText);
-  $('cm-text').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+  $('cm-text').addEventListener('input', () => { growText(); updateMentions(); });
+  $('cm-text').addEventListener('click', updateMentions);
+  $('cm-text').addEventListener('blur', () => setTimeout(closeMentions, 120));
+  $('cm-text').addEventListener('keydown', e => {
+    if (C.mentionState && C.mentionState.list.length) {
+      const n = C.mentionState.list.length;
+      if (e.key === 'ArrowDown') { e.preventDefault(); C.mentionIdx = (C.mentionIdx + 1) % n; updateMentions(); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); C.mentionIdx = (C.mentionIdx - 1 + n) % n; updateMentions(); return; }
+      if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); applyMention(C.mentionState.list[C.mentionIdx].login); return; }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMentions(); return; }
+    }
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+  });
   $('cm-text').addEventListener('paste', async e => {
     const f = [...(e.clipboardData ? e.clipboardData.files : [])].find(x => x.type.startsWith('image/'));
     if (!f) return;
@@ -582,13 +807,20 @@ if (typeof window !== 'undefined' && window.__TAURI__) (() => {
   }
 
   window.Community = {
-    /** The tab shown or left: the socket lives only while it is shown. */
+    /** Opens a specific chat room (for example after clicking a reply/@mention notification). */
+    openRoom(room) {
+      if (CM_ROOMS.includes(room)) C.room = room;
+      C.tab = 'chat';
+      if (C.shown) setTab('chat');
+    },
+    /** The tab shown or left: signed-in players keep light hibernating sockets for alerts; DOM still clears on leave. */
     show(on) {
       C.shown = on;
       $('content').classList.toggle('full', on);
       if (!on) {
-        disconnect();
         closeGifs();
+        closeMentions();
+        syncSockets();
         C.msgs = [];
         $('cm-msgs').innerHTML = '';
         $('cm-list').innerHTML = '';
@@ -603,7 +835,12 @@ if (typeof window !== 'undefined' && window.__TAURI__) (() => {
     },
   };
   document.addEventListener('visibilitychange', () => {
-    if (!C.shown || C.tab !== 'chat') return;
-    if (document.hidden) disconnect(); else connect();
+    if (!document.hidden && C.shown && C.tab === 'chat') clearUnread(C.room);
+    syncSockets();
   });
+  window.addEventListener('focus', () => {
+    if (C.shown && C.tab === 'chat') clearUnread(C.room);
+  });
+  // Signed-in players keep quiet background room sockets so reply/@mention alerts work from the tray.
+  syncSockets();
 })();

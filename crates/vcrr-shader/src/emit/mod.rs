@@ -139,8 +139,8 @@ pub use interphigh::{
 pub use meshexact::{MeshExact, mesh_exact, mesh_exact_setting, summary as mesh_exact_summary};
 pub use lower::{
     host_float_bits,
-    bvh_fences_enabled, heap_first_lane, host_is_amd, host_nvidia, host_uses_wave32, set_host_amd, set_host_max_wave,
-    set_host_nvidia,
+    bvh_fences_enabled, coherent_views_enabled, heap_first_lane, host_is_amd, host_is_rdna2, host_nvidia, host_uses_wave32,
+    rdna2_device, set_host_amd, set_host_max_wave, set_host_nvidia, set_host_rdna2,
 };
 pub use rect::rect_list_gs;
 pub use shader::{
@@ -390,16 +390,19 @@ pub fn sink_lca() -> bool {
 }
 
 /// Whether exact D2 DXIL lifting passes (`BARRIER`, `LDSRANGE`, `WAVESPLIT`,
-/// `DESCHOIST`, `MEMFENCE` in `bitcode::d2`) run (`VCRR_SHADER_D2`, default ON;
-/// `0` disables).
-pub(crate) fn shader_d2() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        !matches!(
-            std::env::var("VCRR_SHADER_D2").ok().as_deref().map(str::trim),
-            Some("0" | "false" | "off" | "no")
-        )
-    })
+/// `DESCHOIST`, `MEMFENCE` in `bitcode::d2`) run (`VCRR_SHADER_D2`, default ON on
+/// NVIDIA/Intel and OFF on AMD; `0`/`1` overrides).
+pub fn shader_d2() -> bool {
+    static OVERRIDE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let ov = *OVERRIDE.get_or_init(|| {
+        let raw = std::env::var("VCRR_SHADER_D2").ok();
+        match raw.as_deref().map(str::trim) {
+            Some(v) if v.eq_ignore_ascii_case("1") || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes") => Some(true),
+            Some(v) if v.eq_ignore_ascii_case("0") || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no") => Some(false),
+            _ => None,
+        }
+    });
+    ov.unwrap_or_else(|| !lower::host_is_amd())
 }
 
 /// `VCRR_SHADER_OPT`'s value; every pass when it is unset or
@@ -703,12 +706,14 @@ pub fn differs_by_diagnostics(container: &[u8]) -> bool {
 }
 
 /// Pixel programs translated with killed lanes leaving at the kill (`without_live_quads`)
-/// on AMD GPUs when `VCRR_NO_LIVE_QUADS` is unset or `default`: these three shaders trigger
+/// on AMD GPUs when `VCRR_NO_LIVE_QUADS` is unset or `default`: these shaders trigger
 /// world-entry `DXGI_ERROR_DEVICE_HUNG` (`0x887A0006`) on AMD RDNA drivers when killed lanes
 /// stay live in the quad (kept sorted for binary search).
-const DEFAULT_NO_LIVE_QUADS: [u64; 3] = [
+const DEFAULT_NO_LIVE_QUADS: [u64; 5] = [
+    0x35df_f737_5942_8365,
     0x43fc_2af1_f709_20f1,
     0x59b1_ba49_4f18_c894,
+    0xb375_6505_5f2f_7d3b,
     0xc10e_7d95_d826_6d2a,
 ];
 
@@ -2994,7 +2999,7 @@ mod no_live_quads_tests {
             assert!(parsed.key(false).is_none());
             assert_eq!(
                 parsed.key(true).as_deref(),
-                Some("43fc2af1f70920f1,59b1ba494f18c894,c10e7d95d8266d2a")
+                Some("35dff73759428365,43fc2af1f70920f1,59b1ba494f18c894,b37565055f2f7d3b,c10e7d95d8266d2a")
             );
         }
     }

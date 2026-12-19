@@ -1772,7 +1772,7 @@ impl Wait {
     /// D3D12 refuses another (the list does not close; vkd3d-proton takes
     /// it), so such a wait names what follows by its sync.
     fn global(self) -> Global {
-        let scoped = crate::perf_flags::deep_barriers();
+        let scoped = deep_barriers_for_host();
         let buffer_sync = SYNC_INDEX_INPUT
             | SYNC_ALL_SHADING
             | SYNC_COPY
@@ -2427,7 +2427,7 @@ fn flush_dispatch_slow(list: &HostList, resource_free: bool) {
                 p.globals.push(g);
             }
         }
-        if crate::perf_flags::deep_barriers() && (!p.globals.is_empty() || !p.textures.is_empty()) {
+        if deep_barriers_for_host() && (!p.globals.is_empty() || !p.textures.is_empty()) {
             let pb = &mut *p;
             let (n, deferred, deferred_common) = narrow_sync_after_for_dispatch(&mut pb.globals, &mut pb.textures);
             if n > 0 {
@@ -2901,7 +2901,7 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         #[cfg(feature = "diagnostics")]
         stated(list, read);
         let has_zeros = !read.zeroed.is_empty() || !read.copied.is_empty();
-        let refine = crate::perf_flags::deep_barriers() && !has_zeros;
+        let refine = deep_barriers_for_host() && !has_zeros;
         capture_prior_before_stated(list, read);
         let base_idx = list.stated_all(&read.copies, &read.textures, &read.says, refine);
         // If any depth out-twin (`twin -> depth`, `!t.0`) is about to copy or run
@@ -3009,6 +3009,11 @@ pub(crate) fn discard_zero_mode() -> DiscardZeroMode {
     })
 }
 
+#[inline]
+fn deep_barriers_for_host() -> bool {
+    crate::perf_flags::deep_barriers() && !crate::host::host_is_amd()
+}
+
 fn parse_s3_fast_clear(raw: Option<&str>) -> bool {
     !matches!(
         raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
@@ -3017,12 +3022,21 @@ fn parse_s3_fast_clear(raw: Option<&str>) -> bool {
 }
 
 /// Runtime A/B toggle for S3 hardware ROP fast-clear + `KnownZero` birth
-/// elision (`VCRR_S3_FAST_CLEAR`, default `true`, disabled on `0`/`off`/`false`/`no`).
+/// elision (`VCRR_S3_FAST_CLEAR`, default `true` on NVIDIA/Intel and `false` on AMD).
 pub(crate) fn s3_fast_clear_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        let enabled = parse_s3_fast_clear(std::env::var("VCRR_S3_FAST_CLEAR").ok().as_deref());
-        tracing::info!(enabled, "barriers: S3 ROP fast-clear + KnownZero mode (VCRR_S3_FAST_CLEAR)");
+        let default = !crate::host::host_is_amd();
+        let enabled = match std::env::var("VCRR_S3_FAST_CLEAR")
+            .ok()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("1" | "on" | "true" | "yes") => true,
+            Some("0" | "off" | "false" | "no") => false,
+            _ => default,
+        };
+        tracing::info!(enabled, amd = !default, "barriers: S3 ROP fast-clear + KnownZero mode (VCRR_S3_FAST_CLEAR)");
         enabled
     })
 }

@@ -2658,12 +2658,18 @@ fn create() -> windows::core::Result<Host> {
         vcrr_shader::emit::set_host_nvidia_windows(vendor_id == Some(0x10de) && native);
         // AMD GPUs have native -0 < +0 `v_max_f32`/`v_min_f32` and exact RTZ `legacyF32ToF16`.
         let is_amd = vendor_id == Some(AMD_VENDOR_ID);
+        let device_id = adapter.as_ref().and_then(|a| a.GetDesc1().ok()).map(|d| d.DeviceId);
+        let is_rdna2 = is_amd && device_id.is_some_and(vcrr_shader::emit::rdna2_device);
         vcrr_shader::emit::set_host_amd(is_amd);
+        vcrr_shader::emit::set_host_rdna2(is_rdna2);
         if is_amd {
             tracing::info!(
                 bvh_fences = vcrr_shader::emit::bvh_fences_enabled(),
+                coherent_views = vcrr_shader::emit::coherent_views_enabled(),
                 heap_first_lane = vcrr_shader::emit::heap_first_lane(),
-                "host device: AMD GPU workarounds active (VCRR_BVH_FENCES, VCRR_HEAP_FIRST_LANE)"
+                shader_d2 = vcrr_shader::emit::shader_d2(),
+                rdna2 = is_rdna2,
+                "host device: AMD GPU workarounds active (VCRR_BVH_FENCES, VCRR_COHERENT_VIEWS, VCRR_HEAP_FIRST_LANE)"
             );
         }
         if let Some(programs) = vcrr_shader::emit::no_live_quads_key() {

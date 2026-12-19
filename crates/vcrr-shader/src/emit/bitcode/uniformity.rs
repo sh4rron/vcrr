@@ -361,6 +361,10 @@ impl Module {
                 oracle::sites(self, Scope::plain(), "uniform_at.rlf_sites", Level::Wave, &sites);
             }
         }
+        let keep_rlf = self.pixel && crate::emit::lower::heap_first_lane();
+        if keep_rlf {
+            return false;
+        }
         let mut base_memo = vec![None; n];
         let mut repl: Vec<Option<V>> = vec![None; n];
         let mut any = false;

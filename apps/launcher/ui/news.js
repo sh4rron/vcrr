@@ -2,6 +2,11 @@
 // them in their own language. The launcher opens this page once after an update.
 const NEWS = [
   {
+    v: 'v0.4.2',
+    added: ['wn.042.tray', 'wn.042.dof'],
+    fixed: ['wn.042.amd'],
+  },
+  {
     v: 'v0.4.1',
     added: [],
     fixed: ['wn.041.amdfsr'],

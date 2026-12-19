@@ -4,7 +4,6 @@
 
 /// `(switch, default)`, applied before anything reads them.
 pub(crate) const DEFAULTS: &[(&str, &str)] = &[
-    ("VCRR_RT_OWN_COMPACTION", "1"),
     ("VCRR_TABLE_MEMO", "1"),
     ("VCRR_BUDGET_ZERO_AT_CLOSE", "1"),
     ("VCRR_DEEP_BARRIERS", "1"),
@@ -25,10 +24,8 @@ pub(crate) const DEFAULTS: &[(&str, &str)] = &[
     ("VCRR_KEEP_DRAWN_PIPELINES", "1"),
     ("VCRR_KEEP_LASTING_PIPELINES", "0"),
     ("VCRR_SHADER_DENSE_USER_DATA", "1"),
-    ("VCRR_S3_FAST_CLEAR", "1"),
     ("VCRR_V2_DESC_FAST", "1"),
     ("VCRR_V2_BIND_DEDUP", "1"),
-    ("VCRR_V2_NARROW_RT_BARRIERS", "1"),
     ("VCRR_V2_ALLOC_RECYCLE", "1"),
     ("VCRR_JOINWAKE_5DF640", "1"),
     ("VCRR_JOIN_WAKE", "1"),
@@ -70,7 +67,6 @@ pub(crate) const DEFAULTS: &[(&str, &str)] = &[
     ("VCRR_DESC_READ_YIELD", "1"),
     ("VCRR_TTAS_SPIN_CAP", "1024"),
     ("VCRR_FLM3", "1"),
-    ("VCRR_SHADER_D2", "1"),
     ("VCRR_W32_PRESSURE_HOIST", "1"),
     ("VCRR_SWAPCHAIN_BUFFERS", "3"),
     ("VCRR_HELD_LATELY_64", "1"),

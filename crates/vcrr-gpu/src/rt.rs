@@ -4377,7 +4377,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             compact_ranges.push((pool_gpu.saturating_add(f.at), pool_gpu.saturating_add(f.at + f.len.max(1))));
             compact_ranges.push((pool_gpu.saturating_add(r.at), pool_gpu.saturating_add(r.at + r.len.max(1))));
         }
-        let compact_parallel = crate::perf_flags::rt_parallel_blas();
+        let compact_parallel = rt_parallel_blas_for_host();
         let compact_overlap = if compact_parallel {
             crate::barriers::prepare_blas_batch(l, &compact_ranges, top).is_overlap()
         } else {
@@ -5589,7 +5589,7 @@ fn prepare_job_build_barriers(
 ) -> (bool, bool, bool) {
     // Loom C66/C67A: unlock parallel RT overlap for disjoint pure-BLAS and pure-TLAS
     // batches whenever no GPU `CopyBufferRegion` from `post.resource` runs.
-    let parallel_mode = crate::perf_flags::rt_parallel_blas();
+    let parallel_mode = rt_parallel_blas_for_host();
     let has_gpu_post_copy = post.is_some()
         && descs.iter().any(|(_, k, slot)| {
             slot.is_some()
@@ -7112,6 +7112,27 @@ fn give_sizes(
 /// Shading stages to wait on before a parallel RT build/compaction: `ALL_SHADING`
 /// on `DIRECT` lists (covering preceding graphics-stage UAV writers as legacy
 /// `uav_barrier()` did) and `COMPUTE_SHADING` on `COMPUTE`-only lists.
+/// Whether parallel BLAS/TLAS Enhanced Barriers & deferred RT post-barriers run:
+/// defaults ON on NVIDIA/Intel and OFF on AMD (uses legacy UAV ResourceBarriers on AMD)
+/// unless `VCRR_RT_PARALLEL_BLAS` is explicitly set in the environment.
+#[inline]
+fn rt_parallel_blas_for_host() -> bool {
+    if std::env::var_os("VCRR_RT_PARALLEL_BLAS").is_some() {
+        crate::perf_flags::rt_parallel_blas()
+    } else {
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        let amd = crate::host::host_is_amd();
+        if amd {
+            LOGGED.call_once(|| {
+                tracing::info!(on = false, amd = true, "perf: parallel BLAS/TLAS batches & deferred RT barriers (VCRR_RT_PARALLEL_BLAS)");
+            });
+            false
+        } else {
+            crate::perf_flags::rt_parallel_blas()
+        }
+    }
+}
+
 #[inline]
 unsafe fn rt_pre_shading_sync(l: &HostList) -> D3D12_BARRIER_SYNC {
     if unsafe { l.list.GetType() } == D3D12_COMMAND_LIST_TYPE_DIRECT {
@@ -7379,11 +7400,24 @@ static NARROW_RT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
 fn narrow_rt_barriers_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    crate::perf_flags::env_bool(
-        &ON,
-        "VCRR_V2_NARROW_RT_BARRIERS",
-        "per-resource UAV barriers between and after host ray-tracing builds (VH-08)",
-    )
+    *ON.get_or_init(|| {
+        let default = !crate::host::host_is_amd();
+        let on = match std::env::var("VCRR_V2_NARROW_RT_BARRIERS")
+            .ok()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("1" | "on" | "true" | "yes") => true,
+            Some("0" | "off" | "false" | "no") => false,
+            _ => default,
+        };
+        tracing::info!(
+            on,
+            amd = !default,
+            "perf: per-resource UAV barriers between and after host ray-tracing builds (VH-08) (VCRR_V2_NARROW_RT_BARRIERS)"
+        );
+        on
+    })
 }
 
 fn built_rt_resources(

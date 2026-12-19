@@ -1563,7 +1563,11 @@ impl Module {
                         let opcode = self.call_opcode(&args);
                         // Specialize uniform wave intrinsics:
                         // readfirstlane / readLaneAt / waveAnyTrue / AND|OR / MIN|MAX of uniform -> uniform.
-                        if (name.starts_with("waveReadLaneFirst")
+                        // On AMD hosts (`heap_first_lane`), keep `waveReadLaneFirst` intact in non-compute
+                        // shaders (pixel shaders use it to force SGPR scalarization ahead of `createHandleFromHeap`).
+                        let keep_rfl = !ctx.is_compute && crate::emit::lower::heap_first_lane();
+                        if (!keep_rfl
+                            && name.starts_with("waveReadLaneFirst")
                             && args.len() == 2
                             && opcode == Some(DXOP_WAVE_READ_LANE_FIRST))
                             || (name.starts_with("waveReadLaneAt")

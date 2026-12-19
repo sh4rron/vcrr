@@ -89,7 +89,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.output", &["*console", "+display_mode", "resolution", "frame_rate", "sync_interval"]),
             ("look.section.image", &["gamma", "exposure"]),
             ("look.section.hdr", &["hdr_tonemap", "hdr_peak_nits", "hdr_game_nits", "hdr_vignette", "hdr_black_floor", "hdr_exposure", "hdr_highlights", "hdr_shadows", "hdr_contrast", "hdr_saturation", "hdr_highlight_saturation", "hdr_blowout", "hdr_hue_correction", "hdr_grade_strength", "hdr_white_clip", "hdr_gamma_correction", "hdr_hue_processor", "hdr_per_channel", "hdr_blowout_restoration", "hdr_saturation_correction", "hdr_grade_hue_correction", "hdr_renodx_upgrade", "hdr_dither"]),
-            ("look.section.effects", &["vignette", "film_grain", "lens_flares"]),
+            ("look.section.effects", &["vignette", "film_grain", "lens_flares", "+depth_of_field"]),
             ("look.section.fov", &["fov_third_on_foot", "fov_third_vehicle", "fov_first_on_foot", "fov_first_vehicle"]),
             ("look.section.language", &["language"]),
             ("look.section.weather", &["weather_fix"]),
@@ -727,7 +727,7 @@ fn view(s: &mut State) -> View {
                     Line::Row {
                         label: t(&format!("look.start.{}.label", o.key)).to_owned(),
                         value: values[at].clone(),
-                        control: if off_on { Control::Switch(o.values[at].0 == "1") } else { Control::Choice },
+                        control: if off_on { Control::Switch(matches!(o.values[at].0, "1" | "on")) } else { Control::Choice },
                         values,
                         dim: fixed,
                         pending: false,
@@ -855,6 +855,7 @@ fn view(s: &mut State) -> View {
             let mut notes = if matches!(
                 o.key,
                 "display_mode"
+                    | "depth_of_field"
                     | "graphics_preset"
                     | "ds_trigger_strength"
                     | "ds_lightbar"
@@ -2034,7 +2035,10 @@ mod tests {
         let display = LAYOUT.iter().find(|(tab, _)| *tab == "look.tab.display").expect("display tab");
         let section = |title: &str| display.1.iter().find(|(t, _)| *t == title).map(|(_, keys)| *keys);
         assert_eq!(section("look.section.hdr"), Some(&["hdr_tonemap", "hdr_peak_nits", "hdr_game_nits", "hdr_vignette", "hdr_black_floor", "hdr_exposure", "hdr_highlights", "hdr_shadows", "hdr_contrast", "hdr_saturation", "hdr_highlight_saturation", "hdr_blowout", "hdr_hue_correction", "hdr_grade_strength", "hdr_white_clip", "hdr_gamma_correction", "hdr_hue_processor", "hdr_per_channel", "hdr_blowout_restoration", "hdr_saturation_correction", "hdr_grade_hue_correction", "hdr_renodx_upgrade", "hdr_dither"][..]));
-        assert_eq!(section("look.section.effects"), Some(&["vignette", "film_grain", "lens_flares"][..]));
+        assert_eq!(section("look.section.effects"), Some(&["vignette", "film_grain", "lens_flares", "+depth_of_field"][..]));
+        for key in ["look.start.depth_of_field.label", "look.start.depth_of_field.about"] {
+            assert_ne!(vcrr_core::i18n::text(key), key, "{key} has no text");
+        }
         for key in ["hdr_tonemap", "hdr_peak_nits", "hdr_game_nits", "vignette", "film_grain", "lens_flares", "motion_blur"] {
             assert!(vcrr_game::settings::SETTINGS.iter().any(|s| s.key == key), "{key} is no option");
             assert!(

@@ -3709,6 +3709,9 @@ static HOST_NVIDIA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// Whether the host GPU is AMD's; see [`set_host_amd`].
 static HOST_AMD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether the host GPU is a discrete AMD RDNA 2 card (RX 6000); see [`set_host_rdna2`].
+static HOST_RDNA2: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Records whether the host GPU is AMD's (`VendorId == 0x1002`).
 pub fn set_host_amd(amd: bool) {
     HOST_AMD.store(amd, std::sync::atomic::Ordering::Relaxed);
@@ -3721,6 +3724,23 @@ pub fn host_is_amd() -> bool {
         return amd;
     }
     HOST_AMD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the PCI device id of an AMD (`0x1002`) adapter is a discrete RDNA 2 card (RX 6000):
+/// Navi 21 (`0x73A0`..=`0x73BF`), Navi 22 (`0x73C0`..=`0x73DF`), Navi 23 (`0x73E0`..=`0x73FF`
+/// excluding RX 7600M XT `0x73F0` which is Navi 33), and Navi 24 (`0x7420`..=`0x743F`).
+pub fn rdna2_device(device: u32) -> bool {
+    device != 0x73F0 && matches!(device, 0x73A0..=0x73FF | 0x7420..=0x743F)
+}
+
+/// Records whether the host GPU is a discrete AMD RDNA 2 card.
+pub fn set_host_rdna2(rdna2: bool) {
+    HOST_RDNA2.store(rdna2, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the host GPU is a discrete AMD RDNA 2 card ([`set_host_rdna2`]).
+pub fn host_is_rdna2() -> bool {
+    HOST_RDNA2.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Whether a pixel shader's non-marked heap index is scalarized with `WaveReadLaneFirst`
@@ -3749,6 +3769,14 @@ pub(crate) fn bvh_fences_for(value: Option<&str>, is_amd: bool) -> bool {
 /// off by default on NVIDIA/Intel, overrideable via `VCRR_BVH_FENCES=0|1`.
 pub fn bvh_fences_enabled() -> bool {
     bvh_fences_for(std::env::var("VCRR_BVH_FENCES").ok().as_deref(), host_is_amd())
+}
+
+/// `VCRR_COHERENT_VIEWS`: UAVs of a compute program that communicates across
+/// group barriers (`s_barrier`) are marked globally coherent (`0x4000`). The
+/// console runs a workgroup on one CU; an AMD host runs it on a WGP (two CUs
+/// with separate L0 vector caches). Default ON on AMD, OFF on NVIDIA/Intel.
+pub fn coherent_views_enabled() -> bool {
+    bvh_fences_for(std::env::var("VCRR_COHERENT_VIEWS").ok().as_deref(), host_is_amd())
 }
 
 /// Whether the current thread is lowering a lane-pairs program.
@@ -4604,6 +4632,13 @@ impl<'a> Lower<'a> {
         }
         s.ordered_views = super::by_hash::current_lowering().ordered_views;
         s.bvh_fences = crate::spill::is_spilled(x.native) && bvh_fences_enabled();
+        if matches!(x.native.stage, HwStage::Cs) && coherent_views_enabled() {
+            let insts = || p.blocks.iter().flat_map(|b| &b.insts);
+            let memory = |i: &Inst| matches!(i.fields, Fields::Image { .. } | Fields::Buffer { .. });
+            s.coherent_views = insts().any(|i| i.name() == "s_barrier")
+                && insts().any(|i| memory(i) && i.name().contains("load"))
+                && insts().any(|i| memory(i) && (i.name().contains("store") || i.name().contains("atomic")));
+        }
         let insts = || p.blocks.iter().flat_map(|b| &b.insts);
         let mut console_lanes = false;
         // LDS accesses get a group barrier each (a console wave split in two host waves)
@@ -12054,7 +12089,10 @@ impl<'a> Lower<'a> {
         props: (u32, u32),
         bounded: bool,
     ) -> V {
-        if sampler || !bounded {
+        // On AMD (`heap_first_lane()`), never bypass `self.s.heap_handle`: pixel shaders must
+        // always run `WaveReadLaneFirst` + `UMin(VIEW_LIMIT)` (and RDNA 2 non-uniform overrides)
+        // ahead of `createHandleFromHeap`, or `amdxc64` can page-fault past the view heap.
+        if sampler || !bounded || heap_first_lane() {
             return self.s.heap_handle(block, index, sampler, nonuniform, props);
         }
         self.s.flags |= super::shader::flags::RESOURCE_HEAP;

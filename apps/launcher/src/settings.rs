@@ -6,7 +6,11 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
     /// A language code ("en", "id", ...), "auto" for Windows' display language, or empty: English.
@@ -26,10 +30,31 @@ pub struct Settings {
     pub intro: bool,
     /// Crash Guard's safer settings are on (Series S and textures a level down).
     pub safer: bool,
+    /// Closing the launcher hides it to the Windows system tray so chat notifications still arrive.
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
     /// The first-run setup was finished.
     pub wizard_done: bool,
     /// BLAKE3 of the `vcrr.exe` last started: another one means an update.
     pub vcrr_hash: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            language: String::new(),
+            theme: String::new(),
+            preset: String::new(),
+            preset_pending: false,
+            console: String::new(),
+            display_mode: String::new(),
+            intro: false,
+            safer: false,
+            close_to_tray: true,
+            wizard_done: false,
+            vcrr_hash: None,
+        }
+    }
 }
 
 impl Settings {
@@ -113,6 +138,7 @@ mod tests {
         assert_eq!(loaded.language, "id");
         assert_eq!(loaded.console_arg(), "series-x");
         assert_eq!(loaded.display_mode_arg(), "borderless");
+        assert!(loaded.close_to_tray);
         assert!(loaded.wizard_done);
         assert_eq!(loaded.vcrr_hash.as_deref(), Some("oldhash"));
     }

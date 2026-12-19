@@ -3052,6 +3052,7 @@ impl Module {
                     return None;
                 }
                 if name == "dx.op.createHandleFromHeap"
+                    && !crate::emit::lower::host_is_amd()
                     && let Some(&idx) = args.get(1)
                     && let Some(&nu) = args.get(3)
                     && self.int_k(nu) == Some((1, 1))
@@ -6325,7 +6326,12 @@ impl Module {
                                 && args.first().is_some_and(|&op| self.int_k(op) == Some((32, 114)))))
                             && let Some(&arg) = args.get(1)
                         {
-                            if is_u(arg, &local_uni) {
+                            // On AMD pixel shaders (`heap_first_lane`), keep `waveReadLaneFirst`
+                            // intact so `amdxc64` keeps descriptor heap indices in SGPRs.
+                            let keep_rlf = self.pixel
+                                && crate::emit::lower::heap_first_lane()
+                                && name.starts_with("dx.op.waveReadLaneFirst.");
+                            if !keep_rlf && is_u(arg, &local_uni) {
                                 repl[id as usize] = Some(arg);
                                 substituted.push(id);
                             }
@@ -6376,7 +6382,10 @@ impl Module {
                             if let Some(&idx) = args.get(1)
                                 && is_u(idx, &local_uni)
                             {
-                                if !keep_nu[id as usize]
+                                // On AMD hosts, keep explicit `nonUniformIndex = true` marks intact
+                                // (preserves RDNA 2 non-uniform overrides and driver safety).
+                                if !crate::emit::lower::host_is_amd()
+                                    && !keep_nu[id as usize]
                                     && args.get(3).is_some_and(|&nu| self.int_k(nu) == Some((1, 1)))
                                 {
                                     clear_nu.push(id as usize);
@@ -13886,5 +13895,88 @@ mod tests {
     fn f16_ssa_carries_a_packed_select_as_two_half_selects_with_exact_lanes() {
         assert_eq!(selects_by_type(true), (2, 0));
         assert_eq!(selects_by_type(false), (0, 1));
+    }
+
+    #[test]
+    fn amd_pixel_keeps_heap_wave_read_lane_first_and_nonuniform_across_full_opt() {
+        fn build(nonuniform: bool) -> Module {
+            let mut m = Module::default();
+            m.set_pixel(true);
+            let void = m.void();
+            let i32t = m.int(32);
+            let b = m.int(1);
+            let i8t = m.int(8);
+            let i8_ptr = m.ptr(i8t);
+            let h_ty = m.named_struct("dx.types.Handle", vec![i8_ptr]);
+            let cb_res = m.named_struct("dx.types.CBufRet.i32", vec![i32t, i32t, i32t, i32t]);
+            let main_ty = m.func_ty(void, vec![]);
+            m.ptr(main_ty);
+            m.function("main", main_ty, None, true);
+            let entry = m.new_block();
+            let k0 = m.i32(0);
+            let k0_i8 = m.i8(0);
+            let klimit = m.i32(999_999);
+            let bfalse = m.bool(false);
+            let bnu = m.bool(nonuniform);
+            let cb_h = m.emit_dx_op(entry, "createHandleFromHeap", Attr::ReadNone, h_ty, 218, &[k0, bfalse, bfalse]);
+            let cb = m.emit_dx_op(entry, "cbufferLoadLegacy.i32", Attr::ReadOnly, cb_res, 59, &[cb_h, k0]);
+            let idx = m.extract(entry, cb, 0);
+            let rlf = m.emit_dx_op(entry, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[idx]);
+            let clamped = m.emit_dx_op(entry, "binary.i32", Attr::ReadNone, i32t, 40, &[rlf, klimit]);
+            let view_h = m.emit_dx_op(entry, "createHandleFromHeap", Attr::ReadNone, h_ty, 218, &[clamped, bfalse, bnu]);
+            let _ld = m.emit_dx_op(entry, "cbufferLoadLegacy.i32", Attr::ReadOnly, cb_res, 59, &[view_h, k0]);
+            let out = m.extract(entry, _ld, 0);
+            let _ = m.emit_dx_op(entry, "storeOutput.i32", Attr::NoUnwind, void, 5, &[k0, k0, k0_i8, out]);
+            m.terminate(entry, Term::Ret);
+            let _ = b;
+            m
+        }
+
+        let count_rlf = |m: &Module| -> usize {
+            m.blocks
+                .iter()
+                .flat_map(|blk| &blk.body)
+                .filter(|&&i| {
+                    matches!(
+                        &m.insts[i as usize].op,
+                        Op::Call(f, _) if m.funcs[*f as usize].name.starts_with("dx.op.waveReadLaneFirst.")
+                    )
+                })
+                .count()
+        };
+        let count_nu_true = |m: &Module| -> usize {
+            m.blocks
+                .iter()
+                .flat_map(|blk| &blk.body)
+                .filter(|&&i| {
+                    matches!(
+                        &m.insts[i as usize].op,
+                        Op::Call(f, args)
+                            if m.funcs[*f as usize].name == "dx.op.createHandleFromHeap"
+                                && args.get(3).is_some_and(|&nu| m.int_k(nu) == Some((1, 1)))
+                    )
+                })
+                .count()
+        };
+
+        let prev = crate::emit::lower::TEST_HOST_AMD.replace(Some(true));
+        let mut amd_rlf = build(false);
+        let mut amd_nu = build(true);
+        let mut cfg = PassConfig::resolve(ALL | D2);
+        cfg.uniform_viewid = true;
+        let ctx = OptContext { is_compute: false, is_mesh: false, host_wave: 64, ..OptContext::default() };
+        amd_rlf.run_passes(&cfg, &ctx);
+        amd_nu.run_passes(&cfg, &ctx);
+        assert_eq!(count_rlf(&amd_rlf), 1, "AMD pixel shader must preserve waveReadLaneFirst across full opt");
+        assert_eq!(count_nu_true(&amd_nu), 1, "AMD host must preserve nonUniformIndex=true on createHandleFromHeap");
+
+        crate::emit::lower::TEST_HOST_AMD.set(Some(false));
+        let mut nv_rlf = build(false);
+        let mut nv_nu = build(true);
+        nv_rlf.run_passes(&cfg, &ctx);
+        nv_nu.run_passes(&cfg, &ctx);
+        crate::emit::lower::TEST_HOST_AMD.set(prev);
+        assert_eq!(count_rlf(&nv_rlf), 0, "non-AMD host still folds uniform waveReadLaneFirst");
+        assert_eq!(count_nu_true(&nv_nu), 0, "non-AMD host still clears uniform nonUniformIndex");
     }
 }

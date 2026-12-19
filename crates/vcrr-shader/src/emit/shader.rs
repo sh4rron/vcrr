@@ -436,6 +436,8 @@ pub(crate) struct Shader {
     /// The spilled BVH builder publishes payload across thread groups.
     /// Its release fences pair with globally coherent UAV declarations.
     pub(super) bvh_fences: bool,
+    /// Compute shader with group barriers + UAV load/store: UAVs globally coherent on AMD WGPs.
+    pub(super) coherent_views: bool,
     /// This module actually uses the SM 6.10 triangle-position query.
     pub(super) triangle_positions_6_10: bool,
     /// A compute shader with this thread-group size.
@@ -541,6 +543,7 @@ impl Shader {
             flags: 0,
             ordered_views: false,
             bvh_fences: false,
+            coherent_views: false,
             triangle_positions_6_10: false,
             threads: None,
             wave_size: None,
@@ -993,7 +996,11 @@ impl Shader {
     pub fn annotate(&mut self, block: usize, h: V, props0: u32, props1: u32) -> V {
         // The same property covers reads and writes to a payload UAV.
         // UAV is bit 12 and globally coherent is bit 14 in DXIL.
-        let props0 = if self.bvh_fences && props0 & 0x1000 != 0 { props0 | 0x4000 } else { props0 };
+        let props0 = if (self.bvh_fences || self.coherent_views) && props0 & 0x1000 != 0 {
+            props0 | 0x4000
+        } else {
+            props0
+        };
         #[cfg(test)]
         record(|| format!("handle {props0:#x} {props1:#x}"));
         let p = [self.m.i32(props0), self.m.i32(props1)];
@@ -1018,6 +1025,9 @@ impl Shader {
         nonuniform: bool,
         props: (u32, u32),
     ) -> V {
+        // Decide per-program RDNA 2 non-uniform marking before lane scalarization so dynamic
+        // descriptor indices on `0x3e28ebd6128bd351` survive on every lane.
+        let nonuniform = rdna2_heap_nonuniform(index, nonuniform);
         // On AMD GPUs (`super::lower::heap_first_lane`), in a pixel shader an index without the
         // non-uniform mark is scalarized via WaveReadLaneFirst ahead of clamping so `amdxc64`
         // does not fault past the view heap inside divergent quad code (RDNA 2/3/4).
@@ -2302,10 +2312,98 @@ pub(super) fn with_rt_temporal_cap<R>(cap: Option<f32>, bypass_spatial: bool, f:
     })
 }
 
+/// Program-specific RDNA 2 non-uniform heap index workaround (`VCRR_HEAP_NONUNIFORM`).
+/// Marking dynamic descriptor indices non-uniform for `0x3e28ebd6128bd351` prevents RDNA 2
+/// view-heap faults without forcing non-uniform on every shader across other Radeon gens.
+const RDNA2_NONUNIFORM_PROGRAM: u64 = 0x3e28_ebd6_128b_d351;
+
+struct HeapNonuniformPolicy {
+    include_default: bool,
+    hashes: Vec<u64>,
+}
+
+impl HeapNonuniformPolicy {
+    fn parse(value: &str) -> Self {
+        let value = value.trim().to_ascii_lowercase();
+        let mut hashes = Vec::new();
+        let mut include_default = false;
+        match value.as_str() {
+            "off" | "0" | "none" | "false" | "no" => {}
+            "on" | "1" | "true" | "yes" => hashes.push(RDNA2_NONUNIFORM_PROGRAM),
+            list => {
+                for item in list.split(',').map(str::trim) {
+                    if item == "default" {
+                        include_default = true;
+                    } else {
+                        let digits = item.strip_prefix("0x").unwrap_or(item);
+                        if digits.len() == 16
+                            && digits.bytes().all(|b| b.is_ascii_hexdigit())
+                            && let Ok(hash) = u64::from_str_radix(digits, 16)
+                        {
+                            hashes.push(hash);
+                        }
+                    }
+                }
+                if !include_default && hashes.is_empty() {
+                    include_default = true;
+                }
+            }
+        }
+        Self { include_default, hashes }
+    }
+
+    fn applies(&self, hash: u64, is_amd: bool, is_rdna2: bool) -> bool {
+        if hash == 0 {
+            return false;
+        }
+        if self.hashes.contains(&hash) {
+            return true;
+        }
+        self.include_default && is_amd && is_rdna2 && hash == RDNA2_NONUNIFORM_PROGRAM
+    }
+}
+
+fn rdna2_heap_nonuniform(index: V, already_nonuniform: bool) -> bool {
+    if already_nonuniform || matches!(index, V::Const(_)) {
+        return already_nonuniform;
+    }
+    static POLICY: std::sync::OnceLock<HeapNonuniformPolicy> = std::sync::OnceLock::new();
+    let policy = POLICY.get_or_init(|| {
+        HeapNonuniformPolicy::parse(&std::env::var("VCRR_HEAP_NONUNIFORM").unwrap_or_default())
+    });
+    policy.applies(
+        super::by_hash::current_hash(),
+        super::lower::host_is_amd(),
+        super::lower::host_is_rdna2(),
+    )
+}
+
 #[cfg(test)]
 mod rt_cap_tls_tests {
     use super::*;
     use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    #[test]
+    fn rdna2_heap_nonuniform_defaults_to_rdna2_target_program() {
+        let p = HeapNonuniformPolicy::parse("");
+        assert!(p.applies(RDNA2_NONUNIFORM_PROGRAM, true, true));
+        assert!(!p.applies(RDNA2_NONUNIFORM_PROGRAM, true, false));
+        assert!(!p.applies(RDNA2_NONUNIFORM_PROGRAM, false, true));
+        assert!(!p.applies(0x1111_2222_3333_4444, true, true));
+        assert!(!HeapNonuniformPolicy::parse("off").applies(RDNA2_NONUNIFORM_PROGRAM, true, true));
+        assert!(HeapNonuniformPolicy::parse("1").applies(RDNA2_NONUNIFORM_PROGRAM, false, false));
+    }
+
+    #[test]
+    fn rdna2_device_id_classification() {
+        use super::super::lower::rdna2_device;
+        assert!(rdna2_device(0x73BF)); // RX 6800 XT (Navi 21)
+        assert!(rdna2_device(0x73DF)); // RX 6700 XT (Navi 22)
+        assert!(rdna2_device(0x73FF)); // RX 6600 (Navi 23)
+        assert!(!rdna2_device(0x73F0)); // RX 7600M XT (Navi 33 exception)
+        assert!(!rdna2_device(0x744C)); // RX 7900 XTX (RDNA 3)
+        assert!(!rdna2_device(0x7550)); // RX 9070 XT (RDNA 4)
+    }
 
     #[test]
     fn with_rt_temporal_cap_restores_on_unwind() {
