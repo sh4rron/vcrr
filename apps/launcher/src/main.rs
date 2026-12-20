@@ -402,6 +402,9 @@ fn save_settings(app: State<'_, Arc<App>>, settings: Settings) -> Res<Settings> 
     s.owned_ids = settings.owned_ids.trim().to_string();
     s.wizard_done = settings.wizard_done;
     app.store(s.clone())?;
+    if let Some(ini) = app.title_ini() {
+        let _ = fg::set_flat(&ini.with_file_name("menu_style.ini"), "hdr", if s.hdr { "1" } else { "0" });
+    }
     Ok(s)
 }
 
@@ -680,6 +683,84 @@ fn set_fg(app: State<'_, Arc<App>>, count: String, backend: String) -> Res<Optio
         map.insert("reflex2_disabled".into(), json!(reflex2_disabled));
     }
     Ok(out)
+}
+
+/// Title (`settings.ini` `[picture]`) preferences exposed directly in Launcher Settings:
+/// `(key, default, allowed_values)`.
+const GAME_PREF_TITLE: &[(&str, &str, &[&str])] = &[
+    ("upscaler", "default", &["default", "dlss", "dlss-rr", "fsr", "xess", "off"]),
+    ("upscaler_mode", "default", &["default", "native", "ultra quality", "quality", "balanced", "performance", "ultra performance"]),
+    ("rr_preset", "auto", &["auto", "d", "e", "f"]),
+    ("upscaler_sharpening", "off", &["off", "0.2", "0.4", "0.6", "0.8", "1"]),
+    ("reflex", "on", &["on", "boost", "off"]),
+    ("texture_detail", "full", &["full", "1 level down", "2 levels down"]),
+    ("vram_limit", "off", &["off", "90%", "85%", "80%", "75%", "70%"]),
+    ("hdr_tonemap", "renodrt", &["renodrt", "renodx", "game", "aces", "dice", "reinhard", "off"]),
+    ("vignette", "on", &["on", "off"]),
+    ("film_grain", "on", &["on", "off"]),
+    ("lens_flares", "on", &["on", "off"]),
+    ("weather_fix", "on", &["on", "off"]),
+    ("first_person", "off", &["off", "on"]),
+];
+
+/// Menu (`menu_style.ini`) preferences exposed directly in Launcher Settings:
+/// `(key, default, allowed_values)`.
+const GAME_PREF_MENU: &[(&str, &str, &[&str])] = &[
+    ("depth_of_field", "on", &["on", "off"]),
+    ("rt_ultra", "off", &["off", "auto", "crisp", "max"]),
+    ("controls", "auto", &["auto", "mnk", "pad"]),
+    ("prompts", "auto", &["auto", "xbox", "playstation", "keys"]),
+    ("ds_triggers", "auto", &["auto", "1", "0"]),
+    ("perf_overlay", "0", &["0", "mini", "1"]),
+];
+
+fn read_game_prefs(ini: &Path, bin: &Path, nvidia: bool) -> serde_json::Value {
+    let menu = ini.with_file_name("menu_style.ini");
+    let mut map = serde_json::Map::new();
+    for &(key, def, allowed) in GAME_PREF_TITLE {
+        let val = title::get(ini, key)
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| allowed.contains(&v.as_str()))
+            .unwrap_or_else(|| def.to_string());
+        map.insert(key.into(), json!(val));
+    }
+    for &(key, def, allowed) in GAME_PREF_MENU {
+        let val = title::get(&menu, key)
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| allowed.contains(&v.as_str()))
+            .unwrap_or_else(|| def.to_string());
+        map.insert(key.into(), json!(val));
+    }
+    map.insert("dlss_rr_ready".into(), json!(nvidia && bin.join("dlss").join("nvngx_dlssd.dll").is_file()));
+    map.insert("xess_ready".into(), json!(bin.join("xess").join("libxess.dll").is_file()));
+    serde_json::Value::Object(map)
+}
+
+#[tauri::command]
+fn get_game_prefs(app: State<'_, Arc<App>>) -> Option<serde_json::Value> {
+    let ini = app.title_ini()?;
+    Some(read_game_prefs(&ini, &app.places.bin, app.hw.nvidia))
+}
+
+#[tauri::command]
+fn set_game_pref(app: State<'_, Arc<App>>, key: String, value: String) -> Res<Option<serde_json::Value>> {
+    let ini = app.title_ini().ok_or("no-game")?;
+    let val = value.trim().to_ascii_lowercase();
+    if let Some(&(_, _, allowed)) = GAME_PREF_TITLE.iter().find(|(k, ..)| *k == key) {
+        if !allowed.contains(&val.as_str()) {
+            return Err("bad-option".into());
+        }
+        title::set(&ini, "picture", &[(&key, &val)]).map_err(err)?;
+        return Ok(Some(read_game_prefs(&ini, &app.places.bin, app.hw.nvidia)));
+    }
+    if let Some(&(_, _, allowed)) = GAME_PREF_MENU.iter().find(|(k, ..)| *k == key) {
+        if !allowed.contains(&val.as_str()) {
+            return Err("bad-option".into());
+        }
+        fg::set_flat(&ini.with_file_name("menu_style.ini"), &key, &val).map_err(err)?;
+        return Ok(Some(read_game_prefs(&ini, &app.places.bin, app.hw.nvidia)));
+    }
+    Err("bad-option".into())
 }
 
 /// Reflex 2 Frame Warp: whether its library is in place, whether it is on, and whether this card can run it.
@@ -1420,6 +1501,8 @@ fn main() {
             last_log,
             get_fg,
             set_fg,
+            get_game_prefs,
+            set_game_pref,
             presence_config,
             notify_chat,
             spotify_now,
@@ -1503,6 +1586,39 @@ mod link_tests {
         assert_eq!(got.vram_mb, Some(6263));
         assert_eq!(got.budget_mb, Some(6949));
         assert!(super::parse_last_run("no session watch lines here").is_none());
+    }
+
+    #[test]
+    fn game_pref_keys_and_values_match_title_settings() {
+        for &(key, def, allowed) in super::GAME_PREF_TITLE {
+            assert!(allowed.contains(&def), "{key} default {def} not in allowed");
+            let s = vcrr_game::settings::SETTINGS
+                .iter()
+                .find(|s| s.key == key)
+                .unwrap_or_else(|| panic!("{key} is not a vcrr_game setting"));
+            for &val in allowed {
+                if val == "default" {
+                    continue;
+                }
+                assert!(
+                    s.choices.iter().any(|c| c.text.eq_ignore_ascii_case(val)),
+                    "{key} = {val} not in {:?}",
+                    s.choices.iter().map(|c| c.text).collect::<Vec<_>>()
+                );
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let ini = d.path().join("settings.ini");
+        crate::title::set(&ini, "picture", &[("upscaler", "dlss-rr"), ("vignette", "off"), ("weather_fix", "off")]).unwrap();
+        crate::fg::set_flat(&ini.with_file_name("menu_style.ini"), "depth_of_field", "off").unwrap();
+        crate::fg::set_flat(&ini.with_file_name("menu_style.ini"), "rt_ultra", "crisp").unwrap();
+        let prefs = super::read_game_prefs(&ini, d.path(), true);
+        assert_eq!(prefs["upscaler"], "dlss-rr");
+        assert_eq!(prefs["vignette"], "off");
+        assert_eq!(prefs["weather_fix"], "off");
+        assert_eq!(prefs["depth_of_field"], "off");
+        assert_eq!(prefs["rt_ultra"], "crisp");
+        assert_eq!(prefs["film_grain"], "on");
     }
 }
 

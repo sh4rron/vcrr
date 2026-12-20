@@ -21,12 +21,13 @@ function Get-LibrarySets {
     @(
         @{
             name  = 'dlss'
-            what  = 'NVIDIA DLSS 310.9.16 (upscaling on RTX cards)'
+            what  = 'NVIDIA DLSS 310.9.16 (upscaling and Ray Reconstruction on RTX cards)'
             from  = 'github.com/NVIDIA/DLSS'
-            size  = 'about 59 MB'
+            size  = 'about 107 MB'
             base  = 'https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel'
             files = [ordered]@{
-                'nvngx_dlss.dll' = 'd00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e'
+                'nvngx_dlss.dll'  = 'd00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e'
+                'nvngx_dlssd.dll' = 'b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee'
             }
         },
         @{

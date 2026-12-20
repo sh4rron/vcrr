@@ -3,7 +3,7 @@
 const NEWS = [
   {
     v: 'v0.4.3',
-    added: ['wn.043.xess', 'wn.043.hdr'],
+    added: ['wn.043.dlssrr', 'wn.043.xess', 'wn.043.allsettings'],
     fixed: ['wn.043.fg', 'wn.043.amd', 'wn.043.heap', 'wn.043.ps5pro'],
   },
   {

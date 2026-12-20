@@ -831,6 +831,74 @@ function renderSettings() {
   $('adv-game').disabled = !o.game_dir;
   $('pkg-path').textContent = S.init.package;
   invoke('play_command').then(c => { $('cmd').textContent = c; });
+  renderGamePrefs();
+}
+async function setGamePref(key, value) {
+  try {
+    S.gamePrefs = await invoke('set_game_pref', { key, value });
+    toast(t('saved'));
+  } catch (e) { toast(t(e === 'no-game' ? 'error.no-game' : 'error.bad-option')); }
+  renderGamePrefs(S.gamePrefs);
+}
+async function renderGamePrefs(loaded) {
+  const gp = loaded !== undefined ? loaded : await invoke('get_game_prefs');
+  S.gamePrefs = gp;
+  const p = gp || {
+    upscaler: 'default', upscaler_mode: 'default', rr_preset: 'auto', upscaler_sharpening: 'off',
+    reflex: 'on', texture_detail: 'full', vram_limit: 'off', hdr_tonemap: 'renodrt',
+    vignette: 'on', film_grain: 'on', lens_flares: 'on', weather_fix: 'on', first_person: 'off',
+    depth_of_field: 'on', rt_ultra: 'off', controls: 'auto', prompts: 'auto', ds_triggers: 'auto', perf_overlay: '0',
+  };
+  const fillSel = (id, items, cur, key) => {
+    const el = $(id);
+    if (!el) return;
+    el.innerHTML = items.map(([v, l]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('');
+    el.disabled = !gp;
+    el.onchange = () => setGamePref(key, el.value);
+  };
+  const swP = (id, on, key) => {
+    const b = $(id);
+    if (!b) return;
+    b.disabled = !gp;
+    b.setAttribute('aria-checked', on ? 'true' : 'false');
+    b.onclick = () => gp && setGamePref(key, on ? 'off' : 'on');
+  };
+  fillSel('sel-hdr-tm', [
+    ['renodrt', 'RenoDRT'], ['renodx', 'RenoDX'], ['game', t('st.choice.game')],
+    ['aces', 'ACES'], ['dice', 'DICE'], ['reinhard', 'Reinhard'], ['off', t('st.choice.off')],
+  ], p.hdr_tonemap, 'hdr_tonemap');
+  fillSel('sel-up', [
+    ['default', t('st.choice.auto')], ['dlss', 'NVIDIA DLSS'], ['dlss-rr', 'DLSS Ray Reconstruction'],
+    ['fsr', 'AMD FSR'], ['xess', 'Intel XeSS'], ['off', t('st.choice.title')],
+  ], p.upscaler, 'upscaler');
+  fillSel('sel-upm', [
+    ['default', t('st.choice.auto')], ['native', 'Native / DLAA'], ['ultra quality', 'Ultra Quality'],
+    ['quality', 'Quality'], ['balanced', 'Balanced'], ['performance', 'Performance'], ['ultra performance', 'Ultra Performance'],
+  ], p.upscaler_mode, 'upscaler_mode');
+  seg($('seg-rrp'), [['auto', t('st.choice.auto')], ['d', 'D'], ['e', 'E'], ['f', 'F']], p.rr_preset, v => gp && setGamePref('rr_preset', v));
+  fillSel('sel-sharp', [
+    ['off', t('st.choice.off')], ['0.2', '20%'], ['0.4', '40%'], ['0.6', '60%'], ['0.8', '80%'], ['1', '100%'],
+  ], p.upscaler_sharpening, 'upscaler_sharpening');
+  seg($('seg-reflex'), [['on', t('st.choice.on')], ['boost', 'Boost'], ['off', t('st.choice.off')]], p.reflex, v => gp && setGamePref('reflex', v));
+  fillSel('sel-tex', [
+    ['full', t('st.tex.full')], ['1 level down', t('st.tex.1')], ['2 levels down', t('st.tex.2')],
+  ], p.texture_detail, 'texture_detail');
+  fillSel('sel-vram', [
+    ['off', t('st.choice.off')], ['90%', '90%'], ['85%', '85%'], ['80%', '80%'], ['75%', '75%'], ['70%', '70%'],
+  ], p.vram_limit, 'vram_limit');
+  seg($('seg-rtu'), [['off', t('st.choice.off')], ['auto', t('st.choice.auto')], ['crisp', 'Crisp'], ['max', 'Max']], p.rt_ultra, v => gp && setGamePref('rt_ultra', v));
+  swP('sw-dof', p.depth_of_field !== 'off', 'depth_of_field');
+  swP('sw-vig', p.vignette !== 'off', 'vignette');
+  swP('sw-grain', p.film_grain !== 'off', 'film_grain');
+  swP('sw-flares', p.lens_flares !== 'off', 'lens_flares');
+  swP('sw-weather', p.weather_fix !== 'off', 'weather_fix');
+  swP('sw-fpv', p.first_person === 'on', 'first_person');
+  seg($('seg-ctrl'), [['auto', t('st.choice.auto')], ['mnk', t('st.ctrl.mnk')], ['pad', t('st.ctrl.pad')]], p.controls, v => gp && setGamePref('controls', v));
+  fillSel('sel-prompts', [
+    ['auto', t('st.choice.auto')], ['xbox', 'Xbox'], ['playstation', 'PlayStation'], ['keys', t('st.prompts.keys')],
+  ], p.prompts, 'prompts');
+  seg($('seg-ds'), [['auto', t('st.choice.auto')], ['1', t('st.choice.on')], ['0', t('st.choice.off')]], p.ds_triggers, v => gp && setGamePref('ds_triggers', v));
+  seg($('seg-hud'), [['0', t('st.choice.off')], ['mini', 'Mini'], ['1', 'Medium']], p.perf_overlay, v => gp && setGamePref('perf_overlay', v));
 }
 // The frame rate is the title's settings.ini line, F10's too: the title's own 30 until one is picked.
 function fpsNow() {
