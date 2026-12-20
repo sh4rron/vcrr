@@ -220,11 +220,14 @@ here.
 
 ## Shoutouts
 
-VCRR stands on open-source software, graphics SDKs, and hours of testing from the community. Thank
-you to every author, maintainer, and player who sent captures, logs, benchmarks, and bug reports:
+VCRR stands on the work of these projects and the people behind them. Thank you.
 
-- **eryk (`larp`) & upstream GPL contributors:** foundational runtime and translation work that VCRR builds upon under the GPL-3.0 license.
-- **[XCL](https://github.com/ivall/xcl)** by ivall and contributors (`GPL-2.0-only`): an early behavioural reference.
-- **Open-source Rust & C ecosystems:** [Tauri](https://tauri.app) (launcher shell), [mimalloc](https://github.com/microsoft/mimalloc) (v3 global allocator), [libdeflate](https://github.com/ebiggers/libdeflate) (fast zlib/DirectStorage decompression), [iced-x86](https://github.com/icedland/iced) (x86-64 decoder), [blake3](https://github.com/BLAKE3-team/BLAKE3), [Tracy](https://github.com/wolfpld/tracy) (frame profiler), and the Rust & LLVM PGO/LTO toolchains.
-- **Graphics & Upscaler SDKs:** [DirectX 12 Agility SDK](https://devblogs.microsoft.com/directx/directx12agility/), [NVIDIA Streamline & DLSS SDK](https://github.com/NVIDIA-RTX/Streamline), [AMD FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK), and [Intel XeSS SDK](https://github.com/intel/xess).
-- **VCRR Community testers & contributors:** everyone in the Launcher Community chat and Discord/Fluxer who shared `play.log` captures, AMD RDNA 2/3 & RTX 40/50 hardware tests, shader/VRAM reports, and feedback that directly shaped v0.4.x.
+- **CNF's original `larp`** (`GPL-3.0-or-later`): the compatibility layer everything here started from.
+- **[LarpCity](https://github.com/larpcity/larp)** and its contributors (`GPL-3.0-or-later`): the direct source base of VCRR.
+- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors (`GPL-3.0-or-later`).
+- **[Darner](https://github.com/tyr0nsur/Darner)** and contributors (`GPL-3.0-or-later`): DualSense, button prompts, `nv-profile`, HDR10 and more.
+- **[VODKA](https://github.com/skuza-oss/vodka)** by skuza and contributors (`GPL-3.0-or-later`): a fellow fork whose performance work showed the way.
+- **SFL-Larp** by skodar (`GPL-3.0`): Streamline frame generation pacing insights.
+- **[XCL](https://github.com/ivall/xcl)** by ivall and contributors (`GPL-2.0-only`): a behavioural reference.
+- The forks and testers of the community: `larp-amd`, `VIda-LARP`, `larp-amd-linux`, gamingwithhomie's `larp`, and everyone who sent captures, logs, benchmarks, and fixes upstream and in the VCRR Community chat.
+- **Open-source Rust & C ecosystems and SDKs:** [Tauri](https://tauri.app), [mimalloc](https://github.com/microsoft/mimalloc), [libdeflate](https://github.com/ebiggers/libdeflate), [iced-x86](https://github.com/icedland/iced), [blake3](https://github.com/BLAKE3-team/BLAKE3), [Tracy](https://github.com/wolfpld/tracy), [DirectX 12 Agility SDK](https://devblogs.microsoft.com/directx/directx12agility/), [NVIDIA Streamline & DLSS SDK](https://github.com/NVIDIA-RTX/Streamline), [AMD FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK), and [Intel XeSS SDK](https://github.com/intel/xess).
