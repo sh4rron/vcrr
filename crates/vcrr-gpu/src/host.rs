@@ -2660,8 +2660,10 @@ fn create() -> windows::core::Result<Host> {
         let is_amd = vendor_id == Some(AMD_VENDOR_ID);
         let device_id = adapter.as_ref().and_then(|a| a.GetDesc1().ok()).map(|d| d.DeviceId);
         let is_rdna2 = is_amd && device_id.is_some_and(vcrr_shader::emit::rdna2_device);
+        let is_rdna4 = is_amd && device_id.is_some_and(vcrr_shader::emit::rdna4_device);
         vcrr_shader::emit::set_host_amd(is_amd);
         vcrr_shader::emit::set_host_rdna2(is_rdna2);
+        vcrr_shader::emit::set_host_rdna4(is_rdna4);
         if is_amd {
             tracing::info!(
                 bvh_fences = vcrr_shader::emit::bvh_fences_enabled(),
@@ -2669,6 +2671,8 @@ fn create() -> windows::core::Result<Host> {
                 heap_first_lane = vcrr_shader::emit::heap_first_lane(),
                 shader_d2 = vcrr_shader::emit::shader_d2(),
                 rdna2 = is_rdna2,
+                rdna4 = is_rdna4,
+                amd_strict_fp = vcrr_shader::emit::amd_strict_fp(),
                 "host device: AMD GPU workarounds active (VCRR_BVH_FENCES, VCRR_COHERENT_VIEWS, VCRR_HEAP_FIRST_LANE)"
             );
         }

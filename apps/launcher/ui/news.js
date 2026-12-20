@@ -2,6 +2,11 @@
 // them in their own language. The launcher opens this page once after an update.
 const NEWS = [
   {
+    v: 'v0.4.3',
+    added: ['wn.043.xess', 'wn.043.hdr'],
+    fixed: ['wn.043.fg', 'wn.043.amd', 'wn.043.heap', 'wn.043.ps5pro'],
+  },
+  {
     v: 'v0.4.2',
     added: ['wn.042.tray', 'wn.042.dof'],
     fixed: ['wn.042.amd'],

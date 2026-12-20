@@ -61,7 +61,7 @@ function Get-LibrarySets {
         },
         @{
             name    = 'xess'
-            what    = 'Intel XeSS SDK 3.0.2 (XeSS frame generation on any card, chosen in the F10 menu)'
+            what    = 'Intel XeSS SDK 3.0.2 (XeSS upscaling and frame generation on any card, chosen in the F10 menu)'
             from    = 'github.com/intel/xess'
             size    = 'a 73 MB archive, of which a few MB is kept'
             archive = 'https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip'
@@ -69,6 +69,7 @@ function Get-LibrarySets {
             inside  = 'bin/'
             signer  = 'Intel Corporation'
             files   = [ordered]@{
+                'libxess.dll'    = ''
                 'libxess_fg.dll' = ''
                 'libxell.dll'    = ''
             }

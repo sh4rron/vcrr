@@ -813,6 +813,7 @@ function renderSettings() {
     async v => { await saveSettings({ display_mode: v }); renderSettings(); toast(t('saved')); });
   seg($('seg-fps'), [['30', '30'], ['40', '40'], ['60', '60'], ['unlimited', t('st.fps.unlimited')]], fpsNow(), v => setOpt('frame_rate', v));
   const sw = (id, on, fn) => { const b = $(id); b.setAttribute('aria-checked', on ? 'true' : 'false'); b.onclick = () => fn(!on); };
+  sw('sw-hdr', !!s.hdr, async on => { await saveSettings({ hdr: on }); renderSettings(); toast(t('saved')); });
   sw('sw-safer', s.safer, async on => { S.settings = await invoke('set_safer', { on }); renderSettings(); renderHome(); });
   sw('sw-intro', s.intro, async on => { await saveSettings({ intro: on }); renderSettings(); });
   sw('sw-tray', s.close_to_tray !== false, async on => { await saveSettings({ close_to_tray: on }); renderSettings(); });
@@ -823,6 +824,9 @@ function renderSettings() {
   const bud = $('in-budget');
   bud.value = o.stream_budget === 'default' ? '' : o.stream_budget;
   bud.onchange = () => setOpt('stream_budget', bud.value.trim() || 'default');
+  const owned = $('in-owned');
+  owned.value = s.owned_ids || '';
+  owned.onchange = async () => { await saveSettings({ owned_ids: owned.value.trim() }); renderSettings(); toast(t('saved')); };
   $('game-path').textContent = o.game_dir || t('f.none');
   $('adv-game').disabled = !o.game_dir;
   $('pkg-path').textContent = S.init.package;

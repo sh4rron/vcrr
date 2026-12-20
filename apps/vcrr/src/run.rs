@@ -957,8 +957,23 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             println!("settings       menu: {var}={to}");
         }
     }
+    if !vcrr_hle::settings::env_chooses(std::env::var_os("VCRR_FG_BACKEND").as_deref())
+        && default_fg_backend_is_streamline(
+            vcrr_hle::settings::fg_backend_default(),
+            vcrr_hle::slfg::find_runtime().is_ok(),
+        )
+    {
+        // SAFETY: at the start, before any thread of ours reads the environment.
+        unsafe { std::env::set_var("VCRR_FG_BACKEND", "streamline") };
+        vcrr_hle::settings::set_by_menu("VCRR_FG_BACKEND");
+        println!("settings       default: VCRR_FG_BACKEND=streamline");
+    }
     let budget = |key: &str| value(key).and_then(|v| crate::parse_budget_mb(&v).ok());
     (stream.or_else(|| budget("stream_budget")), card.or_else(|| budget("card_budget")))
+}
+
+fn default_fg_backend_is_streamline(default_backend: &str, streamline_available: bool) -> bool {
+    default_backend == "streamline" && streamline_available
 }
 
 fn menu_sets(key: &str, in_env: bool, bench: bool) -> bool {
@@ -1007,6 +1022,14 @@ mod menu_choice_tests {
             assert!(!menu_sets(key, true, true));
         }
         assert!(menu_sets("fg_backend", false, true));
+    }
+
+    #[test]
+    fn default_fg_backend_uses_streamline_on_nvidia_when_runtime_present() {
+        assert!(super::default_fg_backend_is_streamline("streamline", true));
+        assert!(!super::default_fg_backend_is_streamline("streamline", false));
+        assert!(!super::default_fg_backend_is_streamline("ngx", true));
+        assert!(!super::default_fg_backend_is_streamline("ngx", false));
     }
 }
 /// `VCRR_TITLE_WATCHDOG=0`: the title's watchdog is told to quit. It ends

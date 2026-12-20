@@ -72,15 +72,15 @@ function Confirm-ShaderHeap([string]$Bin) {
     $vcrr = Join-Path $Bin 'vcrr.exe'
     $status = (& $vcrr nv-profile 2>&1 | Out-String)
     if ($status -match 'not an NVIDIA|no NVIDIA') { return }
-    if ($status -match 'shader heap (1024|2048) MiB') { return }
+    if ($status -match 'shader heap 2048 MiB') { return }
     Write-Host $status.Trim()
-    $answer = Read-Host 'Set the shader heap to 1024 MiB now (needed once; Windows asks for administrator rights) [Y/n]'
+    $answer = Read-Host 'Set the shader heap to 2048 MiB now (needed once; Windows asks for administrator rights) [Y/n]'
     if ($answer -match '^\s*n') {
         Write-Host 'not written: the game may stop with 0x887A0005 after loading; asked again at the next launch'
         return
     }
     try {
-        $p = Start-Process -FilePath $vcrr -ArgumentList 'nv-profile', '--mb', '1024' -Verb RunAs -Wait -PassThru -WindowStyle Hidden
+        $p = Start-Process -FilePath $vcrr -ArgumentList 'nv-profile', '--mb', '2048' -Verb RunAs -Wait -PassThru -WindowStyle Hidden
         if ($p.ExitCode -ne 0) { Write-Warning "vcrr nv-profile as administrator: exit code $($p.ExitCode)" }
         Write-Host (& $vcrr nv-profile 2>&1 | Out-String).Trim()
     } catch {
@@ -91,7 +91,7 @@ function Confirm-ShaderHeap([string]$Bin) {
         if ($code -eq 1223 -or $_.Exception.Message -match 'canceled by the user|cancelled by the user') {
             Write-Warning ('not written: the Windows administrator prompt was declined or closed. It may have opened behind ' +
                 'this window: look for a blinking shield on the taskbar next time. To set it yourself, run in an ' +
-                "administrator Command Prompt: `"$vcrr`" nv-profile --mb 1024. Asked again at the next launch.")
+                "administrator Command Prompt: `"$vcrr`" nv-profile --mb 2048. Asked again at the next launch.")
         } else {
             Write-Warning "not written: $($_.Exception.Message). Asked again at the next launch."
         }

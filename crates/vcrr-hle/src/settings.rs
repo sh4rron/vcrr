@@ -915,7 +915,7 @@ fn ours_status(target: Target) -> String {
     }
 }
 
-pub use extra::{set_by_menu, shader_heap_is};
+pub use extra::{env_chooses, fg_backend_default, set_by_menu, shader_heap_is};
 
 /// A row the layer takes at its next start, outside the settings file.
 pub struct StartRow {

@@ -14,7 +14,7 @@ pub const SETS: [(&str, &[&str]); 4] = [
     ("dlss", &["nvngx_dlss.dll"]),
     ("streamline", &["sl.interposer.dll", "sl.common.dll", "sl.dlss_g.dll", "sl.reflex.dll", "sl.pcl.dll", "nvngx_dlssg.dll"]),
     ("fsr", &["amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_framegeneration_dx12.dll"]),
-    ("xess", &["libxess_fg.dll", "libxell.dll"]),
+    ("xess", &["libxess.dll", "libxess_fg.dll", "libxell.dll"]),
 ];
 
 #[derive(Clone, Debug, Serialize, PartialEq)]

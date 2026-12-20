@@ -87,6 +87,7 @@ pub fn aux_sources() -> &'static [&'static str] {
 /// The switches the translation of a shader reads (`VCRR_...`): part of
 /// what a kept translation was made with.
 pub const SWITCHES: &[&str] = &[
+    "VCRR_AMD_FAST_FP",
     "VCRR_BOUNDED_LOOPS",
     "VCRR_E3_DEMAND_SINK",
     "VCRR_E3_FMAD_CONTRACT",

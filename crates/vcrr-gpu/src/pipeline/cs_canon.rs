@@ -245,7 +245,8 @@ pub(crate) fn cs_bank0() -> vcrr_shader::emit::CsBank0 {
 }
 
 fn latch_cs_bank0() {
-    let flag = |name: &str| parse_bool_env(std::env::var(name).ok().as_deref(), true);
+    let default = !crate::host::host_is_amd();
+    let flag = |name: &str| parse_bool_env(std::env::var(name).ok().as_deref(), default);
     let (single_bank, single_root) = (flag(CS_S23_SINGLE_BANK_ENV), flag(CS_SINGLE_ROOT_ENV));
     let bank0 = vcrr_shader::emit::set_cs_bank0(vcrr_shader::emit::CsBank0::resolve(single_bank, single_root));
     tracing::info!(

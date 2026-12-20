@@ -148,6 +148,7 @@ impl App {
     /// The switches `launch.ps1` starts vcrr.exe with, from `options.ini`.
     fn env(&self) -> Vec<(String, String)> {
         let (o, _) = self.options();
+        let s = self.settings();
         let here = &self.places.here;
         let path = |p: PathBuf| p.to_string_lossy().into_owned();
         let mut env = vec![
@@ -155,10 +156,17 @@ impl App {
             ("VCRR_DATA_DIR".to_string(), path(o.data_folder(here))),
             ("VCRR_DLSS_PATH".to_string(), path(self.places.bin.join("dlss"))),
             ("VCRR_FSR_PATH".to_string(), path(self.places.bin.join("fsr"))),
-            ("VCRR_DISPLAY_MODE".to_string(), self.settings().display_mode_arg().to_string()),
+            ("VCRR_XESS_PATH".to_string(), path(self.places.bin.join("xess"))),
+            ("VCRR_DISPLAY_MODE".to_string(), s.display_mode_arg().to_string()),
         ];
         if o.resolution != "default" {
             env.push(("VCRR_RESOLUTION".into(), o.resolution.clone()));
+        }
+        if s.hdr {
+            env.push(("VCRR_HDR".into(), "1".into()));
+        }
+        if let Some(owned) = s.owned_ids_arg() {
+            env.push(("VCRR_OWNED".into(), owned));
         }
         // Reflex 2: Apply writes `frame_warp = on`; the warp runs through NVIDIA's late warp in bin\reflex2.
         // Frame Warp disables Streamline, so never pass VCRR_FRAME_WARP while frame generation is enabled.
@@ -389,6 +397,9 @@ fn save_settings(app: State<'_, Arc<App>>, settings: Settings) -> Res<Settings> 
     s.theme = settings.theme;
     s.display_mode = if settings.display_mode == "windowed" { "windowed".into() } else { "borderless".into() };
     s.intro = settings.intro;
+    s.close_to_tray = settings.close_to_tray;
+    s.hdr = settings.hdr;
+    s.owned_ids = settings.owned_ids.trim().to_string();
     s.wizard_done = settings.wizard_done;
     app.store(s.clone())?;
     Ok(s)
@@ -529,13 +540,13 @@ async fn heap_status(app: State<'_, Arc<App>>) -> Res<heap::Heap> {
     tauri::async_runtime::spawn_blocking(move || app.heap()).await.map_err(err)
 }
 
-/// `vcrr nv-profile --mb 1024` as administrator: Windows asks the player first.
+/// `vcrr nv-profile --mb 2048` as administrator: Windows asks the player first.
 #[tauri::command]
 async fn heap_fix(app: State<'_, Arc<App>>) -> Res<serde_json::Value> {
     let app = Arc::clone(&app);
     let vcrr = app.places.vcrr.clone().ok_or("no-vcrr")?;
     tauri::async_runtime::spawn_blocking(move || {
-        let outcome = heap::run_elevated(&vcrr, "nv-profile --mb 1024", &app.places.here);
+        let outcome = heap::run_elevated(&vcrr, "nv-profile --mb 2048", &app.places.here);
         json!({ "outcome": outcome, "heap": app.heap() })
     })
     .await
@@ -563,7 +574,10 @@ async fn checks(app: State<'_, Arc<App>>) -> Res<Vec<checks::Check>> {
         let heap = if app.hw.nvidia { app.heap() } else { heap::Heap::NotNvidia };
         let (_, problems) = app.options();
         let adapter = app.last_adapter();
-        let xess_chosen = app.title_ini().and_then(|ini| title::get(&ini, "frame_generator")).is_some_and(|v| v.eq_ignore_ascii_case("xess"));
+        let xess_chosen = app.title_ini().is_some_and(|ini| {
+            title::get(&ini, "frame_generator").is_some_and(|v| v.eq_ignore_ascii_case("xess"))
+                || title::get(&ini, "upscaler").is_some_and(|v| v.eq_ignore_ascii_case("xess"))
+        });
         checks::all(&checks::Seen {
             vcrr_found: app.places.vcrr.is_some(),
             game: game.as_ref(),

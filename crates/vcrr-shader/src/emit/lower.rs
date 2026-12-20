@@ -3712,6 +3712,9 @@ static HOST_AMD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// Whether the host GPU is a discrete AMD RDNA 2 card (RX 6000); see [`set_host_rdna2`].
 static HOST_RDNA2: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether the host GPU is a discrete AMD RDNA 4 card (RX 9000); see [`set_host_rdna4`].
+static HOST_RDNA4: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Records whether the host GPU is AMD's (`VendorId == 0x1002`).
 pub fn set_host_amd(amd: bool) {
     HOST_AMD.store(amd, std::sync::atomic::Ordering::Relaxed);
@@ -3741,6 +3744,46 @@ pub fn set_host_rdna2(rdna2: bool) {
 /// Whether the host GPU is a discrete AMD RDNA 2 card ([`set_host_rdna2`]).
 pub fn host_is_rdna2() -> bool {
     HOST_RDNA2.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the PCI device id of an AMD (`0x1002`) adapter is a discrete RDNA 4 card (RX 9000):
+/// Navi 48 (`0x7550`, `0x7551`, `0x755F`) and Navi 44 (`0x7590`, `0x759F`).
+pub fn rdna4_device(device: u32) -> bool {
+    matches!(device, 0x7550 | 0x7551 | 0x7590 | 0x755F | 0x759F)
+}
+
+/// Records whether the host GPU is a discrete AMD RDNA 4 card.
+pub fn set_host_rdna4(rdna4: bool) {
+    HOST_RDNA4.store(rdna4, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the host GPU is a discrete AMD RDNA 4 card ([`set_host_rdna4`]).
+pub fn host_is_rdna4() -> bool {
+    #[cfg(test)]
+    if let Some(rdna4) = TEST_HOST_RDNA4.get() {
+        return rdna4;
+    }
+    HOST_RDNA4.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Pure policy helper for [`amd_strict_fp`].
+pub(crate) fn amd_strict_fp_for(value: Option<&str>, is_amd: bool, is_rdna4: bool) -> bool {
+    match value.map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("1") || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true") => false,
+        Some(v) if v.eq_ignore_ascii_case("0") || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") => true,
+        _ => is_amd && !is_rdna4,
+    }
+}
+
+/// Whether strict console FP semantics (keeping full `legacy_mul` `0 * NaN = 0` guards and
+/// disabling aggressive FP contraction) are forced for AMD RDNA 2/3 GPUs to prevent black NaN
+/// lighting patches. Off on NVIDIA, Intel, and AMD RDNA 4; override via `VCRR_AMD_FAST_FP=1|0`.
+pub fn amd_strict_fp() -> bool {
+    amd_strict_fp_for(
+        std::env::var("VCRR_AMD_FAST_FP").ok().as_deref(),
+        host_is_amd(),
+        host_is_rdna4(),
+    )
 }
 
 /// Whether a pixel shader's non-marked heap index is scalarized with `WaveReadLaneFirst`
@@ -3789,6 +3832,7 @@ thread_local! {
     pub(super) static TEST_USER_ZERO: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     pub(super) static TEST_HOST_NVIDIA: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     pub(super) static TEST_HOST_AMD: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    pub(super) static TEST_HOST_RDNA4: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     pub(super) static SHIFTED_RAW_PROBE: std::cell::RefCell<Option<ShiftedRawProbe>> = const { std::cell::RefCell::new(None) };
 }
 

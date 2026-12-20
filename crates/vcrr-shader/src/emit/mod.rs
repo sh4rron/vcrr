@@ -138,9 +138,9 @@ pub use interphigh::{
 };
 pub use meshexact::{MeshExact, mesh_exact, mesh_exact_setting, summary as mesh_exact_summary};
 pub use lower::{
-    host_float_bits,
-    bvh_fences_enabled, coherent_views_enabled, heap_first_lane, host_is_amd, host_is_rdna2, host_nvidia, host_uses_wave32,
-    rdna2_device, set_host_amd, set_host_max_wave, set_host_nvidia, set_host_rdna2,
+    amd_strict_fp, host_float_bits,
+    bvh_fences_enabled, coherent_views_enabled, heap_first_lane, host_is_amd, host_is_rdna2, host_is_rdna4, host_nvidia, host_uses_wave32,
+    rdna2_device, rdna4_device, set_host_amd, set_host_max_wave, set_host_nvidia, set_host_rdna2, set_host_rdna4,
 };
 pub use rect::rect_list_gs;
 pub use shader::{
@@ -295,7 +295,7 @@ pub(crate) fn flm3_enabled() -> bool {
         })
     }) {
         Some(v) => v,
-        None => !w14_finite_legacy_mul_enabled(),
+        None => !w14_finite_legacy_mul_enabled() && !amd_strict_fp(),
     }
 }
 
@@ -309,14 +309,14 @@ pub fn w14_mesh_workgroup_fold_enabled() -> bool {
     if let Some(v) = W14_MESH_FOLD_OVR.get() {
         return v;
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        parse_opt_active_flag_default(
+    static ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    (*ENV.get_or_init(|| {
+        parse_opt_active_flag_opt(
             &std::env::var("VCRR_OPT_ACTIVE").unwrap_or_default(),
             "W14-MESH-WORKGROUP-FOLD",
-            true,
         )
-    })
+    }))
+    .unwrap_or_else(|| !host_is_amd())
 }
 
 pub fn with_w14_mesh_workgroup_fold<R>(on: bool, f: impl FnOnce() -> R) -> R {
@@ -327,14 +327,14 @@ pub fn w14_mesh_workgroup_fold_v2_enabled() -> bool {
     if let Some(v) = W14_MESH_FOLD_V2_OVR.get() {
         return v;
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        parse_opt_active_flag_default(
+    static ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    (*ENV.get_or_init(|| {
+        parse_opt_active_flag_opt(
             &std::env::var("VCRR_OPT_ACTIVE").unwrap_or_default(),
             "W14-MESH-WORKGROUP-FOLD-V2",
-            true,
         )
-    })
+    }))
+    .unwrap_or_else(|| !host_is_amd())
 }
 
 pub fn with_w14_mesh_workgroup_fold_v2<R>(on: bool, f: impl FnOnce() -> R) -> R {
@@ -2114,21 +2114,25 @@ std::thread_local! {
     static INDIRECT_NOSPLIT_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-pub(crate) fn parse_opt_active_flag_default(raw: &str, name: &str, default: bool) -> bool {
-    let mut out = default;
+pub(crate) fn parse_opt_active_flag_opt(raw: &str, name: &str) -> Option<bool> {
+    let mut out = None;
     for tok in raw.split(|c: char| c == ',' || c == ';' || c.is_ascii_whitespace()) {
         let tok = tok.trim();
         let Some((k, v)) = tok.split_once('=') else { continue };
         if k.trim().eq_ignore_ascii_case(name) {
             let vl = v.trim().to_ascii_lowercase();
             if matches!(vl.as_str(), "0" | "off" | "false" | "no") {
-                out = false;
+                out = Some(false);
             } else if matches!(vl.as_str(), "1" | "on" | "true" | "yes") {
-                out = true;
+                out = Some(true);
             }
         }
     }
     out
+}
+
+pub(crate) fn parse_opt_active_flag_default(raw: &str, name: &str, default: bool) -> bool {
+    parse_opt_active_flag_opt(raw, name).unwrap_or(default)
 }
 
 fn with_opt_override<R>(
@@ -2158,20 +2162,20 @@ fn with_opt_override<R>(
 /// pack/unpack round-trips, and enables native 16-bit inter-stage I/O (`ISG1`/
 /// `OSG1`/`PSG1`) matching Pack C3 mesh and pixel replacements.
 pub fn mesh_f16_intrinsic_sram_enabled() -> bool {
-    static ENV_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static ENV_ENABLED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     if let Some(v) = MESH_F16_INTRINSIC_SRAM_OVERRIDE.with(|o| o.get()) {
         return v;
     }
     if HOST_NATIVE_16BIT.load(std::sync::atomic::Ordering::Relaxed) == 2 {
         return false;
     }
-    *ENV_ENABLED.get_or_init(|| {
-        parse_opt_active_flag_default(
+    (*ENV_ENABLED.get_or_init(|| {
+        parse_opt_active_flag_opt(
             &std::env::var("VCRR_OPT_ACTIVE").unwrap_or_default(),
             "W6-MESH-F16-INTRINSIC-SRAM",
-            true,
         )
-    })
+    }))
+    .unwrap_or_else(|| !host_is_amd())
 }
 
 /// Runs `f` with [`mesh_f16_intrinsic_sram_enabled`] temporarily set to `on` on this thread.
@@ -2297,21 +2301,21 @@ std::thread_local! {
     static W32_CBV_REMAT_OVR: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-fn parse_env_or_opt_flag(env_var: &str, opt_name: &str, default: bool) -> bool {
+fn parse_env_or_opt_flag_opt(env_var: &str, opt_name: &str) -> Option<bool> {
     if let Ok(v) = std::env::var(env_var) {
         let vl = v.trim().to_ascii_lowercase();
         if matches!(vl.as_str(), "0" | "off" | "false" | "no") {
-            return false;
+            return Some(false);
         }
         if matches!(vl.as_str(), "1" | "on" | "true" | "yes") {
-            return true;
+            return Some(true);
         }
     }
-    parse_opt_active_flag_default(
-        &std::env::var("VCRR_OPT_ACTIVE").unwrap_or_default(),
-        opt_name,
-        default,
-    )
+    parse_opt_active_flag_opt(&std::env::var("VCRR_OPT_ACTIVE").unwrap_or_default(), opt_name)
+}
+
+fn parse_env_or_opt_flag(env_var: &str, opt_name: &str, default: bool) -> bool {
+    parse_env_or_opt_flag_opt(env_var, opt_name).unwrap_or(default)
 }
 
 /// Epoch-3 Lever #1: Dynamic-count uniform-prologue `mesh_fold` reconciliation with
@@ -2333,8 +2337,9 @@ pub fn e3_fmad_contract_enabled() -> bool {
     if let Some(v) = E3_FMAD_CONTRACT_OVR.with(|o| o.get()) {
         return v;
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| parse_env_or_opt_flag("VCRR_E3_FMAD_CONTRACT", "E3-FMAD-CONTRACT", true))
+    static ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    (*ENV.get_or_init(|| parse_env_or_opt_flag_opt("VCRR_E3_FMAD_CONTRACT", "E3-FMAD-CONTRACT")))
+        .unwrap_or_else(|| !amd_strict_fp())
 }
 
 pub fn with_e3_fmad_contract<R>(on: bool, f: impl FnOnce() -> R) -> R {
@@ -2400,8 +2405,9 @@ pub fn e3_native_f16_ext_enabled() -> bool {
     if let Some(v) = E3_NATIVE_F16_EXT_OVR.with(|o| o.get()) {
         return v;
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| parse_env_or_opt_flag("VCRR_E3_NATIVE_F16_EXT", "E3-NATIVE-F16-EXT", true))
+    static ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    (*ENV.get_or_init(|| parse_env_or_opt_flag_opt("VCRR_E3_NATIVE_F16_EXT", "E3-NATIVE-F16-EXT")))
+        .unwrap_or_else(|| !host_is_amd())
 }
 
 pub fn with_e3_native_f16_ext<R>(on: bool, f: impl FnOnce() -> R) -> R {
@@ -2439,8 +2445,9 @@ pub fn w32_pressure_hoist_enabled() -> bool {
     if let Some(v) = W32_PRESSURE_HOIST_OVR.with(|o| o.get()) {
         return v;
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| parse_env_or_opt_flag("VCRR_W32_PRESSURE_HOIST", "W32-PRESSURE-HOIST", true))
+    static ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    (*ENV.get_or_init(|| parse_env_or_opt_flag_opt("VCRR_W32_PRESSURE_HOIST", "W32-PRESSURE-HOIST")))
+        .unwrap_or_else(|| !host_is_amd())
 }
 
 pub fn with_w32_pressure_hoist<R>(on: bool, f: impl FnOnce() -> R) -> R {
@@ -2451,8 +2458,9 @@ pub fn w32_pressure_v2_enabled() -> bool {
     if let Some(v) = W32_PRESSURE_V2_OVR.with(|o| o.get()) {
         return v;
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| parse_env_or_opt_flag("VCRR_W32_PRESSURE_V2", "W32-PRESSURE-V2", true))
+    static ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    (*ENV.get_or_init(|| parse_env_or_opt_flag_opt("VCRR_W32_PRESSURE_V2", "W32-PRESSURE-V2")))
+        .unwrap_or_else(|| !host_is_amd())
 }
 
 pub fn with_w32_pressure_v2<R>(on: bool, f: impl FnOnce() -> R) -> R {
@@ -2843,6 +2851,70 @@ mod static_sampler_root_tests {
         for off in ["0", "off", "OFF", " false ", "No"] {
             assert!(!static_sampler_root_from(Some(off)), "{off:?}");
         }
+    }
+
+    #[test]
+    fn amd_strict_fp_and_shader_pass_defaults_respect_host_vendor_and_arch() {
+        use super::{
+            amd_strict_fp, e3_fmad_contract_enabled, e3_native_f16_ext_enabled, flm3_enabled,
+            mesh_f16_intrinsic_sram_enabled, rdna4_device, w14_mesh_workgroup_fold_enabled,
+            w14_mesh_workgroup_fold_v2_enabled, w32_pressure_hoist_enabled,
+            w32_pressure_v2_enabled,
+        };
+        assert!(rdna4_device(0x7550));
+        assert!(rdna4_device(0x7590));
+        assert!(!rdna4_device(0x73FF));
+
+        assert!(super::lower::amd_strict_fp_for(None, true, false));
+        assert!(!super::lower::amd_strict_fp_for(None, true, true));
+        assert!(!super::lower::amd_strict_fp_for(None, false, false));
+        assert!(!super::lower::amd_strict_fp_for(Some("1"), true, false));
+        assert!(super::lower::amd_strict_fp_for(Some("0"), false, false));
+
+        let check = |amd: bool, rdna4: bool, f: fn()| {
+            crate::with_translation_setting(&super::lower::TEST_HOST_AMD, Some(amd), || {
+                crate::with_translation_setting(&super::lower::TEST_HOST_RDNA4, Some(rdna4), f);
+            });
+        };
+
+        // NVIDIA / non-AMD: all fast passes remain ON by default.
+        check(false, false, || {
+            assert!(!amd_strict_fp());
+            assert!(flm3_enabled());
+            assert!(e3_fmad_contract_enabled());
+            assert!(mesh_f16_intrinsic_sram_enabled());
+            assert!(e3_native_f16_ext_enabled());
+            assert!(w14_mesh_workgroup_fold_enabled());
+            assert!(w14_mesh_workgroup_fold_v2_enabled());
+            assert!(w32_pressure_hoist_enabled());
+            assert!(w32_pressure_v2_enabled());
+        });
+
+        // AMD RDNA 2/3: strict FP is ON; FLM3/FMad and NVIDIA wave32/FP16 passes default OFF.
+        check(true, false, || {
+            assert!(amd_strict_fp());
+            assert!(!flm3_enabled());
+            assert!(!e3_fmad_contract_enabled());
+            assert!(!mesh_f16_intrinsic_sram_enabled());
+            assert!(!e3_native_f16_ext_enabled());
+            assert!(!w14_mesh_workgroup_fold_enabled());
+            assert!(!w14_mesh_workgroup_fold_v2_enabled());
+            assert!(!w32_pressure_hoist_enabled());
+            assert!(!w32_pressure_v2_enabled());
+        });
+
+        // AMD RDNA 4: strict FP is OFF (FLM3/FMad ON), while NVIDIA wave32/FP16 passes stay OFF.
+        check(true, true, || {
+            assert!(!amd_strict_fp());
+            assert!(flm3_enabled());
+            assert!(e3_fmad_contract_enabled());
+            assert!(!mesh_f16_intrinsic_sram_enabled());
+            assert!(!e3_native_f16_ext_enabled());
+            assert!(!w14_mesh_workgroup_fold_enabled());
+            assert!(!w14_mesh_workgroup_fold_v2_enabled());
+            assert!(!w32_pressure_hoist_enabled());
+            assert!(!w32_pressure_v2_enabled());
+        });
     }
 }
 

@@ -4262,7 +4262,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vcrr"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "blake3",
@@ -4287,7 +4287,7 @@ dependencies = [
 
 [[package]]
 name = "vcrr-core"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "thiserror 2.0.21",
@@ -4298,18 +4298,18 @@ dependencies = [
 
 [[package]]
 name = "vcrr-deflate"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "vcrr-formats"
-version = "0.4.2"
+version = "0.4.3"
 
 [[package]]
 name = "vcrr-game"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "memchr",
  "thiserror 2.0.21",
@@ -4323,7 +4323,7 @@ dependencies = [
 
 [[package]]
 name = "vcrr-gpu"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "blake3",
@@ -4345,7 +4345,7 @@ dependencies = [
 
 [[package]]
 name = "vcrr-hle"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "blake3",
  "opus-pure",
@@ -4366,14 +4366,14 @@ dependencies = [
 
 [[package]]
 name = "vcrr-ingame-ui"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "vcrr-ui",
 ]
 
 [[package]]
 name = "vcrr-launcher"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "blake3",
@@ -4390,7 +4390,7 @@ dependencies = [
 
 [[package]]
 name = "vcrr-loader"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "blake3",
@@ -4405,7 +4405,7 @@ dependencies = [
 
 [[package]]
 name = "vcrr-pe"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "object",
  "thiserror 2.0.21",
@@ -4413,7 +4413,7 @@ dependencies = [
 
 [[package]]
 name = "vcrr-pipeline"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "blake3",
@@ -4425,7 +4425,7 @@ dependencies = [
 
 [[package]]
 name = "vcrr-recomp"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "blake3",
  "tracing",
@@ -4435,7 +4435,7 @@ dependencies = [
 
 [[package]]
 name = "vcrr-shader"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "blake3",
  "thiserror 2.0.21",
@@ -4448,7 +4448,7 @@ dependencies = [
 
 [[package]]
 name = "vcrr-tracy"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "tracy-client",
  "tracy-client-sys",
@@ -4457,7 +4457,7 @@ dependencies = [
 
 [[package]]
 name = "vcrr-ui"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "bytemuck",
  "fontdue",
@@ -4467,7 +4467,7 @@ dependencies = [
 
 [[package]]
 name = "vcrr-ui-d3d12"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "bytemuck",
  "sha2",

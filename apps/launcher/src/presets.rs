@@ -39,9 +39,9 @@ pub const PRESETS: [Preset; 5] = [
 /// ultra where the Series X profile has medium, ray-traced shadows on.
 pub const PS5_PRO_GRAPHICS: &[(&str, &str)] = &[
     ("lighting_quality", "high"), ("particle_quality", "high"), ("subsurface_scatter_quality", "high"),
-    ("tessellation", "high"), ("texture_quality", "high"), ("volumetrics_quality", "medium"),
+    ("tessellation", "high"), ("texture_quality", "high"), ("volumetrics_quality", "high"),
     ("water_quality", "high"), ("decal_quality", "high"), ("deepsurface_quality", "high"),
-    ("fur_display_quality", "high"), ("hair_simulation_quality", "high"), ("texture_streaming_quality", "medium"),
+    ("fur_display_quality", "high"), ("hair_simulation_quality", "high"), ("texture_streaming_quality", "high"),
     ("ped_max_texture_quality", "high"), ("pom_quality", "high"), ("shadow_alpha_shadow_quality", "high"),
     ("shadow_grass_shadows", "high"), ("shadow_alpha_tinted_shadows", "on"), ("shadow_long_shadows", "on"),
     ("shadow_particle_shadows", "on"), ("tree_tessellation_enabled", "on"), ("vehicle_max_texture_quality", "ultra"),
@@ -62,6 +62,8 @@ pub const PS5_PRO_TRIMMED: &[(&str, &str)] = &[
     ("vehicle_max_texture_quality", "high"),
     ("ped_max_texture_quality", "medium"),
     ("vehicle_hd_count", "1"),
+    ("texture_streaming_quality", "medium"),
+    ("volumetrics_quality", "medium"),
 ];
 
 /// Whether `p` runs trimmed on a card of `vram_gb` (0 when not known: not trimmed).

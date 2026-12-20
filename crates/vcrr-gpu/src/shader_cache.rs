@@ -191,9 +191,11 @@ fn host_profile() -> &'static [u8; 32] {
             u8::from(vcrr_shader::emit::bvh_fences_enabled()),
         ]);
         if vcrr_shader::emit::host_is_amd() || vcrr_shader::emit::heap_first_lane() {
-            hash.update(b"amd-safe-v3");
+            hash.update(b"amd-safe-v4");
             hash.update(&[
                 u8::from(vcrr_shader::emit::host_is_rdna2()),
+                u8::from(vcrr_shader::emit::host_is_rdna4()),
+                u8::from(vcrr_shader::emit::amd_strict_fp()),
                 u8::from(vcrr_shader::emit::coherent_views_enabled()),
                 u8::from(vcrr_shader::emit::shader_d2()),
             ]);

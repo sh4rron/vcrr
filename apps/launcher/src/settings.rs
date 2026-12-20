@@ -33,6 +33,10 @@ pub struct Settings {
     /// Closing the launcher hides it to the Windows system tray so chat notifications still arrive.
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
+    /// Enable HDR output (`VCRR_HDR=1`; also activates live RenoDX/RenoDRT controls in F10).
+    pub hdr: bool,
+    /// Optional comma-separated Store IDs passed via `VCRR_OWNED` for owned durable add-ons.
+    pub owned_ids: String,
     /// The first-run setup was finished.
     pub wizard_done: bool,
     /// BLAKE3 of the `vcrr.exe` last started: another one means an update.
@@ -51,6 +55,8 @@ impl Default for Settings {
             intro: false,
             safer: false,
             close_to_tray: true,
+            hdr: false,
+            owned_ids: String::new(),
             wizard_done: false,
             vcrr_hash: None,
         }
@@ -79,6 +85,17 @@ impl Settings {
     /// The `VCRR_DISPLAY_MODE` value passed to `vcrr.exe`: borderless fullscreen by default, or windowed.
     pub fn display_mode_arg(&self) -> &'static str {
         if self.display_mode == "windowed" { "windowed" } else { "borderless" }
+    }
+
+    /// Normalized comma-separated Store IDs for `VCRR_OWNED`, or `None` when empty.
+    pub fn owned_ids_arg(&self) -> Option<String> {
+        let ids: Vec<String> = self
+            .owned_ids
+            .split(|c: char| c == ',' || c == ';' || c.is_ascii_whitespace())
+            .map(|id| id.trim().to_ascii_uppercase())
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .collect();
+        (!ids.is_empty()).then(|| ids.join(","))
     }
 
     pub fn save(&self, data: &Path) -> anyhow::Result<()> {
@@ -139,7 +156,17 @@ mod tests {
         assert_eq!(loaded.console_arg(), "series-x");
         assert_eq!(loaded.display_mode_arg(), "borderless");
         assert!(loaded.close_to_tray);
+        assert!(!loaded.hdr);
+        assert_eq!(loaded.owned_ids_arg(), None);
         assert!(loaded.wizard_done);
         assert_eq!(loaded.vcrr_hash.as_deref(), Some("oldhash"));
+    }
+
+    #[test]
+    fn normalizes_owned_store_ids_for_env() {
+        let mut s = Settings::default();
+        assert_eq!(s.owned_ids_arg(), None);
+        s.owned_ids = " 9n123abc , 9p456def; invalid-id \n 9q789ghi ".into();
+        assert_eq!(s.owned_ids_arg().as_deref(), Some("9N123ABC,9P456DEF,9Q789GHI"));
     }
 }
