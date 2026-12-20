@@ -47,24 +47,32 @@ after numbers.
 
 ## Where it stands
 
-**v0.4.0: 35 fps++ on Series X at 1440p (DLSS Quality, no frame generation) on an RTX 4060 Laptop.** New in v0.4.0:
+**v0.4.3: 35 fps++ on Series X at 1440p (DLSS Quality, no frame generation) on an RTX 4060 Laptop.** Highlights across v0.4.0 to v0.4.3:
 
-- **LLVM PGO + Fat LTO, dedicated submit-ahead GPU worker, and faster translated shaders:** ~4%
-  smaller DXIL overall (up to 12% fewer instructions in the heaviest shaders), non-blocking Reflex
-  pacing by default, 0.2 ms median frame-to-frame delta, and 0.0 ms pipeline compile waits.
+- **NVIDIA Streamline FG default, 2 GB shader heap, and Intel XeSS upscaling (v0.4.3):** fixed
+  NVIDIA Frame Generation falling back to driver NGX (`0xbad00005` -> silent FSR FG flicker),
+  raised the NVIDIA shader heap profile to 2048 MiB, bundled `libxess.dll` in `bin\xess\` for
+  Intel XeSS upscaling + FG, raised PS5 Pro texture streaming and volumetrics to High on 12 GB+
+  GPUs (keeping 8 GB cards trimmed to ~6.2 GB), and added HDR output (`VCRR_HDR`) and Owned Store
+  IDs (`VCRR_OWNED`) directly in Launcher Settings.
+- **AMD Radeon RX 6000 / 7000 (RDNA 2/3) live-verified (v0.4.2-v0.4.3):** fixed the in-world
+  `0x887A0006` GPU page fault (live-verified on RX 6600) and fixed black NaN lighting patches on
+  roads, sidewalks, and vehicles by preserving strict console FP guards and disabling
+  NVIDIA-specific wave32/FP16 shader passes on AMD (NVIDIA keeps full speed).
+- **LLVM PGO + Fat LTO, dedicated submit-ahead GPU worker, and faster translated shaders (v0.4.0):**
+  ~4% smaller DXIL overall (up to 12% fewer instructions in the heaviest shaders), non-blocking
+  Reflex pacing by default, 0.2 ms median frame-to-frame delta, and 0.0 ms pipeline compile waits.
 - **RTX 40 MFG 3x & 4x, FSR 3.1 FG (2x), and Reflex 2 Frame Warp (experimental):** RTX 40 3x/4x
   live-verified on RTX 4060 Laptop with `Streamline+` (`slproxy`) fixed, FSR 3.1 2x unlocked for
   non-RTX-40 cards, and 1-click Reflex 2 download in the launcher.
 - **PS5 Pro preset & 8 GB VRAM overhaul:** 1440p Series X with higher visual settings (playable
   even on 8 GB VRAM), 1,024-shard texture layout cache, 4000 MB streaming floor, 0.5 s
   pressure-aware sparse tile unmap, and zero-copy DirectStorage mip streaming.
-- **Launcher overhaul with live Community chat:** real-time channels (`#general`, `#help`, `#bugs`,
-  `#showcase`), threads, GitHub login, image/log uploads, GIF picker, Before you play Home card,
-  Borderless/Windowed & Unlimited FPS cap, ~8 MB RAM idle (0 MB WebView2 in-game), mod-DLL crash
-  protection, and 1-click in-place auto-update from v0.3.0.
-- **AMD RX 6000/7000 & Intel Arc RT hang guard** (`0x887A0006`, unit-tested, inactive on NVIDIA),
-  F10 Weather fix enabled by default, smarter DLSS presets (K / M / L), and borderless no longer
-  steals focus.
+- **Launcher overhaul with live Community chat & system tray notifications:** real-time channels
+  (`#general`, `#help`, `#bugs`, `#showcase`), threads, GitHub login, image/log uploads, GIF
+  picker, minimize-to-tray with native Windows reply/@mention notifications, live Depth of Field
+  toggle in F10, Before you play Home card, Borderless/Windowed & Unlimited FPS cap, ~8 MB RAM
+  idle (0 MB WebView2 in-game), mod-DLL crash protection, and 1-click in-place auto-update.
 
 Earlier, v0.3.0 introduced VCRR's own 9-language launcher, live F10 frame-rate caps, ultrawide/16:10
 support, Intel XeSS frame generation, and Crash Guard; v0.2.1 ended audio stutter, moved autosaves
@@ -103,7 +111,8 @@ than drawing (about 16 ms of real work in a 42 ms frame). That is what VCRR work
 
 - **Windows 10 or 11, 64-bit**, and your own copy of the game, unpacked.
 - **A graphics card with 8 GB of video memory or more.** VCRR is tuned on an NVIDIA RTX 4060
-  Laptop; AMD and Intel cards start too but are not tested with VCRR releases yet.
+  Laptop; AMD Radeon RX 6000/7000 (RDNA 2/3) is live-verified on RX 6600, and Intel Arc cards are
+  supported with unit-tested RT guards.
 - **16 GB of RAM runs it:** players report it playable, and VCRR uses about 10 GB in the city.
   32 GB leaves room for everything else. On 16 GB keep Windows' page file on, on an SSD.
 
@@ -119,7 +128,7 @@ than drawing (about 16 ms of real work in a 42 ms frame). That is what VCRR work
 3. **If the shader heap was not set** (you said no, or the game ends with `0x887A0005` a few
    minutes in), set it by hand from an Administrator PowerShell in that folder:
    ```powershell
-   .\bin\vcrr.exe nv-profile --mb 1024
+   .\bin\vcrr.exe nv-profile --mb 2048
    ```
    **Coming from another build?** The driver's profile belongs to an executable by its
    name, so one made for another exe does not cover `vcrr.exe`. `.\bin\vcrr.exe nv-profile` (no
@@ -211,7 +220,11 @@ here.
 
 ## Shoutouts
 
-VCRR stands on open-source work released under the GPL by the community, whose authors keep
-their copyright. Thank you to them, and to everyone who sent captures, logs and fixes.
+VCRR stands on open-source software, graphics SDKs, and hours of testing from the community. Thank
+you to every author, maintainer, and player who sent captures, logs, benchmarks, and bug reports:
 
-- **[XCL](https://github.com/ivall/xcl)** by ivall and contributors (`GPL-2.0-only`): a behavioural reference.
+- **eryk (`larp`) & upstream GPL contributors:** foundational runtime and translation work that VCRR builds upon under the GPL-3.0 license.
+- **[XCL](https://github.com/ivall/xcl)** by ivall and contributors (`GPL-2.0-only`): an early behavioural reference.
+- **Open-source Rust & C ecosystems:** [Tauri](https://tauri.app) (launcher shell), [mimalloc](https://github.com/microsoft/mimalloc) (v3 global allocator), [libdeflate](https://github.com/ebiggers/libdeflate) (fast zlib/DirectStorage decompression), [iced-x86](https://github.com/icedland/iced) (x86-64 decoder), [blake3](https://github.com/BLAKE3-team/BLAKE3), [Tracy](https://github.com/wolfpld/tracy) (frame profiler), and the Rust & LLVM PGO/LTO toolchains.
+- **Graphics & Upscaler SDKs:** [DirectX 12 Agility SDK](https://devblogs.microsoft.com/directx/directx12agility/), [NVIDIA Streamline & DLSS SDK](https://github.com/NVIDIA-RTX/Streamline), [AMD FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK), and [Intel XeSS SDK](https://github.com/intel/xess).
+- **VCRR Community testers & contributors:** everyone in the Launcher Community chat and Discord/Fluxer who shared `play.log` captures, AMD RDNA 2/3 & RTX 40/50 hardware tests, shader/VRAM reports, and feedback that directly shaped v0.4.x.
