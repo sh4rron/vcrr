@@ -85,6 +85,7 @@ pub mod console;
 pub mod copyback;
 mod copyslab;
 mod directslab;
+mod ownedslab;
 #[cfg(feature = "diagnostics")]
 mod constcheck;
 #[cfg(feature = "diagnostics")]
