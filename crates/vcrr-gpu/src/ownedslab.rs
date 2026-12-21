@@ -57,11 +57,6 @@ struct Counts {
 
 static COUNTS: Counts = Counts { live: AtomicU64::new(0), kept: AtomicU64::new(0) };
 
-/// `[live, kept]` bytes, for the driving line.
-pub(crate) fn counts() -> [u64; 2] {
-    [COUNTS.live.load(Relaxed), COUNTS.kept.load(Relaxed)]
-}
-
 /// A heap's share of `Counts::kept`, given back when the last copy in it and
 /// the heap's turn as the one placed in are over.
 struct Book {
