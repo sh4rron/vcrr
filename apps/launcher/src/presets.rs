@@ -88,6 +88,23 @@ pub fn graphics_lines(p: &Preset, vram_gb: f64) -> Vec<(&'static str, &'static s
         .collect()
 }
 
+/// The title's heavy `[untested]` lines no preset sets, which a picked preset still takes
+/// back to `default`: left from a manual or older setup they kept costing frames after a
+/// preset was chosen (a 6 GB card in the city: volumetric lighting at ultra and the
+/// unclamped raymarch).
+pub const PRESET_RESETS: &[(&str, &str)] = &[
+    ("alpha_transmission", "default"),
+    ("volumetrics_lighting_quality", "default"),
+    ("decoration_resolution_shift", "default"),
+];
+
+/// [`graphics_lines`] and [`PRESET_RESETS`]: every `[untested]` line a picked preset writes.
+pub fn untested_lines(p: &Preset, vram_gb: f64) -> Vec<(&'static str, &'static str)> {
+    let mut lines = graphics_lines(p, vram_gb);
+    lines.extend(PRESET_RESETS.iter().filter(|(k, _)| !lines.iter().any(|(l, _)| l == k)).copied().collect::<Vec<_>>());
+    lines
+}
+
 pub fn by_id(id: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.id == id)
 }
@@ -257,5 +274,24 @@ mod tests {
         }
         // Other presets never trim.
         assert!(PRESETS.iter().filter(|p| p.id != "ps5-pro").all(|p| !trimmed(p, 4.0)));
+    }
+
+    /// Every preset takes the heavy lines no preset sets back to `default`, each a real
+    /// setting of the title, and the unclamped raymarch too (through the PS5 Pro list).
+    #[test]
+    fn every_preset_resets_left_behind_heavy_lines() {
+        for p in &PRESETS {
+            let lines = untested_lines(p, 8.0);
+            for (k, v) in PRESET_RESETS {
+                assert!(lines.contains(&(k, v)), "{} {k}", p.id);
+                assert!(vcrr_game::settings::SETTINGS.iter().any(|s| s.key == *k), "{k} is a title setting");
+            }
+            let raymarch = lines.iter().find(|(k, _)| *k == "volumetrics_raymarch_resolution_unclamped").unwrap();
+            assert_eq!(raymarch.1 == "default", p.id != "ps5-pro", "{}", p.id);
+            let mut keys: Vec<_> = lines.iter().map(|(k, _)| *k).collect();
+            keys.sort_unstable();
+            keys.dedup();
+            assert_eq!(keys.len(), lines.len(), "{} writes a line once", p.id);
+        }
     }
 }

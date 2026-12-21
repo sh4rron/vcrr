@@ -243,7 +243,7 @@ impl App {
             .map(|p| presets::title_lines(&presets::for_display(p, self.hw.display, self.hw.vram_gb), self.hw.nvidia, self.hw.framegen))
             .unwrap_or_default();
         if let Some(p) = preset
-            && title::set(&ini, "untested", &presets::graphics_lines(p, self.hw.vram_gb)).is_err()
+            && title::set(&ini, "untested", &presets::untested_lines(p, self.hw.vram_gb)).is_err()
         {
             return false;
         }
