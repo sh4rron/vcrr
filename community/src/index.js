@@ -1,8 +1,10 @@
 // VCRR's community server on Cloudflare Workers (free tier): GitHub sign-in, chat rooms (one
 // Durable Object each, WebSockets that sleep when quiet) and the forum, files and moderation
-// (one Durable Object, `Hub`). Only the launcher talks to it.
+// (one Durable Object, `Hub`). The launcher talks to it, and phones read and write the rooms
+// through the page at `/chat`.
 
 import { sign, verify } from './session.js';
+import { chatPage } from './chat.js';
 
 export { Hub } from './hub.js';
 export { Room } from './room.js';
@@ -93,6 +95,7 @@ export default {
     const path = url.pathname;
     try {
       if (path === '/' || path === '/health') return json({ ok: true, rooms: ROOMS });
+      if ((path === '/chat' || path === '/chat/') && req.method === 'GET') return chatPage();
       if (path === '/auth/start' && req.method === 'POST') return await authStart(env);
       if (path === '/auth/poll' && req.method === 'POST') return await authPoll(req, env);
       if (path === '/api/gifs') return await gifs(url, env);
