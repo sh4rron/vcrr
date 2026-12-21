@@ -138,16 +138,16 @@ fn run_opus_job(job: OpusJob) {
     }
 }
 
-/// Runtime toggle for native SIMD C `libopus` (`VCRR_NATIVE_OPUS=0` falls back
-/// to pure-Rust `opus-pure` for clean A/B benchmarking).
+/// The C `libopus` (`VCRR_NATIVE_OPUS=1`), opt-in: the linked library is built
+/// with its internal assertions on, and one that fails (a player's run ended in
+/// `silk/decode_indices.c` line 82, `psNLSF_CB->order == LPC_order`) aborts the
+/// whole process, where `opus-pure`'s fails as a panic [`OpusDecoder::decode`]
+/// catches, the packet given as silence.
 #[cfg(native_opus)]
 fn use_native_opus() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = !matches!(
-            std::env::var("VCRR_NATIVE_OPUS").ok().as_deref().map(str::trim),
-            Some("0" | "false" | "off" | "no")
-        );
+        let on = vcrr_core::switch::on("VCRR_NATIVE_OPUS");
         tracing::info!(native_opus = on, "audio decoder: Opus backend selected");
         on
     })
@@ -267,7 +267,23 @@ impl OpusDecoder {
         match self {
             #[cfg(native_opus)]
             Self::Native(d) => d.decode(packet, max_frames, pcm).map_err(|_| ()),
-            Self::Pure(d) => d.decode(packet, max_frames, pcm).map_err(|_| ()),
+            Self::Pure(d) => {
+                let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    d.decode(packet, max_frames, pcm)
+                }));
+                match decoded {
+                    Ok(decoded) => decoded.map_err(|_| ()),
+                    Err(_) => {
+                        // The decoder's state is not to be trusted after a
+                        // failed check inside it: back to as created.
+                        warn_once_bad_packet(packet.len());
+                        if let Ok(fresh) = opus_pure::OpusDecoder::new(48_000, d.channels()) {
+                            **d = fresh;
+                        }
+                        Err(())
+                    }
+                }
+            }
         }
     }
 
@@ -277,6 +293,14 @@ impl OpusDecoder {
             Self::Native(d) => d.reset_state().map_err(|_| ()),
             Self::Pure(d) => d.reset_state().map_err(|_| ()),
         }
+    }
+}
+
+/// Said once a run: a packet the decoder failed inside of (given as silence).
+fn warn_once_bad_packet(bytes: usize) {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        tracing::warn!(bytes, "audio: an Opus packet failed inside the decoder; it plays as silence and the stream's decoder starts over");
     }
 }
 
@@ -1527,6 +1551,33 @@ mod tests {
         assert_eq!(conv.input_head, 0);
         assert_eq!(conv.input_frames(), 0);
         assert!(conv.output.is_empty());
+    }
+
+    /// A player's run ended inside the C decoder's assertions: what the title
+    /// gives the decoder never takes the process down, and a good packet
+    /// after bad ones decodes again.
+    #[test]
+    fn garbage_packets_never_end_the_process_and_decoding_goes_on() {
+        let tone: Vec<f32> = (0..960).map(|i| (i as f32 * 0.05).sin() * 0.4).collect();
+        let mut encoder = OpusEncoder::new(48_000, 2, Application::Audio).unwrap();
+        let stereo: Vec<f32> = tone.iter().flat_map(|&v| [v, -v]).collect();
+        let mut good = [0u8; 1500];
+        let good_len = encoder.encode(&stereo, 960, &mut good).unwrap();
+        let mut decoder = OpusDecoder::new(48_000, 2).unwrap();
+        let mut pcm = vec![0f32; MAX_FRAMES * 2];
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        for round in 0..4000 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let len = 1 + (seed >> 54) as usize % 400;
+            let packet: Vec<u8> = (0..len)
+                .map(|i| (seed.rotate_left((i % 64) as u32) >> 24) as u8 ^ i as u8)
+                .collect();
+            let _ = decoder.decode(&packet, MAX_FRAMES, &mut pcm);
+            if round % 500 == 0 {
+                assert_eq!(decoder.decode(&good[..good_len], MAX_FRAMES, &mut pcm), Ok(960), "round {round}");
+            }
+        }
+        assert_eq!(decoder.decode(&good[..good_len], MAX_FRAMES, &mut pcm), Ok(960));
     }
 
     #[test]
