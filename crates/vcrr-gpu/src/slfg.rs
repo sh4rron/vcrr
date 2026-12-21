@@ -728,6 +728,21 @@ mod adapter_tests {
     }
 
     #[test]
+    fn a_repeated_warning_is_said_a_few_times_then_once_in_a_thousand_and_others_still_get_through() {
+        let mut said = Repeats::new();
+        let tag = "Failed to find global tag 'kBufferTypeDepth'";
+        let times: Vec<u64> = (0..2500).filter_map(|_| said.count(tag)).collect();
+        assert_eq!(times, [1, 2, 3, 1000, 2000]);
+        assert_eq!(said.count("another warning"), Some(1));
+        let mut said = Repeats::new();
+        for i in 0..Repeats::KINDS {
+            said.count(&format!("kind {i}"));
+        }
+        assert_eq!(said.count("one too many"), Some(1), "past the kinds kept, texts share one count");
+        assert_eq!(said.count("and another"), Some(2));
+    }
+
+    #[test]
     fn the_hint_for_disabled_scheduling_comes_from_windows_not_a_fixed_string() {
         assert_eq!(unsupported_hint(abi::RESULT_DRIVER_OUT_OF_DATE, None), " (update the NVIDIA driver)");
         assert_eq!(unsupported_hint(abi::RESULT_ADAPTER_NOT_SUPPORTED, None), "");
@@ -748,20 +763,59 @@ unsafe extern "C" fn log_message(kind: u32, message: *const c_char) {
     if text.contains("since it is was not requested by the host") {
         return;
     }
-    static SAID: AtomicU64 = AtomicU64::new(0);
+    static SAID: Mutex<Repeats> = Mutex::new(Repeats::new());
     match kind {
         abi::LOG_ERROR | abi::LOG_WARN => {
-            // A bound: Streamline repeats itself every frame when unhappy.
-            let n = SAID.fetch_add(1, Relaxed);
-            if n < 200 || (n.is_multiple_of(1000) && !crate::pacing::active()) {
-                if kind == abi::LOG_ERROR {
-                    tracing::error!(target: "streamline", "{text}");
-                } else {
-                    tracing::warn!(target: "streamline", "{text}");
-                }
+            // A bound: Streamline repeats itself every frame when unhappy (a missing tag at
+            // each frame of a menu or a cut), so each message is said a few times, then once
+            // in a while with how often it came.
+            let Some(times) = SAID.lock().unwrap_or_else(|e| e.into_inner()).count(text) else { return };
+            if times > Repeats::SAID_IN_FULL && crate::pacing::active() {
+                return;
+            }
+            let again = if times > 1 { format!(" (said {times} times)") } else { String::new() };
+            if kind == abi::LOG_ERROR {
+                tracing::error!(target: "streamline", "{text}{again}");
+            } else {
+                tracing::warn!(target: "streamline", "{text}{again}");
             }
         }
         _ => crate::pacing::unpaced!(debug, target: "streamline", "{text}"),
+    }
+}
+
+/// How often each of Streamline's warnings came, by its text (the first [`Repeats::KINDS`]
+/// texts; any other shares one count).
+struct Repeats {
+    seen: Vec<(u64, u64)>,
+    other: u64,
+}
+
+impl Repeats {
+    const KINDS: usize = 64;
+    const SAID_IN_FULL: u64 = 3;
+    const SAID_EVERY: u64 = 1000;
+
+    const fn new() -> Repeats {
+        Repeats { seen: Vec::new(), other: 0 }
+    }
+
+    /// Counts `text`; the count where it is to be said: its first few times, then every
+    /// [`Repeats::SAID_EVERY`]th.
+    fn count(&mut self, text: &str) -> Option<u64> {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let key = BuildHasherDefault::<DefaultHasher>::default().hash_one(text);
+        let n = if let Some((_, n)) = self.seen.iter_mut().find(|(k, _)| *k == key) {
+            *n += 1;
+            *n
+        } else if self.seen.len() < Self::KINDS {
+            self.seen.push((key, 1));
+            1
+        } else {
+            self.other += 1;
+            self.other
+        };
+        (n <= Self::SAID_IN_FULL || n.is_multiple_of(Self::SAID_EVERY)).then_some(n)
     }
 }
 
