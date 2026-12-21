@@ -467,10 +467,10 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
                             name,
                             path.display()
                         );
-                        s.menu.note = Some(format!(
-                            "Bound {} -> {name} (saved to {}).",
+                        s.menu.note = Some(rebound_note(
                             meta.label,
-                            path.file_name().unwrap_or_default().to_string_lossy()
+                            &name,
+                            &path.file_name().unwrap_or_default().to_string_lossy(),
                         ));
                     }
                     Err(e) => {
@@ -1604,5 +1604,23 @@ mod dialog_cap_tests {
             assert!(!s.menu.open, "a held key opened the menu: {action:#x}");
             assert!(s.menu.dialog_release.is_none());
         }
+    }
+}
+
+/// F10's note after a key is bound: the key works at once, while the on-screen key prompts,
+/// drawn once when the title loads them, show it from the next start.
+fn rebound_note(label: &str, key: &str, file: &str) -> String {
+    format!("Bound {label} -> {key} (saved to {file}). On-screen key prompts show it from the next start.")
+}
+
+#[cfg(test)]
+mod rebound_note_tests {
+    /// A player who binds a key in F10 is told when its prompts follow (reported as prompts
+    /// stuck at the default keys).
+    #[test]
+    fn the_note_says_when_prompts_follow() {
+        let note = super::rebound_note("Melee", "MMB", "controls.ini");
+        assert!(note.starts_with("Bound Melee -> MMB (saved to controls.ini)."));
+        assert!(note.contains("next start"));
     }
 }
