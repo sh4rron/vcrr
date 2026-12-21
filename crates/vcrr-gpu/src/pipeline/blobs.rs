@@ -1086,13 +1086,7 @@ fn locate_fault_address(address: usize) -> String {
 /// guard is active; `0` disables). Avoids re-crashing `amdxc64.dll` across runs.
 fn fault_list_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        !std::env::var("VCRR_AMD_FAULT_LIST")
-            .ok()
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false"))
-    })
+    *ON.get_or_init(|| vcrr_core::switch::on_unless_off("VCRR_AMD_FAULT_LIST"))
 }
 
 struct FaultList {

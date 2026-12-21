@@ -28,6 +28,28 @@ pub(crate) fn value_on(name: &str, value: Option<&OsStr>) -> bool {
     }
 }
 
+/// Read the default-on switch `name`: on when unset, off only for an off
+/// word (an empty value too), on with a warning for any other value. Each
+/// call reads again; a caller that needs a fixed answer caches it.
+pub fn on_unless_off(name: &str) -> bool {
+    told_in(name, std::env::var_os(name).as_deref()).unwrap_or(true)
+}
+
+/// What the switch `name` says when set: `Some(true)` for an on word,
+/// `Some(false)` for an off word, `None` when unset (the caller's default),
+/// and on with a warning for any other value.
+pub fn told(name: &str) -> Option<bool> {
+    told_in(name, std::env::var_os(name).as_deref())
+}
+
+/// [`told`] from a value already read; `name` is only for the warning.
+pub fn told_in(name: &str, value: Option<&OsStr>) -> Option<bool> {
+    match said(value) {
+        Said::Unset => None,
+        _ => Some(value_on(name, value)),
+    }
+}
+
 /// Read the word variable `name` from the environment: the one of `words`
 /// it is set to, `None` when unset or empty, and `None` with a warning for
 /// any other value (the caller decides what `None` means). Each call reads the
@@ -77,7 +99,7 @@ fn said(value: Option<&OsStr>) -> Said<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Said, said, value_on};
+    use super::{Said, said, told_in, value_on};
     use std::ffi::OsStr;
 
     fn said_str(value: &str) -> Said<'_> {
@@ -128,5 +150,19 @@ mod tests {
         assert!(!on(Some("")), "empty");
         assert!(on(Some("1")), "\"1\"");
         assert!(on(Some("garbage")), "an unknown word reads as on");
+    }
+
+    #[test]
+    fn told_leaves_unset_to_the_caller_and_reads_words_as_on_does() {
+        let told = |value: Option<&str>| told_in("VCRR_TEST", value.map(OsStr::new));
+        assert_eq!(told(None), None, "unset: the caller's default");
+        assert_eq!(told(Some("0 ")), Some(false));
+        assert_eq!(told(Some("")), Some(false), "empty is an off word");
+        assert_eq!(told(Some("off")), Some(false));
+        assert_eq!(told(Some("1")), Some(true));
+        assert_eq!(told(Some("garbage")), Some(true), "an unknown word reads as on");
+        // A default-on switch: on unless an off word.
+        assert!(told(None).unwrap_or(true));
+        assert!(!told(Some("no")).unwrap_or(true));
     }
 }

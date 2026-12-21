@@ -215,10 +215,7 @@ fn source() -> String {
 }
 
 fn env_enabled(name: &str) -> bool {
-    !matches!(
-        std::env::var(name).ok().as_deref().map(str::trim).map(str::to_ascii_lowercase).as_deref(),
-        Some("0" | "off" | "false" | "no")
-    )
+    vcrr_core::switch::on_unless_off(name)
 }
 
 pub(crate) fn enabled() -> bool {

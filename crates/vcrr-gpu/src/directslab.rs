@@ -328,11 +328,7 @@ pub(crate) fn note_view_lease(lease: &Arc<DirectLease>) {
 
 fn enabled(dedicated: u64) -> bool {
     static OVERRIDE: OnceLock<Option<bool>> = OnceLock::new();
-    let asked = *OVERRIDE.get_or_init(|| match std::env::var("VCRR_FED_DIRECT").as_deref() {
-        Ok("1") => Some(true),
-        Ok("0") => Some(false),
-        _ => None,
-    });
+    let asked = *OVERRIDE.get_or_init(|| vcrr_core::switch::told("VCRR_FED_DIRECT"));
     enabled_for(asked, dedicated)
 }
 
