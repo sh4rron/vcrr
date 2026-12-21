@@ -28,7 +28,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
@@ -140,9 +140,13 @@ impl SlabRanges {
     }
 
     /// Returns whether the slab is empty, once this retirement is complete.
-    fn reclaim(&mut self, offset: u64, len: u64) -> bool {
+    /// A range a descriptor still names (`reusable` false) is not given out
+    /// again: it goes with the slab.
+    fn reclaim(&mut self, offset: u64, len: u64, reusable: bool) -> bool {
         self.retiring -= 1;
-        self.free.give(offset, len);
+        if reusable {
+            self.free.give(offset, len);
+        }
         self.live == 0 && self.retiring == 0
     }
 }
@@ -156,6 +160,8 @@ struct Retired {
     offset: u64,
     len: u64,
     retired_at: u64,
+    /// No descriptor kept the slice's address without its lease.
+    reusable: bool,
 }
 
 impl Retired {
@@ -192,7 +198,7 @@ impl SlabPool {
                 continue;
             }
             let empty = if let Some(slab) = self.slabs.get_mut(&item.slab_id) {
-                slab.ranges.reclaim(item.offset, item.len)
+                slab.ranges.reclaim(item.offset, item.len, item.reusable)
             } else {
                 false
             };
@@ -235,6 +241,9 @@ pub(crate) struct DirectLease {
     slab_id: u64,
     offset: u64,
     alloc_len: u64,
+    /// A descriptor took the slice's address without keeping this lease
+    /// ([`note_view_lease`] outside [`capture_view_lease`]).
+    exported: AtomicBool,
 }
 
 impl DirectLease {
@@ -249,6 +258,7 @@ impl DirectLease {
             offset: self.offset,
             len: self.alloc_len,
             retired_at,
+            reusable: !self.exported.load(Ordering::Relaxed),
         });
     }
 }
@@ -306,6 +316,12 @@ pub(crate) fn note_view_lease(lease: &Arc<DirectLease>) {
             } else {
                 *held = Some(lease.clone());
             }
+        } else {
+            // A heap slot of the title's can keep the backing buffer and the
+            // slice's address after its shadow is gone: reused, the slice
+            // would hand that slot another buffer's bytes (black or noisy
+            // spots on roads, 8 GB cards). The range waits for its slab.
+            lease.exported.store(true, Ordering::Relaxed);
         }
     });
 }
@@ -433,6 +449,7 @@ fn alloc_slice(host: &crate::host::Host, kind: PoolKind, alloc_len: u64) -> Opti
             slab_id,
             offset,
             alloc_len,
+            exported: AtomicBool::new(false),
         }),
     })
 }
@@ -524,19 +541,56 @@ mod tests {
         assert_eq!(ranges.take(ALIGN), Some((0, false)));
         assert_eq!(ranges.take(ALIGN), Some((ALIGN, false)));
         ranges.retire();
-        let entry = Retired { slab_id: 1, offset: 0, len: ALIGN, retired_at: 4 };
+        let entry = Retired { slab_id: 1, offset: 0, len: ALIGN, retired_at: 4, reusable: true };
         assert!(!entry.ready(3));
         assert_eq!(ranges.take(ALIGN), Some((2 * ALIGN, false)));
         assert!(entry.ready(4));
-        assert!(!ranges.reclaim(entry.offset, entry.len));
+        assert!(!ranges.reclaim(entry.offset, entry.len, entry.reusable));
         assert_eq!(ranges.take(ALIGN), Some((0, true)));
 
         for _ in 0..3 {
             ranges.retire();
         }
-        assert!(!ranges.reclaim(2 * ALIGN, ALIGN));
-        assert!(!ranges.reclaim(ALIGN, ALIGN));
-        assert!(ranges.reclaim(0, ALIGN));
+        assert!(!ranges.reclaim(2 * ALIGN, ALIGN, true));
+        assert!(!ranges.reclaim(ALIGN, ALIGN, true));
+        assert!(ranges.reclaim(0, ALIGN, true));
+    }
+
+    /// A slice whose address a descriptor kept without its lease is never
+    /// handed out again, and its slab still empties.
+    #[test]
+    fn a_range_a_descriptor_still_names_is_never_reused() {
+        let mut ranges = SlabRanges::default();
+        assert_eq!(ranges.take(ALIGN), Some((0, false)));
+        assert_eq!(ranges.take(ALIGN), Some((ALIGN, false)));
+        ranges.retire();
+        assert!(!ranges.reclaim(0, ALIGN, false));
+        assert_eq!(ranges.take(ALIGN), Some((2 * ALIGN, false)), "the kept range is skipped");
+        ranges.retire();
+        ranges.retire();
+        assert!(!ranges.reclaim(ALIGN, ALIGN, true));
+        assert!(ranges.reclaim(2 * ALIGN, ALIGN, true));
+    }
+
+    /// `note_view_lease` with no capture open marks the lease as named by a
+    /// descriptor; inside a capture it is taken by the capture instead.
+    #[test]
+    fn a_lease_named_outside_a_capture_is_exported() {
+        let lease = Arc::new(DirectLease {
+            kind: PoolKind::Uploaded,
+            slab_id: 0,
+            offset: 0,
+            alloc_len: ALIGN,
+            exported: AtomicBool::new(false),
+        });
+        VIEW_LEASE.with_borrow_mut(|c| *c = Some(None));
+        note_view_lease(&lease);
+        let captured = VIEW_LEASE.take().flatten();
+        assert!(captured.is_some_and(|c| Arc::ptr_eq(&c, &lease)));
+        assert!(!lease.exported.load(Ordering::Relaxed));
+        note_view_lease(&lease);
+        assert!(lease.exported.load(Ordering::Relaxed));
+        std::mem::forget(Arc::try_unwrap(lease).ok());
     }
 
     #[test]
