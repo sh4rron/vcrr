@@ -163,9 +163,7 @@ impl App {
             ("VCRR_XESS_PATH".to_string(), path(self.places.bin.join("xess"))),
             ("VCRR_DISPLAY_MODE".to_string(), s.display_mode_arg().to_string()),
         ];
-        if o.resolution != "default" {
-            env.push(("VCRR_RESOLUTION".into(), o.resolution.clone()));
-        }
+        env.extend(o.env());
         if s.hdr {
             env.push(("VCRR_HDR".into(), "1".into()));
         }

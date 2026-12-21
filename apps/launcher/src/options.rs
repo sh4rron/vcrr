@@ -59,6 +59,19 @@ impl Options {
         })
     }
 
+    /// The `VCRR_*` switches these options start vcrr.exe with, as `launch.ps1` sets them: a
+    /// number fixes the frame-rate cap, a size the output size; `default` leaves each alone.
+    pub fn env(&self) -> Vec<(String, String)> {
+        let mut env = Vec::new();
+        if self.frame_rate != "default" {
+            env.push(("VCRR_FRAME_RATE".to_string(), self.frame_rate.clone()));
+        }
+        if self.resolution != "default" {
+            env.push(("VCRR_RESOLUTION".to_string(), self.resolution.clone()));
+        }
+        env
+    }
+
     /// The problems `options.ps1` would refuse the file for (empty: it starts).
     pub fn problems(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -189,6 +202,18 @@ mod tests {
         assert_eq!(o.game_dir, r"D:\Games\My #1 Copy");
         assert_eq!((o.frame_rate.as_str(), o.resolution.as_str()), ("40", "1920x1080"));
         assert_eq!((o.data_dir.as_str(), o.stream_budget.as_str()), ("default", "default"));
+    }
+
+    /// The launcher passes the picked frame-rate cap on: without it a 40 picked there played at
+    /// the title's own 30.
+    #[test]
+    fn the_picked_frame_rate_and_size_reach_vcrr() {
+        let o = Options { frame_rate: "40".into(), resolution: "1920x1080".into(), ..Options::default() };
+        assert_eq!(
+            o.env(),
+            vec![("VCRR_FRAME_RATE".to_string(), "40".to_string()), ("VCRR_RESOLUTION".to_string(), "1920x1080".to_string())]
+        );
+        assert!(Options::default().env().is_empty());
     }
 
     #[test]
