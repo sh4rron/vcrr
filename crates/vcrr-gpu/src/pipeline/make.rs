@@ -3326,6 +3326,14 @@ fn preload_done(made: u64) -> ! {
     let not_written = super::blobs::queued_writes();
     tracing::info!(made, blobs_not_written = not_written, pack_flushed, "pipelines: preload done, leaving");
     vcrr_core::logging::flush(vcrr_core::logging::FLUSH_LIMIT);
+    // Not `exit`: its DLL detach can wait forever on a driver or overlay
+    // thread, the launcher then waits on a run that has finished (seen as
+    // preparation held at 100%). Everything kept is on disk by now.
+    #[cfg(windows)]
+    // SAFETY: ends this process, as the title's own end does.
+    unsafe {
+        windows_sys::Win32::System::Threading::TerminateProcess(windows_sys::Win32::System::Threading::GetCurrentProcess(), 0)
+    };
     std::process::exit(0);
 }
 

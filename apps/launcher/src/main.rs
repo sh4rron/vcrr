@@ -967,6 +967,15 @@ fn pump_log(rx: std::sync::mpsc::Receiver<String>, log: &Path, mut each: impl Fn
     tail
 }
 
+/// How long a preparation run that said it is done may take to leave before it is ended.
+const PREPARE_EXIT_S: u64 = 45;
+
+/// Whether a preparation run counts as finished: it said so, and it left cleanly or was ended
+/// after saying so (its pipelines were written before the line).
+fn prepare_counts(said_done: bool, clean_exit: bool, ended_after_done: bool) -> bool {
+    said_done && (clean_exit || ended_after_done)
+}
+
 /// Graphics preparation: the pipeline preload run (`VCRR_PRELOAD=1`) with this start's
 /// settings; it makes the pipelines, writes them and leaves before any input.
 #[tauri::command]
@@ -1007,16 +1016,32 @@ fn prepare_start(handle: AppHandle, app: State<'_, Arc<App>>) -> Res<()> {
                 }
             });
         }
+        // Once the run says it is done, it has [`PREPARE_EXIT_S`] to leave; one that hangs on
+        // its way out (a driver or overlay thread) is ended, and its work counts.
+        let ended_after_done = Arc::new(AtomicBool::new(false));
+        let mut watching = false;
         let tail = pump_log(rx, &log, |line| {
             if tracker.line(line) {
                 let _ = handle.emit("prepare", json!({ "state": "progress", "progress": tracker.progress() }));
             }
             *shared.lock().unwrap() = tracker.progress();
+            if tracker.done() && !watching {
+                watching = true;
+                let (job, ended) = (Arc::clone(&job), Arc::clone(&ended_after_done));
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(PREPARE_EXIT_S));
+                    if Arc::strong_count(&job) > 1 {
+                        ended.store(true, Ordering::SeqCst);
+                        job.kill();
+                    }
+                });
+            }
         });
         ticking.store(false, Ordering::Relaxed);
         let status = child.wait().ok();
         *app.prepare.lock().unwrap() = None;
-        let done = tracker.done() && status.is_some_and(|s| s.success());
+        drop(job);
+        let done = prepare_counts(tracker.done(), status.is_some_and(|s| s.success()), ended_after_done.load(Ordering::SeqCst));
         if done && let Some(hash) = &app.vcrr_hash {
             let cache = app.cache_folder();
             let _ = prepared::finished(&app.places.data, hash, app.translator.as_deref(), &app.hw.driver, &cache, tracker.elapsed_s());
@@ -1594,6 +1619,22 @@ fn main() {
                 _ => {}
             }
         });
+}
+
+#[cfg(test)]
+mod prepare_tests {
+    use super::prepare_counts;
+
+    /// A run that said it is done and was then ended for hanging on its way out counts as
+    /// prepared (it held the launcher at 100% before); a run that never said so never does.
+    #[test]
+    fn a_done_run_ended_while_leaving_counts() {
+        assert!(prepare_counts(true, true, false));
+        assert!(prepare_counts(true, false, true));
+        assert!(!prepare_counts(true, false, false));
+        assert!(!prepare_counts(false, true, false));
+        assert!(!prepare_counts(false, false, true));
+    }
 }
 
 #[cfg(test)]
