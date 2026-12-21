@@ -47,18 +47,13 @@ after numbers.
 
 ## Where it stands
 
-**v0.4.3: 35 fps++ on Series X at 1440p (DLSS Quality, no frame generation) on an RTX 4060 Laptop.** Highlights across v0.4.0 to v0.4.3:
+**v0.5.0: 35 fps++ on Series X at 1440p (DLSS Quality, no frame generation) on an RTX 4060 Laptop, now with long-session VRAM stability, upgraded DLSS Ray Reconstruction guides, and full launcher controls.** Highlights across v0.4.0 to v0.5.0:
 
-- **NVIDIA Streamline FG default, 2 GB shader heap, and Intel XeSS upscaling (v0.4.3):** fixed
-  NVIDIA Frame Generation falling back to driver NGX (`0xbad00005` -> silent FSR FG flicker),
-  raised the NVIDIA shader heap profile to 2048 MiB, bundled `libxess.dll` in `bin\xess\` for
-  Intel XeSS upscaling + FG, raised PS5 Pro texture streaming and volumetrics to High on 12 GB+
-  GPUs (keeping 8 GB cards trimmed to ~6.2 GB), and added HDR output (`VCRR_HDR`) and Owned Store
-  IDs (`VCRR_OWNED`) directly in Launcher Settings.
-- **AMD Radeon RX 6000 / 7000 (RDNA 2/3) live-verified (v0.4.2-v0.4.3):** fixed the in-world
-  `0x887A0006` GPU page fault (live-verified on RX 6600) and fixed black NaN lighting patches on
-  roads, sidewalks, and vehicles by preserving strict console FP guards and disabling
-  NVIDIA-specific wave32/FP16 shader passes on AMD (NVIDIA keeps full speed).
+- **VRAM creep & heap reclamation overhaul (v0.5.0):** upgraded texture allocation to 5 size-segregated D3D12MA pools (tiny 4 KiB, medium, large, xlarge, RT/DS), enabled texture-heap compaction for all GPUs under 20 GB (including 12 GB and 16 GB cards), extended the WDDM spill guard to 4-16 GB GPUs with proactive trimming before WDDM spills or Streamline `out of VRAM` (code 39) warnings, and immediately release the idle DLSS SR instance when Ray Reconstruction activates (~150-300 MB saved).
+- **Upgraded DLSS Ray Reconstruction guide pipeline (v0.5.0):** added a dedicated compute guide pass (`VCRR_RR_GUIDES`, on by default) generating reprojected specular motion vectors (`GBuffer.SpecularMvec`), temporal disocclusion/normal/hit-distance responsivity masks (`DLSSD.ResponsivityMask`), and HDR emissive reactive masks for cleaner reflections and less ghosting.
+- **AMD Radeon RX 6000 / 7000 (RDNA 2/3) stability & fixes (v0.4.2-v0.5.0):** fixed the in-world `0x887A0006` GPU page fault (live-verified on RX 6600), fixed black NaN lighting patches on roads, sidewalks, and vehicles, added a persistent per-driver SEH compiler fault skip-list (`faulted-pipelines.txt`) so faulting AMD shaders are never retried across runs, and added an opt-in tiled alias pool override (`VCRR_ALIAS_TILED`).
+- **Full XeSS 3.0.2 FG + All-in-One Launcher Settings (v0.5.0):** bundled Intel XeSS 3.0.2 (`libxess.dll`, `libxess_fg.dll`, `libxell.dll`) with a direct `2x/3x/4x` XeSS Frame Generation toggle, added Distant Heat Haze (`VCRR_HEAT_HAZE`, zero shader rebuilds at default), DualSense Controller Speaker (`VCRR_DS_SPEAKER`), CPU Core Placement (`VCRR_CORES`), Ray Reconstruction Guides (`VCRR_RR_GUIDES`), and Custom Cache Folder (`VCRR_CACHE_DIR`) in Launcher Settings, and fixed preset switching after Crash Guard.
+- **NVIDIA Streamline FG default, 2 GB shader heap, and HDR/DLC controls (v0.4.3):** fixed NVIDIA Frame Generation falling back to driver NGX (`0xbad00005` -> silent FSR FG flicker), raised the NVIDIA shader heap profile to 2048 MiB, raised PS5 Pro texture streaming and volumetrics to High on 12 GB+ GPUs (keeping 8 GB cards trimmed to ~6.2 GB), and added HDR output (`VCRR_HDR`) and Owned Store IDs (`VCRR_OWNED`) directly in Launcher Settings.
 - **LLVM PGO + Fat LTO, dedicated submit-ahead GPU worker, and faster translated shaders (v0.4.0):**
   ~4% smaller DXIL overall (up to 12% fewer instructions in the heaviest shaders), non-blocking
   Reflex pacing by default, 0.2 ms median frame-to-frame delta, and 0.0 ms pipeline compile waits.
@@ -227,6 +222,7 @@ VCRR stands on the work of these projects and the people behind them. Thank you.
 - **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors (`GPL-3.0-or-later`).
 - **[Darner](https://github.com/tyr0nsur/Darner)** and contributors (`GPL-3.0-or-later`): DualSense, button prompts, `nv-profile`, HDR10 and more.
 - **[VODKA](https://github.com/skuza-oss/vodka)** by skuza and contributors (`GPL-3.0-or-later`): a fellow fork whose performance work showed the way.
+- **BEER** (`GPL-3.0-or-later`): Ray Reconstruction guide pipeline research, size-segregated texture pool ideas, and heat-haze shader stripping reference.
 - **SFL-Larp** by skodar (`GPL-3.0`): Streamline frame generation pacing insights.
 - **[XCL](https://github.com/ivall/xcl)** by ivall and contributors (`GPL-2.0-only`): a behavioural reference.
 - The forks and testers of the community: `larp-amd`, `VIda-LARP`, `larp-amd-linux`, gamingwithhomie's `larp`, and everyone who sent captures, logs, benchmarks, and fixes upstream and in the VCRR Community chat.

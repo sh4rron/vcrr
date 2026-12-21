@@ -117,6 +117,7 @@ mod interphigh;
 pub mod hdr_join;
 mod join;
 mod lower;
+pub(crate) mod heat_haze;
 mod made;
 mod meshexact;
 mod own_bits;
@@ -132,6 +133,7 @@ use crate::dxbc::{Container, FourCC};
 use crate::native::{HwStage, NativeProgram, RootType};
 use crate::{ShaderError, io, ir, resource, structure};
 
+pub use heat_haze::{heat_haze_strip_applies, heat_haze_strip_enabled};
 pub use sampler::{SamplerWords, StaticSampler, TITLE_SAMPLERS};
 pub use interphigh::{
     InterpHigh, interp_high_half, interp_high_half_setting, summary as interp_high_half_summary,
@@ -693,6 +695,7 @@ fn translated_program(c: &Container) -> Result<NativeProgram, ShaderError> {
             what: "a container without a vertex, pixel, compute or mesh program",
         })?;
     tile_balance::apply(c.raw, &mut native);
+    heat_haze::apply(&mut native);
     Ok(native)
 }
 

@@ -238,6 +238,8 @@
           <div class="row"><div class="grow"><b data-i="st.up"></b><span class="sub" data-i="st.up.d"></span></div><select class="select" id="sel-up"></select></div>
           <div class="row"><div class="grow"><b data-i="st.upm"></b><span class="sub" data-i="st.upm.d"></span></div><select class="select" id="sel-upm"></select></div>
           <div class="row"><div class="grow"><b data-i="st.rrp"></b><span class="sub" data-i="st.rrp.d"></span></div><div class="seg" id="seg-rrp"></div></div>
+          <div class="row"><div class="grow"><b data-i="st.rrg"></b><span class="sub" data-i="st.rrg.d"></span></div><button class="switch" id="sw-rr-guides" role="switch"></button></div>
+          <div class="row"><div class="grow"><b data-i="st.xessfg"></b><span class="sub" data-i="st.xessfg.d"></span></div><div class="seg" id="seg-xess-fg"></div></div>
           <div class="row"><div class="grow"><b data-i="st.sharp"></b><span class="sub" data-i="st.sharp.d"></span></div><select class="select" id="sel-sharp"></select></div>
           <div class="row"><div class="grow"><b data-i="st.reflex"></b><span class="sub" data-i="st.reflex.d"></span></div><div class="seg" id="seg-reflex"></div></div>
           <div class="row"><div class="grow"><b data-i="st.tex"></b><span class="sub" data-i="st.tex.d"></span></div><select class="select" id="sel-tex"></select></div>
@@ -247,6 +249,7 @@
         <h4 class="group-title" data-i="st.g.effects"></h4>
         <div class="card group" id="grp-effects">
           <div class="row"><div class="grow"><b data-i="st.dof"></b><span class="sub" data-i="st.dof.d"></span></div><button class="switch" id="sw-dof" role="switch"></button></div>
+          <div class="row"><div class="grow"><b data-i="st.haze"></b><span class="sub" data-i="st.haze.d"></span></div><button class="switch" id="sw-haze" role="switch"></button></div>
           <div class="row"><div class="grow"><b data-i="st.vig"></b><span class="sub" data-i="st.vig.d"></span></div><button class="switch" id="sw-vig" role="switch"></button></div>
           <div class="row"><div class="grow"><b data-i="st.grain"></b><span class="sub" data-i="st.grain.d"></span></div><button class="switch" id="sw-grain" role="switch"></button></div>
           <div class="row"><div class="grow"><b data-i="st.flares"></b><span class="sub" data-i="st.flares.d"></span></div><button class="switch" id="sw-flares" role="switch"></button></div>
@@ -258,6 +261,7 @@
           <div class="row"><div class="grow"><b data-i="st.ctrl"></b><span class="sub" data-i="st.ctrl.d"></span></div><div class="seg" id="seg-ctrl"></div></div>
           <div class="row"><div class="grow"><b data-i="st.prompts"></b><span class="sub" data-i="st.prompts.d"></span></div><select class="select" id="sel-prompts"></select></div>
           <div class="row"><div class="grow"><b data-i="st.ds"></b><span class="sub" data-i="st.ds.d"></span></div><div class="seg" id="seg-ds"></div></div>
+          <div class="row"><div class="grow"><b data-i="st.dsspk"></b><span class="sub" data-i="st.dsspk.d"></span></div><button class="switch" id="sw-ds-spk" role="switch"></button></div>
           <div class="row"><div class="grow"><b data-i="st.hud"></b><span class="sub" data-i="st.hud.d"></span></div><div class="seg" id="seg-hud"></div></div>
         </div>
         <p class="fine left" data-i="st.f10"></p>
@@ -271,7 +275,9 @@
         <h4 class="group-title" data-i="st.g.adv"></h4>
         <div class="card group">
           <div class="row"><div class="grow"><b data-i="a.budget"></b><span class="sub" data-i="a.budget.d"></span></div><input class="field" id="in-budget" inputmode="numeric" placeholder="default" spellcheck="false"></div>
+          <div class="row"><div class="grow"><b data-i="a.cores"></b><span class="sub" data-i="a.cores.d"></span></div><select class="select" id="sel-cores"></select></div>
           <div class="row"><div class="grow"><b data-i="a.owned"></b><span class="sub" data-i="a.owned.d"></span></div><input class="field" id="in-owned" data-ph="a.owned.ph" spellcheck="false"></div>
+          <div class="row"><div class="grow"><b data-i="a.cache"></b><span class="sub" data-i="a.cache.d"></span><span class="sub mono" id="cache-path"></span></div><div class="actions"><button class="btn small" id="adv-cache-pick" data-i="a.cache.pick"></button><button class="btn small ghost" id="adv-cache-reset" data-i="a.cache.reset"></button><button class="btn small" id="adv-cache-open" data-i="a.folder.b"></button></div></div>
           <div class="row"><div class="grow"><b data-i="a.prep"></b><span class="sub" data-i="a.prep.d"></span></div><button class="btn small" id="adv-prepare" data-i="a.prep.b"></button></div>
           <div class="row"><div class="grow"><b data-i="a.clear"></b><span class="sub" data-i="a.clear.d"></span></div><button class="btn small" id="adv-clear" data-i="a.clear.b"></button></div>
           <div class="row"><div class="grow"><b data-i="a.force"></b><span class="sub" data-i="a.force.d"></span></div><button class="btn small danger" id="adv-force" data-i="a.force.b"></button></div>

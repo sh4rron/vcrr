@@ -277,11 +277,15 @@ mod tests {
     }
 
     #[test]
-    fn only_a_card_under_ten_gib_protects_and_zero_turns_it_off() {
+    fn cards_under_twenty_gib_protect_and_zero_turns_it_off() {
         assert!(!wanted(None, 32 << 30));
-        assert!(!wanted(None, 10 << 30));
+        assert!(!wanted(None, 24 << 30));
+        assert!(!wanted(None, 20 << 30));
         assert!(!wanted(Some("1"), 24 << 30));
         assert!(!wanted(None, 0));
+        assert!(wanted(None, 16 << 30));
+        assert!(wanted(None, 12 << 30));
+        assert!(wanted(None, 10 << 30));
         assert!(wanted(None, (10 << 30) - 1));
         assert!(wanted(Some("1"), 6 << 30));
         assert!(!wanted(Some("0"), 6 << 30));

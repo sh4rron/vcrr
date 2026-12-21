@@ -1538,6 +1538,7 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
     };
     if ctx.rr {
         crate::rrdecode::prepare();
+        crate::rrguides::prepare();
     }
     tracing::info!(
         upscaler = name(upscaler),
@@ -2211,7 +2212,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let dispatch = ctx.dispatches.fetch_add(1, Relaxed).wrapping_add(1);
     let mut code = FFX_ERROR;
     let mut ran = false;
-    let (title_depth, title_vectors) = (depth, vectors);
+    let (title_color, title_depth, title_vectors) = (color, depth, vectors);
     let planes: [f32; 2] = [read(desc, 0x19C), read(desc, 0x1A0)];
     let fov: f32 = read(desc, 0x1A4);
     let depth_inverted = ctx.flags & FFX_DEPTH_INVERTED != 0;
@@ -2353,17 +2354,42 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             let guides = if rr {
                 let Some([Some(albedo), Some(normals), Some(specular)]) = rr_targets else { return None };
                 let (guides, camera) = rr_inputs.as_ref()?;
+                let depth_res = input_resource(list, title_depth);
+                let color_res = input_resource(list, title_color);
                 match crate::rrdecode::record(
                     list,
                     [albedo, normals, specular],
                     guides.albedo_srgb,
                     render,
-                    input_resource(list, title_depth),
+                    depth_res,
+                    color_res,
+                    ctx.flags & FFX_HDR != 0,
                     planes,
                     depth_inverted,
                     camera,
                 ) {
-                    Ok(outputs) => Some(outputs),
+                    Ok((outputs, has_hit, has_reactive)) => {
+                        let extra = depth_res.and_then(|d| {
+                            let mv = input_resource(list, title_vectors)?;
+                            crate::rrguides::record(
+                                list,
+                                &crate::rrguides::Inputs {
+                                    size: render,
+                                    depth: d,
+                                    motion: mv,
+                                    decoded: &outputs,
+                                    has_hit,
+                                    motion_scale: scale,
+                                    jitter,
+                                    planes,
+                                    depth_inverted,
+                                    camera,
+                                    reset,
+                                },
+                            )
+                        });
+                        Some((outputs, has_hit, has_reactive, extra))
+                    }
                     Err(why) => {
                         fail_rr(why, None);
                         state.after_foreign(list);
@@ -2388,15 +2414,31 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                     }
                 }
                 let reset = feature.history.needs_reset(dispatch, reset);
-                if let (Some((outputs, has_hit)), Some((_, camera))) = (&guides, &rr_inputs) {
+                let mut rr_reactive = mask;
+                if let (Some((outputs, has_hit, has_reactive, extra)), Some((_, camera))) = (&guides, &rr_inputs) {
                     let mut kept = feature.camera.lock().unwrap_or_else(|e| e.into_inner());
                     *kept = *camera;
+                    let spec_mv = if crate::rrguides::specular_mv_enabled() {
+                        extra.as_ref().map(|e| e.specular_mv.as_raw())
+                    } else {
+                        None
+                    };
+                    let resp = if crate::rrguides::responsivity_enabled() {
+                        extra.as_ref().map(|e| e.responsivity.as_raw())
+                    } else {
+                        None
+                    };
+                    if rr_reactive.is_none() && *has_reactive {
+                        rr_reactive = Some(outputs.reactive.as_raw());
+                    }
                     bind_rr_guide_params(
                         &map,
                         [outputs.albedo.as_raw(), outputs.specular.as_raw(), outputs.normal_roughness.as_raw()],
                         outputs.hit_distance.as_raw(),
                         crate::rrhit::wanted(),
                         *has_hit,
+                        spec_mv,
+                        resp,
                         &*kept,
                     );
                 }
@@ -2405,7 +2447,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 map.set_resource(c"Depth", depth);
                 map.set_resource(c"MotionVectors", vectors);
                 map.set_resource(c"ExposureTexture", exposure.unwrap_or(std::ptr::null_mut()));
-                map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", mask.unwrap_or(std::ptr::null_mut()));
+                map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", rr_reactive.unwrap_or(std::ptr::null_mut()));
                 map.set_f32(c"Jitter.Offset.X", jitter[0]);
                 map.set_f32(c"Jitter.Offset.Y", jitter[1]);
                 map.set_f32(c"MV.Scale.X", if scale[0] == 0.0 { 1.0 } else { scale[0] });
@@ -2425,6 +2467,13 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             // Restore title recording state before a possible SR retry.
             state.after_foreign(list);
             if succeeded(result) {
+                // Reclaim idle DLSS SR feature VRAM (~150-300 MB) once RR succeeds (opt out via VCRR_RR_KEEP_SR=1).
+                if rr && !keep_sr_with_rr() {
+                    let idle = ctx.feature.lock().unwrap_or_else(|e| e.into_inner()).feature.take();
+                    if let Some(old_sr) = idle {
+                        retire_feature(old_sr);
+                    }
+                }
                 Some((rr, reset))
             } else {
                 if rr {
@@ -2557,18 +2606,22 @@ fn evaluate_with_sr_fallback<T>(
     first
 }
 
-/// Explicitly sets `DLSSD.SpecularHitDistance` on the persistent NGX parameter map every
-/// evaluation, clearing it to `null_mut()` whenever the hit-distance guide is disabled or
-/// unavailable for the current frame so stale bindings never persist across frames or resizes (P1-RR1).
+fn keep_sr_with_rr() -> bool {
+    static KEEP: OnceLock<bool> = OnceLock::new();
+    *KEEP.get_or_init(|| vcrr_core::switch::on("VCRR_RR_KEEP_SR"))
+}
+
 /// Populates all Ray Reconstruction guide resources and camera pointers on the persistent NGX
-/// parameter map, unconditionally writing `DLSSD.SpecularHitDistance` (to `null_mut()` whenever
-/// the hit-distance guide is disabled or unavailable) so stale bindings never persist (P1-RR1).
+/// parameter map, unconditionally clearing optional guides to `null_mut()` whenever disabled
+/// or unavailable so stale bindings never persist across frames or resizes.
 fn bind_rr_guide_params(
     map: &Map,
     guides: [*mut c_void; 3],
     hit_distance_raw: *mut c_void,
     wanted: bool,
     has_hit: bool,
+    specular_mv: Option<*mut c_void>,
+    responsivity: Option<*mut c_void>,
     camera: &[[[f32; 4]; 4]; 2],
 ) {
     map.set_resource(c"DLSS.Input.DiffuseAlbedo", guides[0]);
@@ -2580,6 +2633,8 @@ fn bind_rr_guide_params(
         std::ptr::null_mut()
     };
     map.set_resource(c"DLSSD.SpecularHitDistance", hit);
+    map.set_resource(c"GBuffer.SpecularMvec", specular_mv.unwrap_or(std::ptr::null_mut()));
+    map.set_resource(c"DLSSD.ResponsivityMask", responsivity.unwrap_or(std::ptr::null_mut()));
     let [to_view, to_clip] = camera;
     map.set_pointer(c"WorldToViewMatrix", to_view.as_ptr().cast());
     map.set_pointer(c"ViewToClipMatrix", to_clip.as_ptr().cast());
@@ -2938,29 +2993,37 @@ mod rr_tests {
         let tex_b = 0x2000_2000usize as *mut c_void;
         let tex_c = 0x3000_3000usize as *mut c_void;
 
-        // Frame 1: valid guide -> binds guides, camera matrices, and tex_a.
-        bind_rr_guide_params(&map, guides, tex_a, true, true, &camera);
+        let tex_mv = 0x4000_4000usize as *mut c_void;
+        let tex_resp = 0x5000_5000usize as *mut c_void;
+
+        // Frame 1: valid guides -> binds guides, camera matrices, hit distance, specular MV, and responsivity.
+        bind_rr_guide_params(&map, guides, tex_a, true, true, Some(tex_mv), Some(tex_resp), &camera);
         assert_eq!(fake.entries.get("DLSS.Input.DiffuseAlbedo").copied(), Some(guides[0] as usize));
         assert_eq!(fake.entries.get("DLSSD.SpecularHitDistance").copied(), Some(tex_a as usize));
+        assert_eq!(fake.entries.get("GBuffer.SpecularMvec").copied(), Some(tex_mv as usize));
+        assert_eq!(fake.entries.get("DLSSD.ResponsivityMask").copied(), Some(tex_resp as usize));
         assert_eq!(fake.entries.get("WorldToViewMatrix").copied(), Some(camera[0].as_ptr() as usize));
 
-        // Frame 2: failed snapshot -> MUST explicitly clear persistent map entry to null (not retain tex_a).
-        bind_rr_guide_params(&map, guides, tex_a, true, false, &camera);
+        // Frame 2: failed snapshot -> MUST explicitly clear persistent map entries to null.
+        bind_rr_guide_params(&map, guides, tex_a, true, false, None, None, &camera);
         assert_eq!(fake.entries.get("DLSSD.SpecularHitDistance").copied(), Some(0));
+        assert_eq!(fake.entries.get("GBuffer.SpecularMvec").copied(), Some(0));
+        assert_eq!(fake.entries.get("DLSSD.ResponsivityMask").copied(), Some(0));
 
         // Frame 3: valid guide after recovery -> binds tex_b.
-        bind_rr_guide_params(&map, guides, tex_b, true, true, &camera);
+        bind_rr_guide_params(&map, guides, tex_b, true, true, Some(tex_mv), None, &camera);
         assert_eq!(fake.entries.get("DLSSD.SpecularHitDistance").copied(), Some(tex_b as usize));
+        assert_eq!(fake.entries.get("GBuffer.SpecularMvec").copied(), Some(tex_mv as usize));
 
         // Frame 4: resize allocates new output tex_c, followed by failed snapshot -> clears to null.
-        bind_rr_guide_params(&map, guides, tex_c, true, true, &camera);
+        bind_rr_guide_params(&map, guides, tex_c, true, true, None, Some(tex_resp), &camera);
         assert_eq!(fake.entries.get("DLSSD.SpecularHitDistance").copied(), Some(tex_c as usize));
-        bind_rr_guide_params(&map, guides, tex_c, true, false, &camera);
+        bind_rr_guide_params(&map, guides, tex_c, true, false, None, None, &camera);
         assert_eq!(fake.entries.get("DLSSD.SpecularHitDistance").copied(), Some(0));
 
         // Frame 5: wanted=false even with has_hit=true -> explicitly null.
-        bind_rr_guide_params(&map, guides, tex_c, true, true, &camera);
-        bind_rr_guide_params(&map, guides, tex_c, false, true, &camera);
+        bind_rr_guide_params(&map, guides, tex_c, true, true, None, None, &camera);
+        bind_rr_guide_params(&map, guides, tex_c, false, true, None, None, &camera);
         assert_eq!(fake.entries.get("DLSSD.SpecularHitDistance").copied(), Some(0));
     }
 

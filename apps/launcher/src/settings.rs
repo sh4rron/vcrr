@@ -37,6 +37,21 @@ pub struct Settings {
     pub hdr: bool,
     /// Optional comma-separated Store IDs passed via `VCRR_OWNED` for owned durable add-ons.
     pub owned_ids: String,
+    /// Distant heat-haze distortion (`VCRR_HEAT_HAZE`; on by default, `false` passes `0`).
+    #[serde(default = "default_true")]
+    pub heat_haze: bool,
+    /// Intel XeSS frame generation multiplier (`VCRR_XESS_FG`: "", "off", "2x", "3x", "4x").
+    pub xess_fg: String,
+    /// CPU core placement policy (`VCRR_CORES`: "", "fast", "tiers", "title", "spread", "free").
+    pub core_placement: String,
+    /// Route DualSense controller speaker audio to the pad (`VCRR_DS_SPEAKER`; on by default, `false` passes `0`).
+    #[serde(default = "default_true")]
+    pub ds_speaker: bool,
+    /// Enhanced Ray Reconstruction guides (`VCRR_RR_GUIDES`; on by default, `false` passes `0`).
+    #[serde(default = "default_true")]
+    pub rr_guides: bool,
+    /// Optional custom folder for shader and pipeline caches (`VCRR_CACHE_DIR`); empty uses package `cache\`.
+    pub cache_dir: String,
     /// The first-run setup was finished.
     pub wizard_done: bool,
     /// BLAKE3 of the `vcrr.exe` last started: another one means an update.
@@ -57,6 +72,12 @@ impl Default for Settings {
             close_to_tray: true,
             hdr: false,
             owned_ids: String::new(),
+            heat_haze: true,
+            xess_fg: String::new(),
+            core_placement: String::new(),
+            ds_speaker: true,
+            rr_guides: true,
+            cache_dir: String::new(),
             wizard_done: false,
             vcrr_hash: None,
         }
@@ -96,6 +117,37 @@ impl Settings {
             .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
             .collect();
         (!ids.is_empty()).then(|| ids.join(","))
+    }
+
+    /// `VCRR_XESS_FG` multiplier ("2", "3", "4") when enabled, else `None`.
+    pub fn xess_fg_arg(&self) -> Option<&'static str> {
+        match self.xess_fg.trim().to_ascii_lowercase().as_str() {
+            "2" | "2x" => Some("2"),
+            "3" | "3x" => Some("3"),
+            "4" | "4x" => Some("4"),
+            _ => None,
+        }
+    }
+
+    /// `VCRR_CORES` policy when set to a non-default mode, else `None` (uses runtime default `fast`).
+    pub fn core_placement_arg(&self) -> Option<&'static str> {
+        match self.core_placement.trim().to_ascii_lowercase().as_str() {
+            "tiers" => Some("tiers"),
+            "title" => Some("title"),
+            "spread" => Some("spread"),
+            "free" => Some("free"),
+            _ => None,
+        }
+    }
+
+    /// Active cache folder: custom `cache_dir` when set, else the package's default `cache\` folder.
+    pub fn cache_folder(&self, default_cache: std::path::PathBuf) -> std::path::PathBuf {
+        let trimmed = self.cache_dir.trim();
+        if trimmed.is_empty() {
+            default_cache
+        } else {
+            std::path::PathBuf::from(trimmed)
+        }
     }
 
     pub fn save(&self, data: &Path) -> anyhow::Result<()> {
@@ -158,8 +210,35 @@ mod tests {
         assert!(loaded.close_to_tray);
         assert!(!loaded.hdr);
         assert_eq!(loaded.owned_ids_arg(), None);
+        assert!(loaded.heat_haze);
+        assert!(loaded.ds_speaker);
+        assert!(loaded.rr_guides);
+        assert_eq!(loaded.xess_fg_arg(), None);
+        assert_eq!(loaded.core_placement_arg(), None);
+        assert_eq!(
+            loaded.cache_folder(std::path::PathBuf::from(r"E:\VCRR\cache")),
+            std::path::PathBuf::from(r"E:\VCRR\cache")
+        );
         assert!(loaded.wizard_done);
         assert_eq!(loaded.vcrr_hash.as_deref(), Some("oldhash"));
+    }
+
+    #[test]
+    fn v050_toggles_and_cache_folder_normalize_cleanly() {
+        let mut s = Settings::default();
+        s.xess_fg = "3x".into();
+        s.core_placement = "spread".into();
+        s.cache_dir = r" E:\FastCache ".into();
+        assert_eq!(s.xess_fg_arg(), Some("3"));
+        assert_eq!(s.core_placement_arg(), Some("spread"));
+        assert_eq!(
+            s.cache_folder(std::path::PathBuf::from(r"E:\VCRR\cache")),
+            std::path::PathBuf::from(r"E:\FastCache")
+        );
+        s.xess_fg = "off".into();
+        s.core_placement = "fast".into();
+        assert_eq!(s.xess_fg_arg(), None);
+        assert_eq!(s.core_placement_arg(), None);
     }
 
     #[test]

@@ -1081,6 +1081,79 @@ fn locate_fault_address(address: usize) -> String {
     format!("{name}+{:#x}", address.saturating_sub(module as usize))
 }
 
+/// Persistent per-driver-version list of pipelines whose creation faulted inside
+/// the driver shader compiler (`VCRR_AMD_FAULT_LIST`, default on when the compiler
+/// guard is active; `0` disables). Avoids re-crashing `amdxc64.dll` across runs.
+fn fault_list_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("VCRR_AMD_FAULT_LIST")
+            .ok()
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false"))
+    })
+}
+
+struct FaultList {
+    keys: std::collections::HashSet<String>,
+    path: Option<PathBuf>,
+    skipped: u64,
+}
+
+impl FaultList {
+    fn open(path: Option<PathBuf>) -> Self {
+        let mut keys = std::collections::HashSet::new();
+        if let Some(p) = &path
+            && let Ok(text) = std::fs::read_to_string(p)
+        {
+            for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                keys.insert(line.to_owned());
+            }
+            if !keys.is_empty() {
+                tracing::info!(
+                    count = keys.len(),
+                    path = %p.display(),
+                    "pipelines: loaded driver compiler fault skip-list (VCRR_AMD_FAULT_LIST=0 disables)"
+                );
+            }
+        }
+        Self { keys, path, skipped: 0 }
+    }
+
+    fn contains(&mut self, name: &str) -> bool {
+        if self.keys.contains(name) {
+            self.skipped += 1;
+            return true;
+        }
+        false
+    }
+
+    fn record(&mut self, name: &str) {
+        if !self.keys.insert(name.to_owned()) {
+            return;
+        }
+        if let Some(p) = &self.path {
+            if let Some(parent) = p.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+                use std::io::Write;
+                let _ = writeln!(f, "{name}");
+            }
+        }
+    }
+}
+
+static FAULT_LIST: OnceLock<Mutex<FaultList>> = OnceLock::new();
+
+fn fault_list() -> &'static Mutex<FaultList> {
+    FAULT_LIST.get_or_init(|| {
+        let path = store().and_then(|s| s.entries.as_ref()).map(|d| d.join("faulted-pipelines.txt"));
+        Mutex::new(FaultList::open(path))
+    })
+}
+
 fn invoke_create<F>(
     name: &str,
     kind: &str,
@@ -1092,6 +1165,9 @@ where
 {
     if !compiler_guard_enabled() {
         return create();
+    }
+    if fault_list_enabled() && fault_list().lock().unwrap_or_else(|e| e.into_inner()).contains(name) {
+        return Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL));
     }
     struct Ctx<F> {
         func: Option<F>,
@@ -1130,6 +1206,9 @@ where
         String::new()
     };
     FAULTS.fetch_add(1, Relaxed);
+    if fault_list_enabled() {
+        fault_list().lock().unwrap_or_else(|e| e.into_inner()).record(name);
+    }
     tracing::error!(
         thread = crate::host::thread_id(),
         mode,

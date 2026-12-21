@@ -696,8 +696,27 @@ pub(crate) fn send(host: &crate::host::Host) {
     crate::host::retire(mappings);
 }
 
+fn tiled_override(raw: Option<&str>) -> Option<bool> {
+    match raw?.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+fn tiled_gate_with(one_heap: bool, share_pool: bool, tier: i32, amd: bool, wine: bool, forced: Option<bool>) -> bool {
+    if !one_heap || !share_pool || tier < D3D12_TILED_RESOURCES_TIER_2.0 {
+        return false;
+    }
+    match forced {
+        Some(on) => on,
+        None => !amd && !wine,
+    }
+}
+
 fn tiled_gate(one_heap: bool, share_pool: bool, tier: i32, amd: bool, wine: bool) -> bool {
-    one_heap && share_pool && tier >= D3D12_TILED_RESOURCES_TIER_2.0 && !amd && !wine
+    let forced = tiled_override(std::env::var("VCRR_ALIAS_TILED").ok().as_deref());
+    tiled_gate_with(one_heap, share_pool, tier, amd, wine, forced)
 }
 
 fn whole_in_tiles(desc: &D3D12_RESOURCE_DESC, tier: i32) -> bool {

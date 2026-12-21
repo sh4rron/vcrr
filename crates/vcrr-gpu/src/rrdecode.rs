@@ -25,22 +25,22 @@ const GROUP: u32 = 8;
 /// Descriptor heaps in turn: one per evaluation, none rewritten while a
 /// frame in flight may still read it.
 const HEAPS: usize = 16;
-/// Views in a heap: the three targets, the hit distance snapshot and the depth, then the four outputs.
-const VIEWS: u32 = 9;
+/// Views in a heap: the three targets, the hit distance snapshot, depth, color, then the five outputs.
+const VIEWS: u32 = 11;
 
 /// The state the outputs are in between passes and when handed over.
 const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATES(
     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE.0 | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0,
 );
 
-const ROOT: &str = "RootConstants(num32BitConstants=20, b0), DescriptorTable(SRV(t0, numDescriptors=5), UAV(u0, numDescriptors=4))";
+const ROOT: &str = "RootConstants(num32BitConstants=20, b0), DescriptorTable(SRV(t0, numDescriptors=6), UAV(u0, numDescriptors=5))";
 
 const SOURCE: &str = r#"
 cbuffer Constants : register(b0)
 {
     uint width;
     uint height;
-    // bit 0: a hit distance snapshot is bound; bit 1: depth is inverted (1 near); bit 2: depth is bound
+    // bit 0: a hit distance snapshot is bound; bit 1: depth is inverted (1 near); bit 2: depth is bound; bit 3: HDR color is bound
     uint flags;
     float near_plane;
     float far_plane;
@@ -62,7 +62,9 @@ RWTexture2D<float4> specular_out : register(u2);
 // The reflections' hit distance (`crate::rrhit`): active guide size (half at GI-High, full at GI-Ultra), signed metres in red.
 Texture2D<float4> hit_in : register(t3);
 Texture2D<float> depth_in : register(t4);
+Texture2D<float4> color_in : register(t5);
 RWTexture2D<float> hit_distance_out : register(u3);
+RWTexture2D<unorm float> reactive_out : register(u4);
 
 float linear_depth(float d)
 {
@@ -115,6 +117,18 @@ void vcrr_rr_decode(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= width || id.y >= height)
         return;
+    // HDR emissive/highlight reactive mask so neon, headlights and sparks stay crisp under RR.
+    if ((flags & 8u) != 0u)
+    {
+        float3 c = color_in[id.xy].rgb;
+        float3 safe_c = all(isfinite(c)) ? max(c, 0.0) : float3(0.0, 0.0, 0.0);
+        float luma = dot(safe_c, float3(0.2126, 0.7152, 0.0722));
+        reactive_out[id.xy] = saturate((luma - 4.0) / 12.0) * 0.85;
+    }
+    else
+    {
+        reactive_out[id.xy] = 0.0;
+    }
     float3 alb = albedo_in[id.xy].rgb;
     float4 t = normals_in[id.xy];
     float3 s = specular_in[id.xy].rgb;
@@ -278,7 +292,7 @@ fn make() -> Option<Pass> {
     }
 }
 
-/// Our outputs at a size: albedo, normals with roughness, specular albedo.
+/// Our outputs at a size: albedo, normals with roughness, specular albedo, hit distance, reactive mask.
 /// Every list that names them holds a share until it has run.
 pub(crate) struct Outputs {
     size: [u32; 2],
@@ -287,6 +301,8 @@ pub(crate) struct Outputs {
     pub specular: ID3D12Resource,
     /// The reflections' hit distance in metres (R16F; `DLSSD.SpecularHitDistance`, `crate::rrhit`).
     pub hit_distance: ID3D12Resource,
+    /// HDR emissive reactive mask (R8_UNORM; `DLSS.Input.Bias.Current.Color.Mask`).
+    pub reactive: ID3D12Resource,
 }
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Outputs {}
@@ -361,10 +377,12 @@ pub(crate) fn record(
     albedo_srgb: bool,
     size: [u32; 2],
     depth: Option<&ID3D12Resource>,
+    color: Option<&ID3D12Resource>,
+    hdr: bool,
     planes: [f32; 2],
     depth_inverted: bool,
     camera: &[[[f32; 4]; 4]; 2],
-) -> Result<(Arc<Outputs>, bool), &'static str> {
+) -> Result<(Arc<Outputs>, bool, bool), &'static str> {
     let pass = pass().ok_or("the guide decode pass is not made (yet)")?;
     let host = crate::host::host().ok_or("no host device")?;
     let device = &host.device;
@@ -379,6 +397,7 @@ pub(crate) fn record(
                     normal_roughness: output(device, size)?,
                     specular: output(device, size)?,
                     hit_distance: output_as(device, size, DXGI_FORMAT_R16_FLOAT)?,
+                    reactive: output_as(device, size, DXGI_FORMAT_R8_UNORM)?,
                 });
                 // The old ones go once the lists that named them have run.
                 *slot = Some(made.clone());
@@ -423,7 +442,30 @@ pub(crate) fn record(
         depth_view_format(desc.Format)
     });
     let depth = depth.filter(|_| depth_format.is_some());
-    let flags = u32::from(has_hit) | (u32::from(depth_inverted) << 1) | (u32::from(depth.is_some()) << 2);
+    let color_format = if hdr {
+        color.and_then(|c| {
+            // SAFETY: a live texture's description.
+            let desc = unsafe { c.GetDesc() };
+            if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
+                || desc.DepthOrArraySize != 1
+                || desc.SampleDesc.Count != 1
+                || (desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) != D3D12_RESOURCE_FLAG_NONE
+                || desc.Width < u64::from(size[0])
+                || desc.Height < size[1]
+            {
+                return None;
+            }
+            Some(view_format(desc.Format, false))
+        })
+    } else {
+        None
+    };
+    let color = color.filter(|_| color_format.is_some());
+    let has_reactive = color.is_some();
+    let flags = u32::from(has_hit)
+        | (u32::from(depth_inverted) << 1)
+        | (u32::from(depth.is_some()) << 2)
+        | (u32::from(has_reactive) << 3);
     let mut words = [0; 20];
     words[..7].copy_from_slice(&[
         size[0],
@@ -440,6 +482,7 @@ pub(crate) fn record(
         &outputs.normal_roughness,
         &outputs.specular,
         &outputs.hit_distance,
+        &outputs.reactive,
     ];
     let l = &list.list;
     // SAFETY: an open list; views of live textures in a heap no frame in
@@ -466,7 +509,7 @@ pub(crate) fn record(
             };
             device.CreateShaderResourceView(Some(*input), Some(&desc), at(i));
         }
-        // t3 the hit distance snapshot, t4 the depth (null views when absent: they read zero).
+        // t3 hit distance snapshot, t4 depth, t5 HDR color (null views when absent: they read zero).
         let srv = |format: DXGI_FORMAT| D3D12_SHADER_RESOURCE_VIEW_DESC {
             Format: format,
             ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
@@ -475,9 +518,14 @@ pub(crate) fn record(
         };
         device.CreateShaderResourceView(hit.as_ref().map(|h| &h.texture), Some(&srv(DXGI_FORMAT_R16G16B16A16_FLOAT)), at(3));
         device.CreateShaderResourceView(depth, Some(&srv(depth_format.unwrap_or(DXGI_FORMAT_R32_FLOAT))), at(4));
+        device.CreateShaderResourceView(color, Some(&srv(color_format.unwrap_or(DXGI_FORMAT_R16G16B16A16_FLOAT))), at(5));
         for (i, out) in outs.iter().enumerate() {
             let desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
-                Format: if i == 3 { DXGI_FORMAT_R16_FLOAT } else { DXGI_FORMAT_R16G16B16A16_FLOAT },
+                Format: match i {
+                    3 => DXGI_FORMAT_R16_FLOAT,
+                    4 => DXGI_FORMAT_R8_UNORM,
+                    _ => DXGI_FORMAT_R16G16B16A16_FLOAT,
+                },
                 ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
                 Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
                     Texture2D: D3D12_TEX2D_UAV {
@@ -490,7 +538,7 @@ pub(crate) fn record(
                 Some(*out),
                 None::<&ID3D12Resource>,
                 Some(&desc),
-                at(5 + i),
+                at(6 + i),
             );
         }
         let uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
@@ -508,7 +556,7 @@ pub(crate) fn record(
         list.keep(&hit.texture);
         list.hold(Box::new(hit.lease));
     }
-    Ok((outputs, has_hit))
+    Ok((outputs, has_hit, has_reactive))
 }
 
 /// The rotation of the row-vector world-to-view matrix is orthonormal.

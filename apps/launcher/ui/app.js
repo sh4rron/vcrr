@@ -817,6 +817,19 @@ function renderSettings() {
   sw('sw-safer', s.safer, async on => { S.settings = await invoke('set_safer', { on }); renderSettings(); renderHome(); });
   sw('sw-intro', s.intro, async on => { await saveSettings({ intro: on }); renderSettings(); });
   sw('sw-tray', s.close_to_tray !== false, async on => { await saveSettings({ close_to_tray: on }); renderSettings(); });
+  sw('sw-rr-guides', s.rr_guides !== false, async on => { await saveSettings({ rr_guides: on }); renderSettings(); toast(t('saved')); });
+  sw('sw-haze', s.heat_haze !== false, async on => { await saveSettings({ heat_haze: on }); renderSettings(); toast(t('saved')); });
+  sw('sw-ds-spk', s.ds_speaker !== false, async on => { await saveSettings({ ds_speaker: on }); renderSettings(); toast(t('saved')); });
+  seg($('seg-xess-fg'), [['off', t('st.choice.off')], ['2x', '2x'], ['3x', '3x'], ['4x', '4x']],
+    s.xess_fg || 'off',
+    async v => { await saveSettings({ xess_fg: v === 'off' ? '' : v }); renderSettings(); toast(t('saved')); });
+  const cores = $('sel-cores');
+  const coreCur = s.core_placement || 'fast';
+  cores.innerHTML = [
+    ['fast', t('a.cores.fast')], ['tiers', t('a.cores.tiers')], ['title', t('a.cores.title')],
+    ['spread', t('a.cores.spread')], ['free', t('a.cores.free')],
+  ].map(([v, l]) => `<option value="${v}"${v === coreCur ? ' selected' : ''}>${esc(l)}</option>`).join('');
+  cores.onchange = async () => { await saveSettings({ core_placement: cores.value === 'fast' ? '' : cores.value }); renderSettings(); toast(t('saved')); };
   seg($('seg-theme'), [['system', t('th.system')], ['light', t('th.light')], ['dark', t('th.dark')]], s.theme || 'dark', async v => {
     await saveSettings({ theme: v }); applyTheme(); renderSettings();
   });
@@ -829,6 +842,8 @@ function renderSettings() {
   owned.onchange = async () => { await saveSettings({ owned_ids: owned.value.trim() }); renderSettings(); toast(t('saved')); };
   $('game-path').textContent = o.game_dir || t('f.none');
   $('adv-game').disabled = !o.game_dir;
+  $('cache-path').textContent = (s.cache_dir && s.cache_dir.trim()) || S.init.cache_dir || '';
+  $('adv-cache-reset').disabled = !(s.cache_dir && s.cache_dir.trim());
   $('pkg-path').textContent = S.init.package;
   invoke('play_command').then(c => { $('cmd').textContent = c; });
   renderGamePrefs();
@@ -935,6 +950,19 @@ $('adv-force').onclick = () => sheet({ tone: 'warn', title: t('a.force.sure'), s
   actions: [{ label: t('cancel'), plain: true }, { label: t('a.force.b'), danger: true, run: () => doPlay(['prepare', 'libs', 'heap']) }] });
 $('adv-setup').onclick = () => go('folder');
 $('adv-game').onclick = () => invoke('open', { what: 'game' });
+$('adv-cache-open').onclick = () => invoke('open', { what: 'cache' });
+$('adv-cache-pick').onclick = async () => {
+  const dir = await invoke('pick_folder');
+  if (!dir) return;
+  await saveSettings({ cache_dir: dir });
+  S.prepared = await invoke('graphics_ready');
+  renderSettings(); renderHome(); toast(t('saved'));
+};
+$('adv-cache-reset').onclick = async () => {
+  await saveSettings({ cache_dir: '' });
+  S.prepared = await invoke('graphics_ready');
+  renderSettings(); renderHome(); toast(t('saved'));
+};
 $('adv-folder').onclick = () => invoke('open', { what: 'package' });
 $('saves-open').onclick = () => invoke('open', { what: 'saves' });
 

@@ -94,7 +94,7 @@ pub(crate) fn block_for(dedicated: u64) -> u64 {
 }
 
 pub(crate) fn compacting_card(dedicated: u64) -> bool {
-    dedicated != 0 && dedicated < SMALL_CARD
+    dedicated != 0 && !crate::heaps::large_card(dedicated)
 }
 
 pub(crate) fn card_vram() -> Option<u64> {
@@ -496,17 +496,18 @@ mod compaction_tests {
     }
 
     #[test]
-    fn only_a_card_under_ten_gib_tracks_pieces_and_compacts() {
+    fn cards_under_twenty_gib_track_pieces_and_compact() {
         assert!(!compacting_card(0));
         assert!(!compacting_card(32 << 30));
-        assert!(!compacting_card(16 << 30));
-        assert!(!compacting_card(10 << 30));
+        assert!(!compacting_card(24 << 30));
+        assert!(!compacting_card(20 << 30));
+        assert!(compacting_card(16 << 30));
+        assert!(compacting_card(12 << 30));
+        assert!(compacting_card(10 << 30));
         assert!(compacting_card((10 << 30) - 1));
         assert!(compacting_card(8 << 30));
         assert!(compacting_card(6 << 30));
-        for dedicated in [0, 6 << 30, 8 << 30, (10 << 30) - 1, 10 << 30, 16 << 30, 32 << 30] {
-            assert_eq!(compacting_card(dedicated), block_for(dedicated) < BLOCK, "{dedicated}");
-        }
+        assert!(compacting_card(4 << 30));
     }
 
     #[test]

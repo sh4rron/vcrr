@@ -63,7 +63,7 @@ const S_NOP: u32 = 0xBF80_0000;
 
 /// The rules of [`CODE`] for a program's GFX10 code as stored, on this host, in the table's
 /// order: a program may have several, each a stretch of its own.
-fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
+pub(super) fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
     let (len, fnv) = (code.len(), code_key(code));
     CODE.iter()
         .filter(|r| r.every_host || super::host_uses_wave32())
@@ -988,7 +988,7 @@ fn scoped_gates(
     features: crate::gfx10::Features,
     h: u64,
     sited: bool,
-) -> [(&'static str, bool); 11] {
+) -> [(&'static str, bool); 12] {
     let all = program.is_none() || sited;
     let ms = program.is_none_or(|p| p.stage == crate::HwStage::Ms || matches!(p.io, crate::native::StageIo::Ms(_)));
     let cs64 = program.is_none_or(|p| matches!(p.io, crate::native::StageIo::Cs(_)) && p.wave64);
@@ -1005,6 +1005,12 @@ fn scoped_gates(
         ("emit/own_bits.rs", all || cs64),
         ("emit/rayquery.rs", all),
         ("emit/sites.rs", all),
+        // Reached only while `VCRR_HEAT_HAZE=0` asks for the strip: with it on
+        // (the default) no program is keyed by it.
+        (
+            "emit/heat_haze.rs",
+            super::heat_haze::heat_haze_strip_enabled() && (all || program.is_some_and(super::heat_haze::strips)),
+        ),
     ]
 }
 
@@ -1956,7 +1962,13 @@ mod scoped_cache_tests {
     fn scoped_gates_cover_every_scoped_source_and_open_all_when_unsure() {
         let names: Vec<&str> = scoped_gates(None, Features::default(), 0, false).iter().map(|g| g.0).collect();
         assert_eq!(names, crate::scoped_sources());
-        assert!(scoped_gates(None, Features::default(), 0, false).iter().all(|g| g.1));
+        super::super::heat_haze::with_strip(true, || {
+            assert!(scoped_gates(None, Features::default(), 0, false).iter().all(|g| g.1));
+        });
+        let heat_haze = |program, sited| {
+            scoped_gates(program, Features::default(), 0, sited).iter().find(|g| g.0 == "emit/heat_haze.rs").unwrap().1
+        };
+        super::super::heat_haze::with_strip(false, || assert!(!heat_haze(None, true)));
         for name in crate::scoped_sources() {
             assert_ne!(scoped_digest(name), [0xff; 32], "{name}");
         }
@@ -1964,7 +1976,10 @@ mod scoped_cache_tests {
         let parsed = Container::parse(&c).unwrap();
         let p = super::super::translated_program(&parsed).unwrap();
         let h = hash(&parsed);
-        assert!(scoped_gates(Some(&p), Features::default(), h, true).iter().all(|g| g.1));
+        super::super::heat_haze::with_strip(true, || {
+            assert!(scoped_gates(Some(&p), Features::default(), h, true).iter().all(|g| g.1));
+        });
+        super::super::heat_haze::with_strip(true, || assert!(!heat_haze(Some(&p), false)));
         let gate = |features: Features, name: &str| {
             scoped_gates(Some(&p), features, h, false).iter().find(|g| g.0 == name).unwrap().1
         };

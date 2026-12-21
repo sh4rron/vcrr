@@ -2,6 +2,11 @@
 // them in their own language. The launcher opens this page once after an update.
 const NEWS = [
   {
+    v: 'v0.5.0',
+    added: ['wn.050.rrguides', 'wn.050.xessfg', 'wn.050.toggles'],
+    fixed: ['wn.050.vram', 'wn.050.amd', 'wn.050.preset'],
+  },
+  {
     v: 'v0.4.3',
     added: ['wn.043.dlssrr', 'wn.043.xess', 'wn.043.allsettings'],
     fixed: ['wn.043.fg', 'wn.043.amd', 'wn.043.heap', 'wn.043.ps5pro'],

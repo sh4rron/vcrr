@@ -1462,6 +1462,9 @@ impl Attempt {
 fn switch_options(functions: &Functions, state: &mut State, on: bool, wanted: u32, size: [u32; 2], asked_target: Option<u32>) {
     let (was_on, prior) = (state.on, if state.on { state.generated } else { 0 });
     let Some(attempt) = set_switch(functions, state, on, wanted, size, asked_target) else { return };
+    if attempt.code == abi::RESULT_WARN_OUT_OF_VRAM || attempt.last_code() == abi::RESULT_WARN_OUT_OF_VRAM {
+        let _ = crate::cardmem::trim_spill_now();
+    }
     report_switch(state, was_on, prior, &attempt);
 }
 

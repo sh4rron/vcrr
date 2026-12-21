@@ -246,16 +246,17 @@ fn look() -> (std::sync::MutexGuard<'static, Look>, Option<Option<Figures>>) {
     (l, Some(refreshed))
 }
 
-/// The WDDM spill guard applies from 7 through 17 GiB of dedicated VRAM.
-const SPILL_GUARD_MIN_DEDICATED: u64 = crate::heaps::TINY_CARD;
-const SPILL_GUARD_MAX_DEDICATED: u64 = 17 << 30;
-const SPILL_SUSTAINED_LOOKS: u32 = 12;
-const SPILL_TRIM_COOLDOWN_LOOKS: u32 = 30;
-const SPILL_CARD_POOL_KEEP_EMPTY: usize = 2;
+/// The WDDM spill guard covers all cards from 3 GiB through 19.5 GiB of dedicated VRAM
+/// (4/6/8/10/12/16 GB GPUs, all of which can hit WDDM budget ceilings in long sessions).
+const SPILL_GUARD_MIN_DEDICATED: u64 = 3 << 30;
+const SPILL_GUARD_MAX_DEDICATED: u64 = crate::heaps::LARGE_CARD_VRAM;
+const SPILL_SUSTAINED_LOOKS: u32 = 6;
+const SPILL_TRIM_COOLDOWN_LOOKS: u32 = 18;
+const SPILL_CARD_POOL_KEEP_EMPTY: usize = 1;
 
 #[inline]
 const fn spill_guard_eligible(dedicated: u64) -> bool {
-    dedicated >= SPILL_GUARD_MIN_DEDICATED && dedicated <= SPILL_GUARD_MAX_DEDICATED
+    dedicated >= SPILL_GUARD_MIN_DEDICATED && dedicated < SPILL_GUARD_MAX_DEDICATED
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -282,11 +283,15 @@ impl WddmSpillGuard {
             self.over_streak = 0;
             return WddmSpillAction::default();
         }
-        if figures.system > 0 && figures.used > figures.system {
+        let over_system = figures.system > 0 && figures.used > figures.system;
+        let over_target = figures.system > 0 && figures.used > figures.target();
+        if over_system || over_target {
             self.over_streak = self.over_streak.saturating_add(1);
             if self.over_streak >= SPILL_SUSTAINED_LOOKS {
-                let warn = !self.warned;
-                self.warned = true;
+                let warn = over_system && !self.warned;
+                if over_system {
+                    self.warned = true;
+                }
                 let trim = self.cooldown == 0;
                 if trim {
                     self.cooldown = SPILL_TRIM_COOLDOWN_LOOKS;
@@ -385,8 +390,9 @@ pub(crate) fn trim_spill() {
 
 fn trim_spill_caches() {
     // Trim only non-required caches; never touch Class::Required or Class::TitleDemand.
-    // Preserve SPARE_LEAST on texheap (late-read GPU-fault floor) and match sweep's card_pool floor.
-    crate::texheap::keep_empty(SPARE_LEAST);
+    // Keep at most one active texheap block (16-64 MiB depending on card VRAM) so empty
+    // texture heaps actually return to the driver under VRAM pressure.
+    crate::texheap::keep_empty(crate::texheap::block());
     crate::rt::trim_spare_slabs();
     crate::mips::trim_if_needed();
     crate::heaps::trim_idle();
@@ -894,23 +900,23 @@ mod share_tests {
     }
 
     #[test]
-    fn wddm_spill_guard_covers_seven_through_seventeen_gib() {
+    fn wddm_spill_guard_covers_three_through_nineteen_gib() {
         use super::{SPARE_LEAST, SPILL_CARD_POOL_KEEP_EMPTY, spill_guard_eligible};
         const GIB: u64 = 1 << 30;
         const MIB: u64 = 1 << 20;
 
         assert_eq!(SPARE_LEAST, 2 * crate::texheap::BLOCK);
         assert_eq!(SPARE_LEAST, 4 * crate::texheap::SMALL_CARD_BLOCK);
-        assert_eq!(SPILL_CARD_POOL_KEEP_EMPTY, 2);
+        assert_eq!(SPILL_CARD_POOL_KEEP_EMPTY, 1);
 
-        let min = 7 * GIB;
-        let max = 17 * GIB;
-        for dedicated in [0, 4 * GIB, 6 * GIB, min - 1, max + 1, 18 * GIB, 24 * GIB, 32 * GIB] {
+        let min = 3 * GIB;
+        let max = crate::heaps::LARGE_CARD_VRAM;
+        for dedicated in [0, 2 * GIB, min - 1, max, 20 * GIB, 24 * GIB, 32 * GIB] {
             assert!(!spill_guard_eligible(dedicated), "{dedicated} bytes");
         }
         for dedicated in [
-            min, 8017 * MIB, 8 * GIB, 9 * GIB + 512 * MIB, 10 * GIB,
-            12 * GIB, 16 * GIB, 16_048 * MIB, max,
+            min, 4 * GIB, 6 * GIB, 7 * GIB, 8017 * MIB, 8 * GIB, 9 * GIB + 512 * MIB, 10 * GIB,
+            12 * GIB, 16 * GIB, 16_048 * MIB, max - 1,
         ] {
             assert!(spill_guard_eligible(dedicated), "{dedicated} bytes");
         }
@@ -936,7 +942,7 @@ mod share_tests {
         const MIB: u64 = 1 << 20;
         for (card, budget) in [(8017 * MIB, 6860 * MIB), (16_048 * MIB, 15 << 30)] {
             let over = Figures { budget, system: budget, used: budget + 256 * MIB };
-            let under = Figures { used: budget, ..over };
+            let under = Figures { used: budget.saturating_sub(budget / 4), ..over };
             let mut guard = WddmSpillGuard::new();
             let mut excluded = WddmSpillGuard::new();
 
@@ -957,7 +963,7 @@ mod share_tests {
             for _ in 0..SPILL_TRIM_COOLDOWN_LOOKS {
                 let action = guard.observe(card, over);
                 assert!(!action.warn && !action.trim);
-                assert_eq!(excluded.observe(6 << 30, over), WddmSpillAction::default());
+                assert_eq!(excluded.observe(24 << 30, over), WddmSpillAction::default());
                 assert_eq!(excluded.observe(32 << 30, over), WddmSpillAction::default());
             }
             let next_trim = guard.observe(card, over);

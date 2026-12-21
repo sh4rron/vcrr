@@ -122,8 +122,17 @@ fn physical_memory() -> Option<(u64, u64)> {
 }
 
 fn card_heap_size(kind: Kind, dedicated: u64) -> u64 {
-    if !low_end(dedicated) {
+    if dedicated == 0 || large_card(dedicated) {
         return HEAP;
+    }
+    if !low_end(dedicated) {
+        // 10-16 GB cards: segregate RT slabs/tiles into 16 MiB heaps and transient buffers into
+        // 64 MiB heaps so long sessions do not strand gigabytes inside 128 MiB blocks.
+        return match kind {
+            Kind::Card => 64 << 20,
+            Kind::CardSlabs | Kind::CardTiles | Kind::CardRtTiles => 16 << 20,
+            _ => unreachable!("PC heaps handled above"),
+        };
     }
     match kind {
         Kind::Card if dedicated < TINY_CARD => 32 << 20,
@@ -142,9 +151,9 @@ fn piece_len(kind: Kind, size: u64, heap: u64) -> Option<u64> {
 }
 
 /// Dedicated VRAM threshold for large-card relaxed caching/spare budgets:
-/// 19.5 GiB (covers 20/24/32 GB GPUs while keeping 16 GB GPUs — whose DXGI
-/// local budget is only ~14.3-14.8 GB — on tight-budget VRAM policies).
-const LARGE_CARD_VRAM: u64 = 19_968 << 20;
+/// 19.5 GiB (covers 20/24/32 GB GPUs while keeping 16 GB GPUs - whose DXGI
+/// local budget is only ~14.3-14.8 GB - on tight-budget VRAM policies).
+pub(crate) const LARGE_CARD_VRAM: u64 = 19_968 << 20;
 
 pub(crate) fn large_card(dedicated_vram: u64) -> bool {
     dedicated_vram >= LARGE_CARD_VRAM
@@ -185,12 +194,12 @@ impl Kind {
     }
 
     fn resolved(self, dedicated: u64) -> Kind {
-        if self.on_card() && !low_end(dedicated) { Kind::Card } else { self }
+        if self.on_card() && (dedicated == 0 || large_card(dedicated)) { Kind::Card } else { self }
     }
 
     fn spares(self, dedicated: u64) -> usize {
         match self {
-            Kind::Card if !low_end(dedicated) => card_spares(),
+            Kind::Card if dedicated == 0 || large_card(dedicated) => card_spares(),
             Kind::CardSlabs | Kind::CardRtTiles => 0,
             _ => 1,
         }
@@ -1190,13 +1199,22 @@ mod lifetime_heap_tests {
 
     #[test]
     fn high_vram_uses_the_legacy_card_heap_and_spare_policy() {
-        for vram in [10 << 30, 16 << 30, 20 << 30, 96 << 30] {
+        for vram in [10 << 30, 12 << 30, 16 << 30] {
+            for (kind, mib) in [
+                (Kind::Card, 64), (Kind::CardSlabs, 16), (Kind::CardTiles, 16), (Kind::CardRtTiles, 16),
+            ] {
+                assert_eq!(kind.resolved(vram), kind);
+                assert_eq!(card_heap_size(kind, vram), mib << 20);
+            }
+            assert_eq!(card_spares_for(None, vram), 1);
+        }
+        for vram in [20 << 30, 24 << 30, 96 << 30] {
             for kind in CARD_KINDS {
                 assert_eq!(kind.resolved(vram), Kind::Card);
                 assert_eq!(card_heap_size(kind, vram), 128 << 20);
                 assert_eq!(piece_len(kind, 32 << 20, card_heap_size(kind, vram)), Some(32 << 20));
             }
-            assert_eq!(card_spares_for(None, vram), if vram >= 20 << 30 { 6 } else { 1 });
+            assert_eq!(card_spares_for(None, vram), 6);
         }
     }
 

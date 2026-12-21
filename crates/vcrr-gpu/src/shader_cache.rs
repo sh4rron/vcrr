@@ -100,6 +100,7 @@ fn export_snapshot_of(cache: Option<&Cache>, dst: &std::path::Path) -> Result<()
 fn program_flags(container: &[u8]) -> u8 {
     u8::from(vcrr_shader::emit::differs_by_diagnostics(container))
         | (u8::from(vcrr_shader::emit::learned_no_live_quads_takes(container)) << 1)
+        | (u8::from(vcrr_shader::emit::heat_haze_strip_applies(container)) << 2)
 }
 
 pub(crate) fn program_inputs(container: &[u8]) -> [u8; 32] {

@@ -121,6 +121,10 @@ impl App {
         self.options().0.data_folder(&self.places.here)
     }
 
+    fn cache_folder(&self) -> PathBuf {
+        self.settings().cache_folder(self.places.cache())
+    }
+
     /// The title's `settings.ini`, once the game folder names the title.
     fn title_ini(&self) -> Option<PathBuf> {
         let dir = self.game_exe()?.parent()?.to_path_buf();
@@ -152,7 +156,7 @@ impl App {
         let here = &self.places.here;
         let path = |p: PathBuf| p.to_string_lossy().into_owned();
         let mut env = vec![
-            ("VCRR_CACHE_DIR".to_string(), path(self.places.cache())),
+            ("VCRR_CACHE_DIR".to_string(), path(self.cache_folder())),
             ("VCRR_DATA_DIR".to_string(), path(o.data_folder(here))),
             ("VCRR_DLSS_PATH".to_string(), path(self.places.bin.join("dlss"))),
             ("VCRR_FSR_PATH".to_string(), path(self.places.bin.join("fsr"))),
@@ -167,6 +171,21 @@ impl App {
         }
         if let Some(owned) = s.owned_ids_arg() {
             env.push(("VCRR_OWNED".into(), owned));
+        }
+        if !s.heat_haze {
+            env.push(("VCRR_HEAT_HAZE".into(), "0".into()));
+        }
+        if let Some(xess_fg) = s.xess_fg_arg() {
+            env.push(("VCRR_XESS_FG".into(), xess_fg.into()));
+        }
+        if let Some(cores) = s.core_placement_arg() {
+            env.push(("VCRR_CORES".into(), cores.into()));
+        }
+        if !s.ds_speaker {
+            env.push(("VCRR_DS_SPEAKER".into(), "0".into()));
+        }
+        if !s.rr_guides {
+            env.push(("VCRR_RR_GUIDES".into(), "0".into()));
         }
         // Reflex 2: Apply writes `frame_warp = on`; the warp runs through NVIDIA's late warp in bin\reflex2.
         // Frame Warp disables Streamline, so never pass VCRR_FRAME_WARP while frame generation is enabled.
@@ -197,8 +216,9 @@ impl App {
     }
 
     fn prepared(&self) -> prepared::State {
+        let cache = self.cache_folder();
         prepared::state(&prepared::Seen {
-            cache: &self.places.cache(),
+            cache: &cache,
             vcrr: self.vcrr_hash.as_deref(),
             translator: self.translator.as_deref(),
             driver: &self.hw.driver,
@@ -227,9 +247,10 @@ impl App {
         {
             return false;
         }
-        if s.safer {
-            lines.push(("texture_detail", presets::SAFER_TEXTURES));
-        }
+        lines.push((
+            "texture_detail",
+            if s.safer { presets::SAFER_TEXTURES } else { "default" },
+        ));
         if lines.is_empty() || title::set(&ini, "picture", &lines).is_err() {
             return false;
         }
@@ -345,6 +366,7 @@ struct Init {
     prepared: prepared::State,
     libs: libs::Libs,
     package: String,
+    cache_dir: String,
     /// What the title's `settings.ini` has for the upscaler now (F10 may have changed it).
     title: Option<serde_json::Value>,
     /// Performance summary from the last `play.log`, when available.
@@ -369,6 +391,7 @@ fn init(app: State<'_, Arc<App>>) -> Init {
         prepared: app.prepared(),
         libs: app.libs(),
         package: app.scrub(&app.places.here.to_string_lossy()),
+        cache_dir: app.cache_folder().to_string_lossy().into_owned(),
         title: app.title_ini().map(|ini| {
             let get = |k: &str| title::get(&ini, k).unwrap_or_else(|| "default".into());
             json!({
@@ -400,6 +423,23 @@ fn save_settings(app: State<'_, Arc<App>>, settings: Settings) -> Res<Settings> 
     s.close_to_tray = settings.close_to_tray;
     s.hdr = settings.hdr;
     s.owned_ids = settings.owned_ids.trim().to_string();
+    s.heat_haze = settings.heat_haze;
+    s.xess_fg = match settings.xess_fg.trim().to_ascii_lowercase().as_str() {
+        "2" | "2x" => "2x".into(),
+        "3" | "3x" => "3x".into(),
+        "4" | "4x" => "4x".into(),
+        _ => String::new(),
+    };
+    s.core_placement = match settings.core_placement.trim().to_ascii_lowercase().as_str() {
+        "tiers" => "tiers".into(),
+        "title" => "title".into(),
+        "spread" => "spread".into(),
+        "free" => "free".into(),
+        _ => String::new(),
+    };
+    s.ds_speaker = settings.ds_speaker;
+    s.rr_guides = settings.rr_guides;
+    s.cache_dir = settings.cache_dir.trim().to_string();
     s.wizard_done = settings.wizard_done;
     app.store(s.clone())?;
     if let Some(ini) = app.title_ini() {
@@ -463,6 +503,7 @@ fn apply_preset(app: State<'_, Arc<App>>, id: String) -> Res<Settings> {
     let mut s = app.settings();
     s.preset = p.id.into();
     s.console = p.console.into();
+    s.safer = false;
     s.preset_pending = true;
     app.store(s)?;
     app.apply_title_lines();
@@ -577,10 +618,11 @@ async fn checks(app: State<'_, Arc<App>>) -> Res<Vec<checks::Check>> {
         let heap = if app.hw.nvidia { app.heap() } else { heap::Heap::NotNvidia };
         let (_, problems) = app.options();
         let adapter = app.last_adapter();
-        let xess_chosen = app.title_ini().is_some_and(|ini| {
-            title::get(&ini, "frame_generator").is_some_and(|v| v.eq_ignore_ascii_case("xess"))
-                || title::get(&ini, "upscaler").is_some_and(|v| v.eq_ignore_ascii_case("xess"))
-        });
+        let xess_chosen = app.settings().xess_fg_arg().is_some()
+            || app.title_ini().is_some_and(|ini| {
+                title::get(&ini, "frame_generator").is_some_and(|v| v.eq_ignore_ascii_case("xess"))
+                    || title::get(&ini, "upscaler").is_some_and(|v| v.eq_ignore_ascii_case("xess"))
+            });
         checks::all(&checks::Seen {
             vcrr_found: app.places.vcrr.is_some(),
             game: game.as_ref(),
@@ -623,6 +665,11 @@ fn open(app: State<'_, Arc<App>>, what: String) -> bool {
             dir.to_string_lossy().into_owned()
         }
         "package" => app.places.here.to_string_lossy().into_owned(),
+        "cache" => {
+            let dir = app.cache_folder();
+            let _ = std::fs::create_dir_all(&dir);
+            dir.to_string_lossy().into_owned()
+        }
         "options" => app.places.options_ini().to_string_lossy().into_owned(),
         _ => return false,
     };
@@ -932,7 +979,7 @@ fn prepare_start(handle: AppHandle, app: State<'_, Arc<App>>) -> Res<()> {
     let exe = app.game_exe().ok_or("no-game")?;
     let mut env = app.env();
     env.push(("VCRR_PRELOAD".into(), "1".into()));
-    let _ = std::fs::create_dir_all(app.places.cache());
+    let _ = std::fs::create_dir_all(app.cache_folder());
     let (mut child, rx) = run::spawn(&vcrr, &app.run_args(&exe), &app.places.here, &env).map_err(err)?;
     let job = Arc::new(run::Job::new_for(&child).ok_or("no-job")?);
     app.prepare_paused.store(false, Ordering::SeqCst);
@@ -971,7 +1018,8 @@ fn prepare_start(handle: AppHandle, app: State<'_, Arc<App>>) -> Res<()> {
         *app.prepare.lock().unwrap() = None;
         let done = tracker.done() && status.is_some_and(|s| s.success());
         if done && let Some(hash) = &app.vcrr_hash {
-            let _ = prepared::finished(&app.places.data, hash, app.translator.as_deref(), &app.hw.driver, &app.places.cache(), tracker.elapsed_s());
+            let cache = app.cache_folder();
+            let _ = prepared::finished(&app.places.data, hash, app.translator.as_deref(), &app.hw.driver, &cache, tracker.elapsed_s());
         }
         let error = if done || app.prepare_paused.load(Ordering::SeqCst) { None } else { errors::classify(status.and_then(|s| s.code()), &tail) };
         let details = app.scrub(report::tail(&tail, 6000));
@@ -1111,7 +1159,7 @@ fn start_game(handle: AppHandle, app: Arc<App>) -> Res<()> {
             app.apply_title_lines();
         }
         app.backup_saves("play");
-        for d in [app.places.cache(), app.data_folder()] {
+        for d in [app.cache_folder(), app.data_folder()] {
             let _ = std::fs::create_dir_all(d);
         }
         run::spawn(&vcrr, &app.run_args(&exe), &app.places.here, &app.env()).map_err(err)
@@ -1265,8 +1313,9 @@ fn clear_cache(app: State<'_, Arc<App>>) -> Res<()> {
     if app.playing.load(Ordering::SeqCst) || app.prepare.lock().unwrap().is_some() {
         return Err("busy".into());
     }
+    let cache = app.cache_folder();
     for f in ["shaders", "pipelines"] {
-        let dir = app.places.cache().join(f);
+        let dir = cache.join(f);
         if dir.exists() {
             std::fs::remove_dir_all(&dir).map_err(err)?;
         }

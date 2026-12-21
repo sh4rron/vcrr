@@ -61,8 +61,15 @@ extern "C" void vcrr_d3d12ma_set_narrow_search(BOOL enabled) {
 
 struct Heaps {
     D3D12MA::Allocator* allocator;
-    // [0] textures that are no targets, [1] targets, [2] textures placed on 4 KiB (no targets).
-    D3D12MA::Pool* pools[3] = {};
+    // Size-segregated pools to bound external fragmentation:
+    // [0] medium non-RT (<= 1 MiB, 64 KiB aligned)       -> block / 2
+    // [1] RT / DS targets (<= block)                      -> block
+    // [2] tiny 4 KiB-aligned non-RT (<= 128 KiB)          -> block / 4
+    // [3] large non-RT (1 MiB < size <= 4 MiB)            -> block / 2
+    // [4] xlarge non-RT (4 MiB < size <= 16 MiB)          -> block
+    static constexpr int POOL_COUNT = 5;
+    D3D12MA::Pool* pools[POOL_COUNT] = {};
+    UINT64 sizes[POOL_COUNT] = {};
     UINT64 block = 0;
     bool track = false;
     std::mutex lock;
@@ -72,6 +79,25 @@ struct Heaps {
     };
     std::unordered_map<ID3D12Heap*, Held> taken;
 };
+
+static const UINT64 MEDIUM_MOST = 1ULL << 20;   // 1 MiB
+static const UINT64 LARGE_MOST  = 4ULL << 20;   // 4 MiB
+static const UINT64 XLARGE_MOST = 16ULL << 20;  // 16 MiB
+
+static int pool_for(bool target, bool on_small, UINT64 size) {
+    if (target) return 1;
+    if (on_small) return 2;
+    if (size <= MEDIUM_MOST) return 0;
+    if (size <= LARGE_MOST) return 3;
+    return 4;
+}
+
+static UINT64 block_for_pool(UINT64 block, int pool) {
+    const UINT64 tiny_block = block >= (16ULL << 20) ? (block / 4) : block;
+    const UINT64 med_block  = block >= (16ULL << 20) ? (block / 2) : block;
+    const UINT64 sizes[Heaps::POOL_COUNT] = { med_block, block, tiny_block, med_block, block };
+    return sizes[pool];
+}
 
 struct Piece final : IUnknown {
     std::atomic<ULONG> refs{1};
@@ -151,12 +177,13 @@ extern "C" HRESULT vcrr_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapt
     if (adapter && SUCCEEDED(adapter->GetDesc(&adapter_desc)))
         large_card.store(adapter_desc.DedicatedVideoMemory >= LARGE_CARD_VRAM);
     made->allocator = nullptr;
+    for (int i = 0; i < Heaps::POOL_COUNT; ++i) made->sizes[i] = block_for_pool(block, i);
     HRESULT hr = D3D12MA::CreateAllocator(&desc, &made->allocator);
-    for (int i = 0; SUCCEEDED(hr) && i < 3; ++i) {
+    for (int i = 0; SUCCEEDED(hr) && i < Heaps::POOL_COUNT; ++i) {
         D3D12MA::POOL_DESC pool = {};
         pool.HeapProperties.Type = D3D12_HEAP_TYPE_DEFAULT;
         pool.HeapFlags = holds(i == 1) | D3D12MA_RECOMMENDED_HEAP_FLAGS;
-        pool.BlockSize = block;
+        pool.BlockSize = made->sizes[i];
         hr = made->allocator->CreatePool(&pool, &made->pools[i]);
     }
     if (FAILED(hr)) {
@@ -280,11 +307,12 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
                      ID3D12Resource** texture, UINT32* how) {
     *texture = nullptr;
     *how = 0;
-    const int target = (desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0;
+    const bool target = (desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0;
     D3D12MA::Allocation* piece = nullptr;
     HRESULT hr;
     int pool = -1;
-    if (info->SizeInBytes > heaps->block) {
+    const UINT64 pool_cap = target ? heaps->block : (std::min)(heaps->block, XLARGE_MOST);
+    if (info->SizeInBytes > pool_cap) {
         D3D12MA::ALLOCATION_DESC own = {};
         own.HeapType = D3D12_HEAP_TYPE_DEFAULT;
         own.ExtraHeapFlags = holds(target);
@@ -292,20 +320,31 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
         hr = heaps->allocator->AllocateMemory(&own, info, &piece);
         *how = 2;
     } else {
-        pool = on_small ? 2 : target;
-        D3D12MA::ALLOCATION_DESC in = {};
-        in.CustomPool = heaps->pools[pool];
-        in.Flags = texheap_fit() | D3D12MA::ALLOCATION_FLAG_NEVER_ALLOCATE;
-        hr = heaps->allocator->AllocateMemory(&in, info, &piece);
-        if (SUCCEEDED(hr)) {
-            *how = 8;
+        pool = pool_for(target, on_small, info->SizeInBytes);
+        const UINT64 pool_block = heaps->sizes[pool];
+        if (info->SizeInBytes > pool_block) {
+            D3D12MA::ALLOCATION_DESC own = {};
+            own.HeapType = D3D12_HEAP_TYPE_DEFAULT;
+            own.ExtraHeapFlags = holds(target);
+            own.Flags = D3D12MA::ALLOCATION_FLAG_COMMITTED;
+            hr = heaps->allocator->AllocateMemory(&own, info, &piece);
+            pool = -1;
+            *how = 2;
         } else {
-            // AllocateMemory has returned and holds no allocator lock here.
-            // Keep required textures even when the budget is already tight.
-            const BOOL within_budget = check_growth(heaps->block);
-            in.Flags = texheap_fit();
+            D3D12MA::ALLOCATION_DESC in = {};
+            in.CustomPool = heaps->pools[pool];
+            in.Flags = texheap_fit() | D3D12MA::ALLOCATION_FLAG_NEVER_ALLOCATE;
             hr = heaps->allocator->AllocateMemory(&in, info, &piece);
-            *how = within_budget ? 0 : 1;
+            if (SUCCEEDED(hr)) {
+                *how = 8;
+            } else {
+                // AllocateMemory has returned and holds no allocator lock here.
+                // Keep required textures even when the budget is already tight.
+                const BOOL within_budget = check_growth(pool_block);
+                in.Flags = texheap_fit();
+                hr = heaps->allocator->AllocateMemory(&in, info, &piece);
+                *how = within_budget ? 0 : 1;
+            }
         }
     }
     if (FAILED(hr)) return hr;
@@ -365,7 +404,7 @@ extern "C" void vcrr_d3d12ma_where(Heaps* heaps, ID3D12Resource* texture, UINT64
         auto it = heaps->taken.find(piece->heap);
         *heap = reinterpret_cast<UINT64>(piece->heap);
         *taken = it == heaps->taken.end() ? 0 : it->second.taken;
-        *size = heaps->block;
+        *size = (piece->pool >= 0 && piece->pool < Heaps::POOL_COUNT) ? heaps->sizes[piece->pool] : heaps->block;
     }
     piece->Release();
 }
@@ -379,24 +418,25 @@ extern "C" void vcrr_d3d12ma_sparse(Heaps* heaps, UINT64 most, UINT64* sparse, U
         int pool;
     };
     std::vector<Candidate> found;
-    UINT64 elsewhere[3] = {0, 0, 0};
+    UINT64 elsewhere[Heaps::POOL_COUNT] = {};
     try {
         std::lock_guard<std::mutex> g(heaps->lock);
         found.reserve(heaps->taken.size());
         for (const auto& [heap, held] : heaps->taken) {
-            if (held.pool != 0 && held.pool != 2) continue;
+            if (held.pool < 0 || held.pool >= Heaps::POOL_COUNT || held.pool == 1) continue;
+            const UINT64 pool_size = heaps->sizes[held.pool];
             const UINT64 taken = held.taken;
-            if (taken * 1000 <= heaps->block * most)
+            if (taken * 1000 <= pool_size * most)
                 found.push_back(Candidate{taken, heap, held.pool});
             else
-                elsewhere[held.pool] += heaps->block - (std::min)(taken, heaps->block);
+                elsewhere[held.pool] += pool_size - (std::min)(taken, pool_size);
         }
     } catch (const std::bad_alloc&) {
         return;
     }
     std::sort(found.begin(), found.end(), [](const Candidate& a, const Candidate& b) { return a.taken < b.taken; });
     UINT64 usable_free = 0;
-    bool pool_counted[3] = {false, false, false};
+    bool pool_counted[Heaps::POOL_COUNT] = {};
     for (const auto& c : found) {
         if (elsewhere[c.pool] == 0) continue;
         if (!pool_counted[c.pool]) {
@@ -463,23 +503,24 @@ extern "C" void vcrr_d3d12ma_blocks(Heaps* heaps, UINT64* count, UINT64* bytes, 
     }
 }
 
-// The bytes of the pools' empty heaps together: how many there are, which the pools keep as heaps
-// empty and fill (no pass over the heaps), by the heaps' one size.
+// The bytes of the pools' empty heaps together, weighted by each pool's block size.
 extern "C" UINT64 vcrr_d3d12ma_empty_bytes(Heaps* heaps) {
     UINT64 empty = 0;
-    for (D3D12MA::Pool* pool : heaps->pools) empty += pool->GetEmptyBlockCount();
-    return empty * heaps->block;
+    for (int i = 0; i < Heaps::POOL_COUNT; ++i) {
+        empty += static_cast<UINT64>(heaps->pools[i]->GetEmptyBlockCount()) * heaps->sizes[i];
+    }
+    return empty;
 }
 
 // The pool holding the heap that has been empty the longest, and when it emptied (`GetTickCount64`,
 // ms); null with no empty heap. A pass over the heaps.
-static D3D12MA::Pool* oldest_empty(Heaps* heaps, UINT64* since) {
-    D3D12MA::Pool* oldest = nullptr;
+static int oldest_empty_pool(Heaps* heaps, UINT64* since) {
+    int oldest = -1;
     *since = UINT64_MAX;
-    for (D3D12MA::Pool* pool : heaps->pools) {
+    for (int i = 0; i < Heaps::POOL_COUNT; ++i) {
         UINT64 at = 0;
-        if (pool->GetOldestEmptySince(&at) && at < *since) {
-            oldest = pool;
+        if (heaps->pools[i]->GetOldestEmptySince(&at) && at < *since) {
+            oldest = i;
             *since = at;
         }
     }
@@ -490,7 +531,7 @@ static D3D12MA::Pool* oldest_empty(Heaps* heaps, UINT64* since) {
 // it; 0 with none. A pass over the heaps: for a line, not a frame.
 extern "C" UINT64 vcrr_d3d12ma_oldest_empty_ms(Heaps* heaps) {
     UINT64 since = 0;
-    return oldest_empty(heaps, &since) ? GetTickCount64() - since : 0;
+    return oldest_empty_pool(heaps, &since) >= 0 ? GetTickCount64() - since : 0;
 }
 
 // Gives empty heaps back to the driver until the pools together hold `max_bytes` of them or fewer,
@@ -502,8 +543,9 @@ extern "C" void vcrr_d3d12ma_keep_empty(Heaps* heaps, UINT64 max_bytes) {
     UINT64 empty = vcrr_d3d12ma_empty_bytes(heaps);
     while (empty > max_bytes) {
         UINT64 since = 0;
-        D3D12MA::Pool* oldest = oldest_empty(heaps, &since);
-        if (oldest == nullptr || !oldest->ReleaseOldestEmptyBlock()) break;
-        empty -= heaps->block;
+        const int idx = oldest_empty_pool(heaps, &since);
+        if (idx < 0 || !heaps->pools[idx]->ReleaseOldestEmptyBlock()) break;
+        const UINT64 block_bytes = heaps->sizes[idx];
+        empty = empty > block_bytes ? (empty - block_bytes) : 0;
     }
 }
