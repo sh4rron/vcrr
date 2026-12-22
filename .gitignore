@@ -11,6 +11,8 @@ __pycache__/
 *.rpf
 *.xvd
 *.dxil
+# (The layer's own interface shaders, which the build reads.)
+!/crates/vcrr-ui-d3d12/dxil/*.dxil
 *.log
 *.cab
 *.msi
