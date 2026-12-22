@@ -775,6 +775,10 @@ fn small_textures(descs: &[D3D12_RESOURCE_DESC], sizes: &[u64]) -> Vec<bool> {
     descs.iter().zip(sizes).map(|(d, &size)| d.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER && size <= PAGE as u64).collect()
 }
 
+/// Gives a member of each pair of HDR textures of different formats that overlap in part memory of
+/// its own: the smaller, largest pairs first. A pair one of which is apart already is settled, so
+/// that a texture is not taken out for the sake of one that no longer shares with it; each taken
+/// out costs the card its whole size.
 fn keep_apart(
     descs: &[D3D12_RESOURCE_DESC],
     sizes: &[u64],
@@ -782,21 +786,28 @@ fn keep_apart(
     partial: impl Fn(usize, usize) -> bool,
 ) -> usize {
     let n = descs.len();
-    let mut apart = vec![false; n];
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
     for i in 0..n {
         for j in (i + 1)..n {
             if shares[i][j] && cross_format_hdr(&descs[i], &descs[j]) && partial(i, j) {
-                apart[if sizes[i] <= sizes[j] { i } else { j }] = true;
+                pairs.push((i, j));
             }
         }
     }
-    for i in (0..n).filter(|&i| apart[i]) {
-        for j in 0..n {
-            shares[i][j] = false;
-            shares[j][i] = false;
+    pairs.sort_by_key(|&(i, j)| (std::cmp::Reverse(sizes[i].min(sizes[j])), i, j));
+    let mut apart = 0;
+    for (i, j) in pairs {
+        if !shares[i][j] {
+            continue;
         }
+        let out = if sizes[i] <= sizes[j] { i } else { j };
+        for k in 0..n {
+            shares[out][k] = false;
+            shares[k][out] = false;
+        }
+        apart += 1;
     }
-    apart.iter().filter(|&&a| a).count()
+    apart
 }
 
 /// The RGBA8 colour targets of the title's G-buffer (`crate::gbuffer`): it binds five of one size
@@ -1562,6 +1573,25 @@ mod tests {
             of(D3D12_RESOURCE_DIMENSION_BUFFER, DXGI_FORMAT_UNKNOWN),
         ];
         assert_eq!(small_textures(&descs, &[page, page, 2 * page, page]), [true, true, false, false]);
+    }
+
+    #[test]
+    fn a_pair_settled_by_an_earlier_one_takes_no_second_texture_out() {
+        use super::*;
+        let of = |format| D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Format: format,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        // The middle one conflicts with both others, which are of one format. Taken out for the
+        // larger pair, it settles the smaller, and the smallest stays shared.
+        let descs = [of(DXGI_FORMAT_R16G16B16A16_FLOAT), of(DXGI_FORMAT_R11G11B10_FLOAT), of(DXGI_FORMAT_R16G16B16A16_FLOAT)];
+        let mut shares: Vec<Vec<bool>> = (0..3).map(|i| (0..3).map(|j| i != j).collect()).collect();
+        assert_eq!(keep_apart(&descs, &[8, 4, 2], &mut shares, |_, _| true), 1);
+        assert_eq!(sharing_with_none(&shares), [false, true, false]);
+        assert!(shares[0][2] && shares[2][0]);
+        assert_eq!(keep_apart(&descs, &[8, 4, 2], &mut shares, |_, _| true), 0);
     }
 
     #[test]
