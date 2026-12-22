@@ -43,6 +43,12 @@ pub enum Target {
     RrScale,
     /// DLSS Ray Reconstruction preset (`vcrr_gpu::dlss::ask_rr_preset`): auto/D/E/F.
     RrPreset,
+    /// Fidelity v1.3.0 raw per-pixel RT reflections (`vcrr_gpu::rr::set_raw_enabled`): 0 off, 1 on.
+    RrRawReflections,
+    /// Fidelity v1.3.0 full guide convert + specular MV + water/glass + skin SSS (`vcrr_gpu::rr::set_fidelity_guides_enabled`): 0 basic, 1 full.
+    RrFidelityGuides,
+    /// DLSS Ray Reconstruction responsivity mask (`vcrr_gpu::rr::set_responsivity_enabled`): 0 off, 1 on.
+    RrResponsivity,
     /// The driver's low latency mode (`vcrr_gpu::reflex`): 0 off, 1 on,
     /// 2 on with boost.
     Reflex,
@@ -67,6 +73,10 @@ pub enum Target {
     /// The layer's video memory limit as a share of the card's own memory
     /// (`vcrr_gpu::cardmem::ask_percent`): 0 off, else 50 to 90.
     VramLimit,
+    /// VRAM cutoff trim aggressiveness (`vcrr_gpu::cardmem::set_cutoff_mode`): 0 off, 1 balanced, 2 aggressive.
+    VramCutoffMode,
+    /// Native LarpSandwich Post-FX (`vcrr_gpu::postfx::set_mode`): 0 off, 1 ViceCityEvolved, 2 RealCam, 3 both.
+    PostFx,
     /// Upscaler mip LOD bias softening in levels (`vcrr_gpu::sampler::set_upscaler_bias`):
     /// negative = auto by render scale, 0.0..=2.0 = manual offset.
     TextureBias,
@@ -85,6 +95,10 @@ pub enum Target {
     FilmGrain,
     LensFlares,
     Fov(FovView),
+    /// SFL-Larp flashlight range/cone/brightness sliders (`vcrr_gpu::flashlight`).
+    FlashlightRange,
+    FlashlightCone,
+    FlashlightBrightness,
     /// Display language for the layer's menu, overlay and advisor
     /// (`vcrr_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
@@ -105,6 +119,9 @@ impl Target {
             Target::UpscalerScale => Some("performance"),
             Target::RrScale => Some("as Upscaler mode"),
             Target::RrPreset => Some("F"),
+            Target::RrRawReflections => Some("on"),
+            Target::RrFidelityGuides => Some("full"),
+            Target::RrResponsivity => Some("off"),
             Target::Sharpening => Some("off"),
             Target::Exposure => Some("0.0 EV"),
             Target::HudPlacement => Some("centered"),
@@ -114,6 +131,8 @@ impl Target {
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
             Target::VramLimit => Some("off"),
+            Target::VramCutoffMode => Some("balanced"),
+            Target::PostFx => Some("off"),
             Target::TextureBias => Some("auto"),
             Target::HdrTonemap { field: 0 } => Some("the launcher's tone mapper, where HDR is on"),
             Target::HdrTonemap { field: 1 } => Some("the launcher's peak, else the display's"),
@@ -126,6 +145,7 @@ impl Target {
             Target::FirstPerson => Some("off"),
             Target::Vignette | Target::FilmGrain | Target::LensFlares => Some("on"),
             Target::Fov(_) => Some("the title's own"),
+            Target::FlashlightRange | Target::FlashlightCone | Target::FlashlightBrightness => Some("100%"),
         }
     }
 
@@ -137,6 +157,9 @@ impl Target {
             Target::UpscalerScale
             | Target::RrScale
             | Target::RrPreset
+            | Target::RrRawReflections
+            | Target::RrFidelityGuides
+            | Target::RrResponsivity
             | Target::Reflex
             | Target::Upscaler
             | Target::Sharpening
@@ -147,6 +170,8 @@ impl Target {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::VramLimit
+            | Target::VramCutoffMode
+            | Target::PostFx
             | Target::TextureBias
             | Target::HdrTonemap { .. }
             | Target::NvapiCvv
@@ -154,6 +179,9 @@ impl Target {
             | Target::FirstPerson
             | Target::Vignette
             | Target::FilmGrain
+            | Target::FlashlightRange
+            | Target::FlashlightCone
+            | Target::FlashlightBrightness
             | Target::LensFlares
             | Target::Fov(_)
             | Target::Language => false,
@@ -485,6 +513,36 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("VCRR_DLSS_RR_PRESET"),
     },
     Setting {
+        key: "rr_raw_reflections",
+        page: Page::Picture,
+        label: "RR raw reflections",
+        about: "Fidelity v1.3.0 / Foxhound raw per-pixel RT reflections for DLSS Ray Reconstruction (bypasses title blur/smear).",
+        target: Target::RrRawReflections,
+        choices: &[c("on", 1.0), c("off", 0.0)],
+        when: When::Start("raw reflections change the title's startup patches and shader variants"),
+        env: Some("VCRR_RR_RAW"),
+    },
+    Setting {
+        key: "rr_fidelity",
+        page: Page::Picture,
+        label: "RR Fidelity guides",
+        about: "Fidelity v1.3.0 full guide convert pass with specular motion vectors, water/glass layers and skin SSS (basic uses legacy decode).",
+        target: Target::RrFidelityGuides,
+        choices: &[c("full", 1.0), c("basic", 0.0)],
+        when: When::Start("guide fidelity selects the glass shader variant at startup"),
+        env: Some("VCRR_RR_FIDELITY"),
+    },
+    Setting {
+        key: "rr_responsivity",
+        page: Page::Picture,
+        label: "RR responsivity mask",
+        about: "Feeds DLSSD.ResponsivityMask from the Fidelity v1.3.0 guide pass.",
+        target: Target::RrResponsivity,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: Some("VCRR_RR_RESPONSIVITY"),
+    },
+    Setting {
         key: "upscaler_sharpening",
         page: Page::Picture,
         label: "Upscaler sharpening",
@@ -610,6 +668,56 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Now,
         env: Some("VCRR_CARD_BUDGET_PERCENT"),
+    },
+    Setting {
+        key: "vram_cutoff_mode",
+        page: Page::Picture,
+        label: "VRAM cutoff trim",
+        about: "Proactively trims empty texture heaps, RT slabs and pools when approaching the card budget (aggressive drops all empty heaps).",
+        target: Target::VramCutoffMode,
+        choices: &[c("balanced", 1.0), c("aggressive", 2.0), c("off", 0.0)],
+        when: When::Now,
+        env: Some("VCRR_VRAM_CUTOFF"),
+    },
+    Setting {
+        key: "post_fx",
+        page: Page::Picture,
+        label: "Post FX (LarpSandwich)",
+        about: "Native ViceCityEvolved (AgX + Miami palette + bloom) and RealCam bodycam presets, toggled live without ReShade.",
+        target: Target::PostFx,
+        choices: &[c("off", 0.0), c("vce", 1.0), c("realcam", 2.0), c("both", 3.0)],
+        when: When::Now,
+        env: Some("VCRR_POST_FX"),
+    },
+    Setting {
+        key: "flashlight_range",
+        page: Page::Picture,
+        label: "Flashlight range",
+        about: "How far the player's flashlight reaches, as a percentage of the game's own range (50% to 400%).",
+        target: Target::FlashlightRange,
+        choices: &[c("50%", 0.5), c("75%", 0.75), c("100%", 1.0), c("150%", 1.5), c("200%", 2.0), c("300%", 3.0), c("400%", 4.0)],
+        when: When::Now,
+        env: Some("VCRR_FLASHLIGHT_RANGE"),
+    },
+    Setting {
+        key: "flashlight_cone",
+        page: Page::Picture,
+        label: "Flashlight cone",
+        about: "Width of the player's flashlight beam, as a percentage of the game's own outer angle (50% to 200%).",
+        target: Target::FlashlightCone,
+        choices: &[c("50%", 0.5), c("75%", 0.75), c("100%", 1.0), c("125%", 1.25), c("150%", 1.5), c("200%", 2.0)],
+        when: When::Now,
+        env: Some("VCRR_FLASHLIGHT_CONE"),
+    },
+    Setting {
+        key: "flashlight_brightness",
+        page: Page::Picture,
+        label: "Flashlight brightness",
+        about: "How bright the player's flashlight is, as a percentage of the game's own (25% to 400%).",
+        target: Target::FlashlightBrightness,
+        choices: &[c("25%", 0.25), c("50%", 0.5), c("75%", 0.75), c("100%", 1.0), c("150%", 1.5), c("200%", 2.0), c("300%", 3.0), c("400%", 4.0)],
+        when: When::Now,
+        env: Some("VCRR_FLASHLIGHT_BRIGHTNESS"),
     },
     Setting {
         key: "texture_bias",

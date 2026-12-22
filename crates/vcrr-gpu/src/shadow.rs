@@ -1093,6 +1093,9 @@ fn next_job(batches: &mut Vec<WideBatch>) -> Option<Job> {
 }
 
 fn wide_threads() -> usize {
+    if crate::cpus::auto() {
+        return crate::cpus::threads(crate::cpus::Pool::Wide);
+    }
     std::thread::available_parallelism()
         .map_or(4, |n| n.get() / 4)
         .clamp(2, 6)
@@ -4808,6 +4811,9 @@ fn owned_upload_held(
             } else if !crate::host::read_title(shadow.start as *const u8, into) {
                 // A page not readable reads as zeros.
                 into.fill(0);
+            }
+            if crate::flashlight::active() && len == crate::flashlight::HERO_LIGHTS_LEN {
+                crate::flashlight::patch_hero_upload(shadow.start, into);
             }
             if !matches!(why, Upload::Readback) {
                 let i = why as usize * 2;

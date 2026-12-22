@@ -173,10 +173,12 @@ pub(crate) enum Kind {
     CardSlabs,
     CardTiles,
     CardRtTiles,
+    /// Overflow tile memory in PC system RAM (`D3D12_MEMORY_POOL_L0`).
+    PcTiles,
 }
 
 const CARD_KINDS: [Kind; 4] = [Kind::Card, Kind::CardSlabs, Kind::CardTiles, Kind::CardRtTiles];
-const PC_KINDS: [Kind; 3] = [Kind::Upload, Kind::ReadBack, Kind::Shared];
+const PC_KINDS: [Kind; 4] = [Kind::Upload, Kind::ReadBack, Kind::Shared, Kind::PcTiles];
 const KIND_COUNT: usize = CARD_KINDS.len() + PC_KINDS.len();
 
 impl Kind {
@@ -198,7 +200,11 @@ impl Kind {
 
     /// Where its heaps lie, for `crate::hostmem`.
     fn place(self) -> crate::hostmem::Place {
-        if self.on_card() { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc }
+        if self.on_card() || (self == Kind::Upload && crate::gpu_upload::chosen()) {
+            crate::hostmem::Place::Card
+        } else {
+            crate::hostmem::Place::Pc
+        }
     }
 }
 
@@ -370,11 +376,20 @@ fn take_with(
         SizeInBytes: heap_size,
         Properties: match kind {
             Kind::Card | Kind::CardSlabs | Kind::CardTiles | Kind::CardRtTiles => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
-            Kind::Upload => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() },
+            Kind::Upload => D3D12_HEAP_PROPERTIES {
+                Type: if crate::gpu_upload::chosen() { D3D12_HEAP_TYPE_GPU_UPLOAD } else { D3D12_HEAP_TYPE_UPLOAD },
+                ..Default::default()
+            },
             Kind::ReadBack => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() },
             Kind::Shared => D3D12_HEAP_PROPERTIES {
                 Type: D3D12_HEAP_TYPE_CUSTOM,
                 CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
+                MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+                ..Default::default()
+            },
+            Kind::PcTiles => D3D12_HEAP_PROPERTIES {
+                Type: D3D12_HEAP_TYPE_CUSTOM,
+                CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE,
                 MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
                 ..Default::default()
             },
@@ -496,9 +511,14 @@ fn card_spares_for(raw: Option<&str>, dedicated_vram: u64) -> usize {
 /// VRAM is near or over target (`None`: leave `card_spares()` untouched).
 fn card_pressure_spare_limit(figures: Option<crate::cardmem::Figures>) -> Option<usize> {
     let f = figures?;
-    if f.used > f.target() {
+    let limit = if crate::cardmem::cutoff_mode() > 0 {
+        crate::cardmem::effective_cutoff(f)
+    } else {
+        f.target()
+    };
+    if f.used >= limit {
         Some(0)
-    } else if f.used.saturating_add(f.reserve()) >= f.target() {
+    } else if f.used.saturating_add(f.reserve()) >= limit {
         Some(1)
     } else {
         None
@@ -756,7 +776,18 @@ pub(crate) fn buffer(
     flags: D3D12_RESOURCE_FLAGS,
 ) -> Option<ID3D12Resource> {
     let dedicated = dedicated();
-    let kind = kind.resolved(dedicated);
+    let spill_ro_card = kind == Kind::Card
+        && (flags.0
+            & (D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0
+                | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET.0
+                | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL.0
+                | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE.0))
+            == 0;
+    let kind = if (kind == Kind::CardTiles || spill_ro_card) && !crate::cardmem::may_grow(size) {
+        Kind::PcTiles
+    } else {
+        kind.resolved(dedicated)
+    };
     let bytes = heap_size(kind, dedicated);
     let len = piece_len(kind, size, bytes)?;
     let (heap, number, at) = take(device, kind, bytes, len)?;
@@ -863,7 +894,11 @@ pub(crate) fn tiles(device: &ID3D12Device, kind: Kind, pool: crate::hostmem::Poo
         return None;
     }
     let dedicated = dedicated();
-    let kind = kind.resolved(dedicated);
+    let kind = if kind == Kind::CardTiles && !crate::cardmem::may_grow(len) {
+        Kind::PcTiles
+    } else {
+        kind.resolved(dedicated)
+    };
     let bytes = heap_size(kind, dedicated);
     let len = piece_len(kind, len, bytes)?;
     let (heap, number, at) = take(device, kind, bytes, len)?;

@@ -71,18 +71,18 @@ pub(crate) const DEFAULTS: &[(&str, &str)] = &[
     ("VCRR_INPLACE", "0"),
     ("VCRR_HEAP_AHEAD", "0"),
     ("VCRR_RECOMP", "0"),
-    ("VCRR_DLSS_REACTIVE", "0"),
+    ("VCRR_DLSS_REACTIVE", "1"),
+    ("VCRR_THREADS_AUTO", "1"),
     ("VCRR_ANISO_16", "1"),
     ("VCRR_HAIR_TILE_SHADOWS", "1"),
     ("VCRR_TEXTURE_BIAS", "auto"),
-    ("VCRR_STREAM_POOL_12G", "0"),
-    ("VCRR_SHADER_REPLACE", "off"),
     ("VCRR_LOD_SCALE_DEFAULT", "1.00"),
     ("VCRR_RT_ULTRA", "off"),
-    ("VCRR_RT_Q3_PROBES", "32"),
     ("VCRR_RT_EXPERIMENTAL", "off"),
     ("VCRR_DLSS_PRESET", "k"),
     ("VCRR_REFLEX_SLEEP", "0"),
+    ("VCRR_KEPT_FLOOR_MB", "256"),
+    ("VCRR_RR_GUIDE_SKIN", "0"),
 ];
 
 /// Sets each [`DEFAULTS`] switch the environment does not set already. Called first in `main`, before any

@@ -221,18 +221,31 @@ fn worker() {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
     loop {
-        let (work, at) = {
+        let (work, at, ran_count) = {
             let mut line = lock();
-            loop {
+            let (mut work, at) = loop {
                 if let Some(next) = line.queue.pop_front() {
                     break next;
                 }
                 line = GIVEN.wait(line).unwrap_or_else(|e| e.into_inner());
+            };
+            let mut ran_count = 1u64;
+            if let Work::Lists(ref mut first) = work {
+                while let Some((Work::Lists(next), _)) = line.queue.front() {
+                    if !first.can_coalesce(next) {
+                        break;
+                    }
+                    if let Some((Work::Lists(next), _)) = line.queue.pop_front() {
+                        first.coalesce(next);
+                        ran_count += 1;
+                    }
+                }
             }
+            (work, at, ran_count)
         };
         RAN.notify_all();
         let delay = at.elapsed().as_micros() as u64;
-        add(RUNS, 1);
+        add(RUNS, ran_count);
         add(DELAY_US, delay);
         STATS[DELAY_MOST_US].fetch_max(delay, Relaxed);
         if delay > LATE_US {
@@ -247,7 +260,7 @@ fn worker() {
         add(RUN_US, began.elapsed().as_micros() as u64);
         {
             let mut line = lock();
-            line.done += 1;
+            line.done += ran_count;
             DONE.store(line.done, SeqCst);
         }
         RAN.notify_all();

@@ -881,6 +881,12 @@ pub(crate) fn around(texture: &ID3D12Resource, sub: [u32; 6], layout: u32, acces
     ]
 }
 
+/// The two barriers that take every subresource of render target `texture`
+/// to shader-resource read and back.
+pub(crate) fn target_read(texture: &ID3D12Resource) -> [Texture; 2] {
+    around(texture, [0; 6], LAYOUT_RENDER_TARGET, ACCESS_SHADER_RESOURCE)
+}
+
 /// Diagnostics (the pass recorder's and the capture's copies inside a
 /// title list): the two barriers around a copy out of the first
 /// subresource of title texture `texture` where a command of the title's
@@ -906,6 +912,30 @@ pub(crate) fn read_first(texture: &ID3D12Resource, last: u32, depth: bool) -> Op
 
 /// One `Barrier` call of the texture barriers `barriers` into `list`, a
 /// list of the layer's own (nothing for none).
+pub(crate) fn srv_to_uav_around(texture: &ID3D12Resource) -> [Texture; 2] {
+    use windows::core::Interface;
+    let resource = texture.as_raw();
+    let sub = [u32::MAX, 0, 0, 0, 0, 0];
+    [
+        Texture {
+            sync: [SYNC_ALL_SHADING, SYNC_COMPUTE_SHADING],
+            access: [ACCESS_SHADER_RESOURCE, ACCESS_UNORDERED_ACCESS],
+            layout: [LAYOUT_SHADER_RESOURCE, LAYOUT_UNORDERED_ACCESS],
+            resource,
+            sub,
+            flags: 0,
+        },
+        Texture {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_ALL_SHADING],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
+            layout: [LAYOUT_UNORDERED_ACCESS, LAYOUT_SHADER_RESOURCE],
+            resource,
+            sub,
+            flags: 0,
+        },
+    ]
+}
+
 pub(crate) fn record_textures(list: &ID3D12GraphicsCommandList, barriers: &[Texture]) {
     if barriers.is_empty() {
         return;
@@ -2629,6 +2659,36 @@ pub(crate) fn compute_uav(list: &HostList) {
     );
 }
 
+/// The first lane of a visible wave atomically reserves slots in the
+/// draw arguments. Order the counter reset and depth pyramid before it.
+pub(crate) fn prepare_window_cull(list: &HostList) {
+    flush(list);
+    list.mark_work();
+    record(
+        &list.list7,
+        &[Global {
+            sync: [SYNC_ALL, SYNC_COMPUTE_SHADING],
+            access: [ACCESS_COMMON, ACCESS_COMMON],
+        }],
+        &[],
+    );
+}
+
+/// Window culling publishes both the visible-instance list and indirect draw
+/// counts. Finish the UAV stores before either graphics consumer can read them.
+pub(crate) fn finish_window_cull(list: &HostList) {
+    flush(list);
+    list.mark_work();
+    record(
+        &list.list7,
+        &[Global {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_ALL],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_COMMON],
+        }],
+        &[],
+    );
+}
+
 /// Records the wait `wait` of the layer's own into `list`: its global
 /// barrier ([`Wait::global`]).
 pub(crate) fn wait(list: &HostList, wait: Wait) {
@@ -2847,6 +2907,20 @@ fn capture_prior_before_stated(list: &HostList, read: &mut Read) {
     } else {
         read.prior_in_list.clear();
     }
+}
+
+/// Whether any texture barrier in `groups` names `texture`.
+pub(crate) fn names(count: u32, groups: *const u8, texture: usize) -> bool {
+    if count == 0 || groups.is_null() || texture == 0 {
+        return false;
+    }
+    thread_local! {
+        static CHECK: std::cell::RefCell<Read> = Default::default();
+    }
+    CHECK.with_borrow_mut(|read| {
+        self::read(count, groups, read);
+        read.textures.iter().any(|t| t.resource as usize == texture)
+    })
 }
 
 pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bool {

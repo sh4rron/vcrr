@@ -615,6 +615,29 @@ pub fn env_value(s: &Setting, text: &str) -> Option<f64> {
             "f" | "6" => Some(6.0),
             _ => None,
         },
+        Target::RrRawReflections | Target::RrResponsivity => match text.trim().to_ascii_lowercase().as_str() {
+            "on" | "1" | "true" | "yes" => Some(1.0),
+            "off" | "0" | "false" | "no" => Some(0.0),
+            _ => None,
+        },
+        Target::RrFidelityGuides => match text.trim().to_ascii_lowercase().as_str() {
+            "full" | "on" | "1" | "true" => Some(1.0),
+            "basic" | "off" | "0" | "false" => Some(0.0),
+            _ => None,
+        },
+        Target::VramCutoffMode => match text.trim().to_ascii_lowercase().as_str() {
+            "off" | "0" => Some(0.0),
+            "balanced" | "1" => Some(1.0),
+            "aggressive" | "2" => Some(2.0),
+            _ => None,
+        },
+        Target::PostFx => match text.trim().to_ascii_lowercase().as_str() {
+            "off" | "0" => Some(0.0),
+            "vce" | "vicecityevolved" | "1" => Some(1.0),
+            "realcam" | "2" => Some(2.0),
+            "both" | "3" => Some(3.0),
+            _ => None,
+        },
         // A strength from 0 to 1, or off.
         Target::Sharpening => match text.trim() {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
@@ -624,6 +647,10 @@ pub fn env_value(s: &Setting, text: &str) -> Option<f64> {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
             t => t.parse::<f64>().ok().filter(|v| (-2.0..=2.0).contains(v)),
         },
+        Target::FlashlightRange | Target::FlashlightCone | Target::FlashlightBrightness => {
+            let s = text.trim().trim_end_matches('%');
+            s.parse::<f64>().ok().map(|v| if text.contains('%') { v / 100.0 } else { v })
+        }
         Target::TextureBias => match text.trim() {
             t if t.eq_ignore_ascii_case("auto") => Some(-1.0),
             t => t.parse::<f64>().ok().filter(|v| v.is_finite() && (0.0..=2.0).contains(v)),
@@ -841,13 +868,21 @@ fn ours(target: Target, value: Option<f64>) {
         Target::UpscalerScale => vcrr_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
         Target::RrScale => vcrr_gpu::dlss::ask_rr_scale(value),
         Target::RrPreset => vcrr_gpu::dlss::ask_rr_preset(value.map(|v| v.round() as u32)),
+        Target::RrRawReflections => vcrr_gpu::rr::set_raw_enabled(value.is_none_or(|v| v >= 0.5)),
+        Target::RrFidelityGuides => vcrr_gpu::rr::guides::set_fidelity(value.is_none_or(|v| v >= 0.5)),
+        Target::RrResponsivity => vcrr_gpu::rr::guides::set_responsivity(value.map(|v| v >= 0.5)),
         Target::Sharpening => vcrr_gpu::sharpen::ask(value.unwrap_or(0.0)),
         Target::Exposure => vcrr_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
+        Target::FlashlightRange => vcrr_gpu::flashlight::ask_range(value.unwrap_or(1.0)),
+        Target::FlashlightCone => vcrr_gpu::flashlight::ask_cone(value.unwrap_or(1.0)),
+        Target::FlashlightBrightness => vcrr_gpu::flashlight::ask_brightness(value.unwrap_or(1.0)),
         Target::HudPlacement => vcrr_gpu::hud_layout::ask_placement(value.unwrap_or(0.0)),
         Target::HudScale => vcrr_gpu::hud_layout::ask_scale(value.unwrap_or(1.0)),
         Target::FrameGenerator => vcrr_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => vcrr_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::VramLimit => vcrr_gpu::cardmem::ask_percent(value.unwrap_or(0.0).round() as u32),
+        Target::VramCutoffMode => vcrr_gpu::cardmem::set_cutoff_mode(value.unwrap_or(1.0).round() as u32),
+        Target::PostFx => vcrr_gpu::postfx::set_mode(value.unwrap_or(0.0).round() as u32),
         Target::TextureBias => vcrr_gpu::sampler::set_upscaler_bias(value.map_or(-1.0, |v| v as f32)),
         Target::HdrTonemap { field } => vcrr_gpu::tonemap::ask(field, value),
         Target::NvapiCvv => vcrr_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
@@ -911,7 +946,7 @@ fn ours_status(target: Target) -> String {
         Target::TextureDetail => vcrr_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => vcrr_gpu::nvapi::status(),
         Target::HdrTonemap { .. } => vcrr_gpu::tonemap::status(),
-        Target::RrScale | Target::RrPreset | Target::VramLimit | Target::TextureBias | Target::WeatherFix | Target::Language | Target::FirstPerson | Target::Vignette | Target::FilmGrain | Target::LensFlares | Target::Fov(_) | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
+        Target::RrScale | Target::RrPreset | Target::RrRawReflections | Target::RrFidelityGuides | Target::RrResponsivity | Target::VramLimit | Target::VramCutoffMode | Target::PostFx | Target::TextureBias | Target::WeatherFix | Target::Language | Target::FirstPerson | Target::Vignette | Target::FilmGrain | Target::LensFlares | Target::Fov(_) | Target::FlashlightRange | Target::FlashlightCone | Target::FlashlightBrightness | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
     }
 }
 
@@ -1497,6 +1532,9 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             Target::UpscalerScale
             | Target::RrScale
             | Target::RrPreset
+            | Target::RrRawReflections
+            | Target::RrFidelityGuides
+            | Target::RrResponsivity
             | Target::Reflex
             | Target::Upscaler
             | Target::Sharpening
@@ -1507,6 +1545,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::VramLimit
+            | Target::VramCutoffMode
+            | Target::PostFx
             | Target::TextureBias
             | Target::HdrTonemap { .. }
             | Target::NvapiCvv
@@ -1516,6 +1556,9 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FilmGrain
             | Target::LensFlares
             | Target::Fov(_)
+            | Target::FlashlightRange
+            | Target::FlashlightCone
+            | Target::FlashlightBrightness
             | Target::Language => None,
         }
     }
@@ -1553,6 +1596,9 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             Target::UpscalerScale
             | Target::RrScale
             | Target::RrPreset
+            | Target::RrRawReflections
+            | Target::RrFidelityGuides
+            | Target::RrResponsivity
             | Target::Reflex
             | Target::Upscaler
             | Target::Sharpening
@@ -1563,6 +1609,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::VramLimit
+            | Target::VramCutoffMode
+            | Target::PostFx
             | Target::TextureBias
             | Target::HdrTonemap { .. }
             | Target::NvapiCvv
@@ -1572,6 +1620,9 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FilmGrain
             | Target::LensFlares
             | Target::Fov(_)
+            | Target::FlashlightRange
+            | Target::FlashlightCone
+            | Target::FlashlightBrightness
             | Target::Language => {}
         }
     }

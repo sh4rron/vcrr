@@ -494,6 +494,7 @@ fn cached(
 ) -> Result<Translation, String> {
     let single_root = vcrr_shader::emit::cs_single_root_enabled();
     let gfx_title = vcrr_shader::emit::gfx_static_sampler_root_enabled();
+    let rules = raw_key(*rules, container);
     let input = [&build[..], &[u8::from(wave32)], &[program_flags], &rules[..], container].concat();
     debug_assert_eq!(input.len(), KEYED + container.len());
     let converter = Translate {
@@ -527,6 +528,25 @@ fn cached(
     }
     MISSES.fetch_add(1, Ordering::Relaxed);
     (converter.translate)(container).map(|shader| (shader, None))
+}
+
+fn raw_key(key: [u8; 32], container: &[u8]) -> [u8; 32] {
+    let key = if vcrr_shader::emit::raw_reflections_for(container) {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&key);
+        hasher.update(b"raw reflections 1");
+        *hasher.finalize().as_bytes()
+    } else {
+        key
+    };
+    if vcrr_shader::emit::glass_smudge_for(container) {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&key);
+        hasher.update(b"glass smudge layer 1");
+        *hasher.finalize().as_bytes()
+    } else {
+        key
+    }
 }
 
 fn numbered_for_lookup(shader: &HostShader, single_root: bool, gfx_title: bool) -> bool {

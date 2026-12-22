@@ -394,6 +394,7 @@ pub fn run(
         // SAFETY: mapped title image of `size` bytes; no title thread runs yet.
         unsafe { vcrr_hle::recguard::install(image.base(), size, known) };
         crate::hair::install(image.base(), size);
+        crate::flashprobe::install(image.base(), size);
         if known {
             // SAFETY: mapped known image, before any title thread runs.
             unsafe { install_spin_and_recomp(&hash, image.base(), size) };
@@ -617,6 +618,37 @@ fn dlss(hash: &str, image: &vcrr_loader::LoadedImage) -> Result<()> {
         // ready, AMD's where its runtime loads (`vcrr_hle::ffx::prepare`).
         for line in vcrr_hle::dlssfg::prepare() {
             println!("dlss           {line}");
+        }
+        if vcrr_gpu::rr::asked() && let Some(b) = vcrr_game::identify(hash) {
+            let as_expected = |p: &vcrr_game::CodePatch| unsafe {
+                std::slice::from_raw_parts((image.base() + p.rva) as *const u8, p.expect.len())
+            } == p.expect;
+            if vcrr_gpu::rr::raw::on() && b.raw_reflections.iter().all(as_expected) {
+                for p in b.raw_reflections {
+                    if let Err(e) = unsafe { vcrr_loader::patch(image.base() + p.rva, p.expect, p.write) } {
+                        tracing::warn!(patch = p.name, "raw_reflections patch failed: {e}");
+                    }
+                }
+                let guides_on = vcrr_gpu::rr::guides::fidelity()
+                    && !matches!(std::env::var("VCRR_RR_GUIDES").as_deref().map(str::trim), Ok("0" | "off" | "false"));
+                if guides_on {
+                    vcrr_gpu::rr::guides::ask(true);
+                }
+                let smudge_on = guides_on && !matches!(std::env::var("VCRR_RR_GUIDE_SMUDGE").as_deref().map(str::trim), Ok("0" | "off" | "false"));
+                vcrr_shader::emit::set_rr_smudge(smudge_on);
+                println!("dlss           VCRR raw reflections patched ({} sites; Low/Medium/High full-grid, guides={guides_on}, smudge={smudge_on})", b.raw_reflections.len());
+            }
+            if matches!(std::env::var("VCRR_RR_SUN_RAW").as_deref().map(str::trim).map(str::to_ascii_lowercase).as_deref(), Ok("1" | "on" | "true"))
+                && !b.raw_shadows.is_empty()
+                && b.raw_shadows.iter().all(as_expected)
+            {
+                for p in b.raw_shadows {
+                    if let Err(e) = unsafe { vcrr_loader::patch(image.base() + p.rva, p.expect, p.write) } {
+                        tracing::warn!(patch = p.name, "raw_shadows patch failed: {e}");
+                    }
+                }
+                println!("dlss           VCRR raw shadows patched ({} sites; VCRR_RR_SUN_RAW=1)", b.raw_shadows.len());
+            }
         }
     }
     Ok(())

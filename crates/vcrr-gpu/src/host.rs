@@ -2836,6 +2836,7 @@ unsafe fn create_host_device() -> windows::core::Result<(ID3D12Device, bool)> {
     let dynamic_depth_bias = enhanced_barriers(&device).map_err(|e| last_err.unwrap_or(e))?;
     // SAFETY: live D3D12 device.
     crate::mfg::set_device_adapter(unsafe { device.GetAdapterLuid() });
+    let _ = crate::gpu_upload::on(&device);
     Ok((device, dynamic_depth_bias))
 }
 
@@ -15926,6 +15927,11 @@ impl HostList {
     /// Marks that a GPU work command (draw, dispatch, copy, clear, resolve,
     /// query, RT build, or barrier) has been recorded on this list.
     #[inline]
+    #[inline(always)]
+    pub(crate) fn note_gpu_work(&self) {
+        self.mark_work();
+    }
+
     pub(crate) fn mark_work(&self) {
         self.mark_title_barrier(|| false);
     }
@@ -20997,6 +21003,7 @@ impl Host {
                     }
                 })
                 .flatten();
+            crate::postfx::record(self, list, &back, format, width, height, &mut state);
             if state != D3D12_RESOURCE_STATE_COPY_DEST {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
             }

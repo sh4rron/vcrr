@@ -166,7 +166,14 @@ fn q3_probes() -> (i32, i32, f32) {
     *P.get_or_init(|| match std::env::var("VCRR_RT_Q3_PROBES").as_deref().map(str::trim) {
         Ok("16") => (16, 2, 2.0),
         Ok("8") => (8, 1, 4.0),
-        Ok("" | "32") | Err(_) => (32, 4, 2.0),
+        Ok("32") => (32, 4, 2.0),
+        Ok("") | Err(_) => {
+            if vcrr_gpu::host_vram().is_some_and(|v| v < (14 << 30)) {
+                (16, 2, 2.0)
+            } else {
+                (32, 4, 2.0)
+            }
+        }
         Ok(other) => {
             tracing::warn!("VCRR_RT_Q3_PROBES={other}: expected 32, 16, or 8; defaulting to 32");
             (32, 4, 2.0)
@@ -309,7 +316,6 @@ unsafe fn sync_upscale(base: usize) {
         unsafe {
             let tier: i32 = read(base, GI_TIER);
             write(base, SR_UPSCALE, u8::from(tier != 3));
-            vcrr_gpu::rrhit::set_full_res_reflections(tier == 3);
         }
     }
 }

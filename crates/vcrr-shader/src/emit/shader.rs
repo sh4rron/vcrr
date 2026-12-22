@@ -308,6 +308,16 @@ pub const USER_ZERO: u32 = 0x10a;
 pub const USER_PROMO_DELTAS: u32 = 0x10b;
 /// `RootType::Other` code of the user-data words carrying packed 12-bit `space2` row deltas, two per word.
 pub const USER_PROMO_DELTAS_WIDE: u32 = 0x10c;
+/// Window lighting. Bits 0..16 hold the night, 17..23 the percentage, 24..31 the distant blend.
+pub const USER_WINDOW_NIGHT: u32 = 0x10d;
+/// `RootType::Other` code of the user-data dwords for raw reflections (`super::rr_raw`).
+pub const USER_REFLECTION_FRAME: u32 = 0x10e;
+/// `RootType::Other` code of the user-data dword for a reflection resolve's extent.
+pub const USER_REFLECTION_RESOLVE: u32 = 0x10f;
+/// `RootType::Other` code of the user-data dword for the glass smudge UAV slot (`lower/glass_smudge.rs`).
+pub const USER_GLASS_SMUDGE: u32 = 0x110;
+pub const GLASS_SMUDGE_SLOT_MASK: u32 = 0x00ff_ffff;
+pub const GLASS_SMUDGE_FULL_BIT: u32 = 1 << 31;
 
 /// `ShaderFlags` bits (metadata) and their `SFI0` feature bits.
 pub(crate) mod flags {

@@ -5,6 +5,7 @@
 
 mod advisor;
 mod engine_defaults;
+mod flashprobe;
 mod header;
 mod agility;
 mod census;

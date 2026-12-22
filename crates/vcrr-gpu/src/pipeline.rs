@@ -122,10 +122,11 @@ fn shader_hashed(
         .or_insert_with(|| {
             KEPT[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             KEPT[1].fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            let hash = full.to_hex()[..16].to_owned();
             Arc::new(Shader {
                 stage,
-                hash: full.to_hex()[..16].to_owned(),
-                cull: crate::cullfirst::of_container(stage, bytes),
+                cull: crate::cullfirst::of_container(stage, bytes) || crate::cullfirst::window_draw(&hash),
+                hash,
                 shadow: crate::cullfirst::shadow_container(bytes),
                 container: container(),
                 translated: OnceLock::new(),

@@ -37,7 +37,7 @@ const SET_BIT28: [u8; 15] = [
 ];
 
 /// The image's bytes at `at`, if they are `bytes`.
-fn matches(base: usize, size: usize, at: usize, bytes: &[u8]) -> bool {
+pub(crate) fn matches(base: usize, size: usize, at: usize, bytes: &[u8]) -> bool {
     if at.checked_add(bytes.len()).is_none_or(|end| end > size) {
         return false;
     }

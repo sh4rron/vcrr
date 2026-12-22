@@ -158,6 +158,7 @@ struct Rebind {
 #[derive(Default)]
 pub(super) struct Menu {
     open: bool,
+    next_settings_refresh: Option<Instant>,
     page: usize,
     /// Per page: the option the cursor is on and the first one shown.
     cursor: [usize; PAGE_COUNT],
@@ -286,6 +287,12 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
     if page == TAB_PICTURE {
         list.extend([STYLE_ROW, EXPORT_ROW, IMPORT_ROW, RECOMMEND_ROW]);
     }
+    if page == TAB_UNTESTED {
+        if vcrr_gpu::slow_first_available() {
+            list.push(CORES_001_ROW);
+        }
+        list.extend([SLOW_FIRST_ROW, BUILDER_PRIO_ROW, AUDIO_SLOW_ROW]);
+    }
     list
 }
 
@@ -296,10 +303,15 @@ const EXPORT_ROW: usize = usize::MAX - 1;
 const IMPORT_ROW: usize = usize::MAX - 2;
 /// The recommended settings for this PC, reviewed before anything changes.
 const RECOMMEND_ROW: usize = usize::MAX - 3;
+/// Bandaid CPU switches (live on the Untested page).
+const CORES_001_ROW: usize = usize::MAX - 4;
+const SLOW_FIRST_ROW: usize = usize::MAX - 5;
+const BUILDER_PRIO_ROW: usize = usize::MAX - 6;
+const AUDIO_SLOW_ROW: usize = usize::MAX - 7;
 
 /// Whether a row of a page is one of these and no option.
 fn special(o: usize) -> bool {
-    o >= RECOMMEND_ROW
+    o >= AUDIO_SLOW_ROW
 }
 
 /// Where `pick` stands in an option's picks: the default first.
@@ -527,6 +539,8 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         if s.menu.open {
             close(s);
         } else {
+            refresh_from_disk(s);
+            s.menu.next_settings_refresh = Some(now + Duration::from_secs(1));
             s.menu.open = true;
             super::set_menu_open(true);
             s.menu.swallow = None;
@@ -547,6 +561,12 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         }
         return block;
     }
+    let refreshed = if s.menu.next_settings_refresh.is_none_or(|at| now >= at) {
+        s.menu.next_settings_refresh = Some(now + Duration::from_secs(1));
+        refresh_from_disk(s)
+    } else {
+        false
+    };
     let mut act = pressed;
     match s.menu.repeat {
         _ if pressed & DIRECTIONS != 0 => {
@@ -562,9 +582,9 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     }
     if act != 0 {
         act_on(s, act);
-        if s.menu.open {
-            show(s);
-        }
+    }
+    if (act != 0 || refreshed) && s.menu.open {
+        show(s);
     }
     true
 }
@@ -633,6 +653,25 @@ fn act_on(s: &mut State, act: u32) {
     }
     if o == RECOMMEND_ROW && act & CONFIRM != 0 {
         super::recommend::open(s, false);
+        return;
+    }
+    if o == CORES_001_ROW && act & (CONFIRM | LEFT | RIGHT) != 0 {
+        let on = !(!vcrr_gpu::slow_first_now() && !vcrr_gpu::builder_level_now() && vcrr_gpu::audio_slow_now());
+        vcrr_gpu::set_slow_first(!on);
+        vcrr_gpu::set_builder_level(!on);
+        vcrr_gpu::set_audio_slow(on);
+        return;
+    }
+    if o == SLOW_FIRST_ROW && act & (CONFIRM | LEFT | RIGHT) != 0 {
+        vcrr_gpu::set_slow_first(!vcrr_gpu::slow_first_now());
+        return;
+    }
+    if o == BUILDER_PRIO_ROW && act & (CONFIRM | LEFT | RIGHT) != 0 {
+        vcrr_gpu::set_builder_level(!vcrr_gpu::builder_level_now());
+        return;
+    }
+    if o == AUDIO_SLOW_ROW && act & (CONFIRM | LEFT | RIGHT) != 0 {
+        vcrr_gpu::set_audio_slow(!vcrr_gpu::audio_slow_now());
         return;
     }
     if let Some(e) = s.menu.edit.filter(|_| !special(o)) {
@@ -912,6 +951,8 @@ fn act_on_controls(s: &mut State, act: u32) {
 /// The file's value of option `o` becomes `to`: written to the file at
 /// once, and given to the title at once or at the next start.
 pub(super) fn change(s: &mut State, o: usize, to: Pick) {
+    // The launcher may have edited another key since the menu was opened.
+    refresh_from_disk(s);
     let opt = &mut s.opts[o];
     if opt.wanted == to {
         return;
@@ -925,7 +966,55 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         Err(e) => format!("not written to {} ({e})", s.path.display()),
     };
     let opt = &mut s.opts[o];
-    let when = match opt.when(s.live) {
+    let when = apply_pick(opt, s.live, to);
+    println!(
+        "settings       menu: {} {} -> {}, {when}; {saved}",
+        def.key,
+        was,
+        opt.text(to)
+    );
+}
+
+/// Apply edits made through settings.ini when the menu is opened or before it saves.
+/// Compare file values so options seeded by launch-time overrides remain intact.
+fn refresh_from_disk(s: &mut State) -> bool {
+    let Ok(text) = super::read_text(&s.path) else {
+        return false;
+    };
+    let current = file::File::parse(&text);
+    if current.text() == s.file.text() {
+        return false;
+    }
+    let picks = |file: &file::File| {
+        let mut values = std::collections::HashMap::new();
+        for entry in file.entries() {
+            if let Some(opt) = s.opts.iter().find(|opt| opt.def.key == entry.key)
+                && let Some(pick) = super::parse(opt.def, entry.value)
+            {
+                values.insert(opt.def.key, pick);
+            }
+        }
+        values
+    };
+    let previous = picks(&s.file);
+    let next = picks(&current);
+    s.file = current;
+    for opt in &mut s.opts {
+        let before = previous.get(opt.def.key).copied().flatten();
+        let after = next.get(opt.def.key).copied().flatten();
+        if before != after {
+            opt.wanted = after;
+            if opt.env.is_none() {
+                apply_pick(opt, s.live, after);
+            }
+        }
+    }
+    true
+}
+
+fn apply_pick(opt: &mut super::Opt, live: bool, to: Pick) -> String {
+    let def = opt.def;
+    match opt.when(live) {
         w @ (When::Now | When::Reset) if !def.target.in_block() => {
             opt.running = to;
             super::ours(def.target, to.map(|i| def.choices[i].value));
@@ -947,13 +1036,7 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
             .to_owned()
         }
         When::Start(why) => format!("at the next start ({why})"),
-    };
-    println!(
-        "settings       menu: {} {} -> {}, {when}; {saved}",
-        def.key,
-        was,
-        opt.text(to)
-    );
+    }
 }
 
 /// Words / characters of `text` in lines of at most `width` display columns.
@@ -1316,18 +1399,31 @@ fn show_classic(s: &State) {
         let selected = top + slot == at;
         if special(o) {
             let tone = if selected { Tone::Heading } else { Tone::Text };
-            let (label, value, when) = match o {
-                STYLE_ROW => ("look.menu_style.label", "look.menu_style.classic", "menu.when.now"),
-                EXPORT_ROW => ("look.share.export.label", "look.share.export.value", "menu.when.now"),
-                RECOMMEND_ROW => ("recommend.row.label", "recommend.row.value", "menu.when.now"),
-                _ => ("look.share.import.label", "look.share.import.value", "menu.when.now"),
+            let (label_txt, value_txt, when_key) = match o {
+                STYLE_ROW => (vcrr_core::i18n::text("look.menu_style.label").to_owned(), vcrr_core::i18n::text("look.menu_style.classic").to_owned(), "menu.when.now"),
+                EXPORT_ROW => (vcrr_core::i18n::text("look.share.export.label").to_owned(), vcrr_core::i18n::text("look.share.export.value").to_owned(), "menu.when.now"),
+                RECOMMEND_ROW => (vcrr_core::i18n::text("recommend.row.label").to_owned(), vcrr_core::i18n::text("recommend.row.value").to_owned(), "menu.when.now"),
+                CORES_001_ROW => {
+                    let on = !vcrr_gpu::slow_first_now() && !vcrr_gpu::builder_level_now() && vcrr_gpu::audio_slow_now();
+                    ("0.0.1 core optimization: let Windows pin".to_owned(), if on { "On" } else { "Off" }.to_owned(), "menu.when.now")
+                }
+                SLOW_FIRST_ROW => {
+                    let v = if !vcrr_gpu::slow_first_available() { "One class of core" } else if vcrr_gpu::slow_first_now() { "On" } else { "Off" };
+                    ("Thread placement".to_owned(), v.to_owned(), "menu.when.now")
+                }
+                BUILDER_PRIO_ROW => ("Builder priority".to_owned(), if vcrr_gpu::builder_level_now() { "On" } else { "Off" }.to_owned(), "menu.when.now"),
+                AUDIO_SLOW_ROW => {
+                    let v = if !vcrr_gpu::slow_first_available() { "One class of core" } else if vcrr_gpu::audio_slow_now() { "On" } else { "Off" };
+                    ("Audio helpers on slow cores".to_owned(), v.to_owned(), "menu.when.now")
+                }
+                _ => (vcrr_core::i18n::text("look.share.import.label").to_owned(), vcrr_core::i18n::text("look.share.import.value").to_owned(), "menu.when.now"),
             };
             rows.push(row(
                 if selected { Band::Selected } else { Band::Plain },
                 vec![
-                    span(LABEL_AT, vcrr_core::i18n::text(label), tone),
-                    span(VALUE_AT, vcrr_core::i18n::text(value), Tone::Value),
-                    span(WHEN_AT, vcrr_core::i18n::text(when), Tone::Now),
+                    span(LABEL_AT, label_txt, tone),
+                    span(VALUE_AT, value_txt, Tone::Value),
+                    span(WHEN_AT, vcrr_core::i18n::text(when_key), Tone::Now),
                 ],
             ));
             continue;
@@ -1380,6 +1476,10 @@ fn show_classic(s: &State) {
         (None, Some(STYLE_ROW)) => wrap(vcrr_core::i18n::text("look.menu_style.about"), (COLUMNS - 2) as usize),
         (None, Some(EXPORT_ROW)) => wrap(&vcrr_core::i18n::format("look.share.export.about", &[&share::FILE_NAME]), (COLUMNS - 2) as usize),
         (None, Some(RECOMMEND_ROW)) => wrap(vcrr_core::i18n::text("recommend.row.about"), (COLUMNS - 2) as usize),
+        (None, Some(CORES_001_ROW)) => wrap("On: let Windows pin builders/background threads, keep builders at own priority, and run audio helpers on slow cores.", (COLUMNS - 2) as usize),
+        (None, Some(SLOW_FIRST_ROW)) => wrap("Place builders and layer background threads on slow/E-cores first (hybrid CPUs).", (COLUMNS - 2) as usize),
+        (None, Some(BUILDER_PRIO_ROW)) => wrap("Raise builder thread priority to the game's top level.", (COLUMNS - 2) as usize),
+        (None, Some(AUDIO_SLOW_ROW)) => wrap("Run audio helper threads on slow/E-cores (hybrid CPUs).", (COLUMNS - 2) as usize),
         (None, Some(_)) => wrap(vcrr_core::i18n::text("look.share.import.about"), (COLUMNS - 2) as usize),
         (None, None) => Vec::new(),
     };

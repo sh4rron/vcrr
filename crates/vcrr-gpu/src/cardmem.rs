@@ -85,8 +85,54 @@ pub(crate) fn class(pool: Pool) -> Class {
         | Pool::Upload
         | Pool::ReadBack
         | Pool::Diagnostics
-        | Pool::AliasPool => Class::Required,
+        | Pool::AliasPool
+        | Pool::RayReconstruction => Class::Required,
     }
+}
+
+/// VRAM cutoff aggressiveness (`VCRR_VRAM_CUTOFF`, F10 `vram_cutoff_mode`):
+/// 0 = off, 1 = balanced (default), 2 = aggressive.
+static CUTOFF_MODE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+pub fn set_cutoff_mode(mode: u32) {
+    let m = mode.min(2);
+    if CUTOFF_MODE.swap(m, Relaxed) != m {
+        let name = match m {
+            0 => "off",
+            1 => "balanced",
+            _ => "aggressive",
+        };
+        tracing::info!(mode = name, "card memory: VRAM cutoff mode updated");
+    }
+}
+
+pub fn cutoff_mode() -> u32 {
+    CUTOFF_MODE.load(Relaxed)
+}
+
+/// Effective VRAM cutoff target for `f` under the active cutoff mode.
+pub(crate) fn effective_cutoff(f: Figures) -> u64 {
+    let base = f.target();
+    let base = match percent_cap() {
+        0 => base,
+        cap => base.min(cap),
+    };
+    match cutoff_mode() {
+        2 => base.saturating_sub(128 << 20),
+        _ => base,
+    }
+}
+
+/// Whether card memory is currently tight enough to trim caches (`rt`, `mips`).
+pub(crate) fn tight_now() -> bool {
+    let Some(f) = figures() else { return false };
+    let mode = cutoff_mode();
+    if mode == 0 {
+        return f.used.saturating_add(f.reserve()) >= f.target();
+    }
+    let cutoff = effective_cutoff(f);
+    let margin = if mode == 2 { f.reserve() } else { f.reserve() / 2 };
+    f.used.saturating_add(margin) >= cutoff
 }
 
 /// Share of the card's dedicated memory the budget is held to (`VCRR_CARD_BUDGET_PERCENT`,
@@ -234,6 +280,15 @@ fn look() -> (std::sync::MutexGuard<'static, Look>, Option<Option<Figures>>) {
         system,
         used,
     });
+    // Hitting the player's configured video-memory limit (`vram_limit` in settings.ini,
+    // `VCRR_CARD_BUDGET_PERCENT`) or the active VRAM cutoff asks for a cache trim, before
+    // WDDM starts moving memory over PCIe.
+    if let Some(f) = l.figures
+        && cutoff_mode() > 0
+        && (f.used >= effective_cutoff(f) || (PERCENT.load(Relaxed) != 0 && f.used > percent_cap()))
+    {
+        SPILL_TRIM_ASKED.store(true, std::sync::atomic::Ordering::Release);
+    }
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     publish_room(&ROOM_LOOK, l.figures.map(|f| f.target().saturating_sub(f.used)));
     l.placed = 0;
@@ -373,27 +428,78 @@ fn check_wddm_spill_guard(figures: Option<Figures>) {
     }
     if action.trim {
         SPILL_TRIM_ASKED.store(true, std::sync::atomic::Ordering::Release);
+        if cutoff_mode() > 0 && should_run_background_trim(figures.used) {
+            let _ = trim_spill_now();
+        }
+    } else if cutoff_mode() > 0 {
+        let cutoff = effective_cutoff(figures);
+        if figures.used >= cutoff && should_run_background_trim(figures.used) {
+            SPILL_TRIM_ASKED.store(true, std::sync::atomic::Ordering::Release);
+            let _ = trim_spill_now();
+        }
     }
+}
+
+const TRIM_MIN_INTERVAL: Duration = Duration::from_secs(5);
+const TRIM_JUMP_BYTES: u64 = 128 << 20;
+static LAST_TRIM_AT: Mutex<Option<(Instant, u64)>> = Mutex::new(None);
+
+fn should_run_background_trim(used: u64) -> bool {
+    let mut guard = LAST_TRIM_AT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let now = Instant::now();
+    if let Some((at, prev_used)) = *guard
+        && now.duration_since(at) < TRIM_MIN_INTERVAL
+        && used < prev_used.saturating_add(TRIM_JUMP_BYTES)
+    {
+        return false;
+    }
+    *guard = Some((now, used));
+    true
 }
 
 pub(crate) fn trim_spill() {
-    if !SPILL_TRIM_ASKED.load(Relaxed) || !SPILL_TRIM_ASKED.swap(false, std::sync::atomic::Ordering::AcqRel) {
+    if !SPILL_TRIM_ASKED.load(Relaxed) {
         return;
     }
-    trim_spill_caches();
+    let Some(_running) = SpillTrimRunning::begin() else {
+        return;
+    };
+    if SPILL_TRIM_ASKED.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        trim_spill_caches();
+    }
 }
 
-fn trim_spill_caches() {
-    // Trim only non-required caches; never touch Class::Required or Class::TitleDemand.
-    // Preserve SPARE_LEAST on texheap (late-read GPU-fault floor) and match sweep's card_pool floor.
-    crate::texheap::keep_empty(SPARE_LEAST);
+fn trim_spill_caches() -> (u64, u64) {
+    let before_used = video_memory().map_or(0, |[_, u]| u);
+    let before_empty = crate::texheap::empty_bytes();
+    let mode = cutoff_mode();
+    let over_cutoff = figures().is_some_and(|f| f.used >= effective_cutoff(f));
+    let (texheap_floor, pool_floor) = match (mode, over_cutoff) {
+        (2, true) => (0, 0),
+        (2, false) | (1, true) => (crate::texheap::BLOCK, 1),
+        _ => (SPARE_LEAST, SPILL_CARD_POOL_KEEP_EMPTY),
+    };
+    crate::texheap::keep_empty(texheap_floor);
     crate::rt::trim_spare_slabs();
     crate::mips::trim_if_needed();
     crate::heaps::trim_idle();
-    crate::card_pool::trim(SPILL_CARD_POOL_KEEP_EMPTY);
+    crate::card_pool::trim(pool_floor);
+    let after_used = video_memory().map_or(before_used, |[_, u]| u);
+    let after_empty = crate::texheap::empty_bytes();
+    let freed_used = before_used.saturating_sub(after_used);
+    let freed_empty = before_empty.saturating_sub(after_empty);
+    (freed_used.max(freed_empty), after_used)
 }
 
 struct SpillTrimRunning;
+
+impl SpillTrimRunning {
+    fn begin() -> Option<Self> {
+        use std::sync::atomic::Ordering::AcqRel;
+        SPILL_TRIM_RUNNING.compare_exchange(false, true, AcqRel, Relaxed).ok()?;
+        Some(Self)
+    }
+}
 
 impl Drop for SpillTrimRunning {
     fn drop(&mut self) {
@@ -409,18 +515,31 @@ pub(crate) enum SpillTrim {
 }
 
 pub(crate) fn trim_spill_now() -> SpillTrim {
-    if SPILL_TRIM_RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+    let Some(running) = SpillTrimRunning::begin() else {
         return SpillTrim::StillRunning;
-    }
-    let running = SpillTrimRunning;
+    };
+    // This worker services the pending request. A submission must only trim
+    // again if pressure raised another request after this claim.
+    let requested = SPILL_TRIM_ASKED.swap(false, std::sync::atomic::Ordering::AcqRel);
     let spawned = std::thread::Builder::new().name("vcrr-spill-trim".into()).spawn(move || {
         let _running = running;
         let started = Instant::now();
-        trim_spill_caches();
-        tracing::info!("card memory: the stalled submission's trim took {} ms", started.elapsed().as_millis());
+        let (freed, after_used) = trim_spill_caches();
+        let ms = started.elapsed().as_millis();
+        if freed >= (1 << 20) || ms >= 5 {
+            tracing::info!(
+                freed_mb = freed >> 20,
+                used_mb = after_used >> 20,
+                ms,
+                "card memory: VRAM cutoff trim completed"
+            );
+        }
     });
     if let Err(e) = spawned {
-        tracing::warn!(error = %e, "card memory: no thread for the stalled submission's trim");
+        if requested {
+            SPILL_TRIM_ASKED.store(true, std::sync::atomic::Ordering::Release);
+        }
+        tracing::warn!(error = %e, "card memory: no thread for VRAM cutoff trim");
         return SpillTrim::NoThread;
     }
     SpillTrim::Started
@@ -531,7 +650,8 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
         None => true,
         Some(f) => {
             let grown = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps.saturating_sub(l.heaps));
-            bytes <= f.target().saturating_sub(f.used).saturating_sub(l.placed).saturating_sub(grown)
+            let limit = if cutoff_mode() > 0 { effective_cutoff(f) } else { f.target() };
+            bytes <= limit.saturating_sub(f.used).saturating_sub(l.placed).saturating_sub(grown)
         }
     };
     drop(l);
@@ -565,7 +685,9 @@ pub(crate) fn may_place(bytes: u64) -> bool {
     let res = match l.figures {
         None => true,
         Some(f) => {
-            let headroom = placement_cap(f.budget, fg_active()).saturating_sub(f.used);
+            let cap = placement_cap(f.budget, fg_active());
+            let cap = if cutoff_mode() == 2 { cap.min(effective_cutoff(f)) } else { cap };
+            let headroom = cap.saturating_sub(f.used);
             if bytes > headroom.saturating_sub(l.placed) {
                 false
             } else {

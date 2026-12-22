@@ -2333,7 +2333,12 @@ fn worker_count() -> (usize, usize) {
         .or_else(|_| std::env::var("VCRR_PIPELINE_WORKERS"))
         .or_else(|_| std::env::var("VCRR_PRELOAD_CPU"))
         .ok();
-    let (workers, while_held) = worker_policy(logical, ram_gib, env_val.as_deref());
+    let (workers, while_held) = if env_val.is_none() && crate::cpus::auto() {
+        let n = crate::cpus::threads(crate::cpus::Pool::Pipelines);
+        (n, n)
+    } else {
+        worker_policy(logical, ram_gib, env_val.as_deref())
+    };
     tracing::info!(workers, while_held, logical, ?ram_gib, memory_cap = memory_cap(ram_gib), "host pipeline workers: started");
     (workers, while_held)
 }

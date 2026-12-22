@@ -1174,6 +1174,9 @@ extern "system" fn list_type(this: This) -> u32 {
 }
 extern "system" fn close(this: This) -> HRESULT {
     let _zone = vcrr_tracy::zone!("list: close");
+    if crate::rr::guides::skin_on() {
+        with_state(this, |host, state| state.skin_finish(host));
+    }
     if let Some(host) = host_list(this) {
         // SAFETY: the title passes one of our lists.
         unsafe { &(*this.cast::<List>()).state }
@@ -1327,6 +1330,12 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
     {
         // SAFETY: the title passes `count` barriers.
         let barriers = unsafe { std::slice::from_raw_parts(barriers, count as usize) };
+        if crate::rr::guides::skin_on() {
+            const TRANSITION: u32 = 0;
+            with_state(this, |host, state| {
+                state.skin_barrier(host, |t| barriers.iter().any(|b| b.kind == TRANSITION && b.first as usize == t));
+            });
+        }
         let mut inline = [UAV_BARRIER; 8];
         let mut inline_len = 0usize;
         let mut spilled: Vec<Barrier> = Vec::new();
@@ -1464,6 +1473,21 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
             return false;
         }
         crate::regions::refused(crate::regions::Refused::Copy, dst as usize, n);
+        return true;
+    }
+    if crate::flashlight::active()
+        && !crate::regions::owned(src as usize, n)
+        && !crate::pieces::holds(src, len)
+        && let Some((staged_res, staged_off)) = crate::flashlight::try_stage_patched(list, host, src, len)
+    {
+        to.refresh(list, dst, len, crate::askwhy::Ask::sized(crate::askwhy::Who::CopyDest, len));
+        to.gpu_writes(list, dst, len);
+        let into = to.offset(dst);
+        crate::barriers::wait(list, crate::barriers::Wait::BufferCopyBefore);
+        list.mark_work();
+        // SAFETY: an open list; `staged_res` is a list-owned UPLOAD buffer of `len` bytes at `staged_off`.
+        unsafe { list.list.CopyBufferRegion(&to.buffer, into, &staged_res, staged_off, len) };
+        crate::barriers::wait(list, crate::barriers::Wait::BufferCopyAfter);
         return true;
     }
     from.refresh(list, src, len, crate::askwhy::Ask::sized(crate::askwhy::Who::CopySource, len));
@@ -2984,6 +3008,9 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     if count > 0
         && let Some(list) = host_list(this)
     {
+        if crate::rr::guides::skin_on() {
+            with_state(this, |host, state| state.skin_barrier(host, |t| crate::barriers::names(count, groups, t)));
+        }
         let _orders = crate::barriers::title_groups(list, count, groups);
         #[cfg(feature = "diagnostics")]
         if _orders {

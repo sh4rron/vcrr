@@ -463,6 +463,39 @@ impl Ahead {
         self.lists
     }
 
+    pub(crate) fn can_coalesce(&self, next: &Ahead) -> bool {
+        self.queue == next.queue
+            && self.to == next.to
+            && self.tail.is_empty()
+            && next.tail.is_empty()
+            && self.lists + next.lists <= 64
+    }
+
+    pub(crate) fn coalesce(&mut self, mut next: Ahead) {
+        let mut combined_taken = Vec::new();
+        let mut combined_order = Vec::new();
+        if let Some(p) = self.prelude.take() {
+            combined_taken.push(p);
+            combined_order.push(0);
+        }
+        if let Some((t, o)) = self.head.take() {
+            combined_taken.extend(t);
+            combined_order.extend(o);
+        }
+        if let Some(p) = next.prelude.take() {
+            combined_taken.push(p);
+            combined_order.push(0);
+        }
+        if let Some((t, o)) = next.head.take() {
+            combined_taken.extend(t);
+            combined_order.extend(o);
+        }
+        if !combined_taken.is_empty() {
+            self.head = Some((combined_taken, combined_order));
+        }
+        self.lists += next.lists;
+    }
+
     /// What [`execute`] and [`submit_cut`] do with the lists once taken:
     /// sent to the card at once when the queue holds nothing, else held
     /// behind what it holds, part by part at their memory value waits.
@@ -472,17 +505,20 @@ impl Ahead {
             return;
         };
         let mut holds = false;
-        if let Some(prelude) = self.prelude {
-            let mut held = lock(&queue(this).held);
-            if held.can_submit_directly() {
-                drop(held);
-                host.execute_late(vec![prelude], vec![0], self.to, [0; 2]);
-            } else {
-                held.items.push(Held::Run(vec![prelude], vec![0]));
-                holds = true;
+        let head = match (self.prelude, self.head) {
+            (Some(prelude), Some((taken, order))) => {
+                let mut all_taken = Vec::with_capacity(1 + taken.len());
+                all_taken.push(prelude);
+                all_taken.extend(taken);
+                let mut all_order = Vec::with_capacity(1 + order.len());
+                all_order.push(0);
+                all_order.extend(order);
+                Some((all_taken, all_order))
             }
-        }
-        if let Some((taken, order)) = self.head {
+            (Some(prelude), None) => Some((vec![prelude], vec![0])),
+            (None, head) => head,
+        };
+        if let Some((taken, order)) = head {
             let mut held = lock(&queue(this).held);
             if held.can_submit_directly() {
                 drop(held);

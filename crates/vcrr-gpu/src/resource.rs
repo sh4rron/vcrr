@@ -1431,6 +1431,7 @@ struct Resource {
 /// (console memory outlives the object; a host texture must outlive the
 /// lists that name it).
 pub(crate) struct HostTexture {
+    pub(crate) serial: u64,
     pub(crate) texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource,
     /// For a title texture's host copy: the layout the title's barriers in
     /// the lists submitted so far left each subresource in, as the host
@@ -2443,6 +2444,7 @@ impl HostTexture {
         HOST_TEXTURES[1].fetch_add(bytes, Relaxed);
         let format = desc.Format.0 as u32;
         HostTexture {
+            serial: next_texture_serial(),
             layouts: std::sync::Mutex::new(Layouts { all: layout, each: Vec::new() }),
             shape: shape_of(&texture, &desc),
             view_bounds: (u32::from(desc.MipLevels).max(1), u32::from(desc.DepthOrArraySize).max(1)),
@@ -3084,6 +3086,18 @@ pub(crate) fn host_copy_made(this: This) -> Option<std::sync::Arc<HostTexture>> 
         return None;
     }
     hosted_ref(this, false).map(|made| made.0.clone())
+}
+
+/// The live host copy of the title texture at `address`, if it has not been freed.
+pub(crate) fn host_copy_alive(address: usize) -> Option<std::sync::Arc<HostTexture>> {
+    if address == 0 {
+        return None;
+    }
+    let this = address as This;
+    if !is_resource(this) {
+        return None;
+    }
+    host_copy_made(this)
 }
 
 /// Whether `this` is one of our resources (a pointer the title hands back).
@@ -5605,4 +5619,38 @@ mod layout_cache_tests {
             }
         }
     }
+}
+
+static NEXT_TEXTURE_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_texture_serial() -> u64 {
+    NEXT_TEXTURE_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) struct Held(This);
+
+impl Held {
+    #[inline]
+    pub(crate) fn get(&self) -> This {
+        self.0
+    }
+}
+
+// SAFETY: `Held` pins a live COM `ID3D12Resource` wrapper (`This`) via `add_ref` and releases on drop.
+unsafe impl Send for Held {}
+unsafe impl Sync for Held {}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        crate::object::release(self.0);
+    }
+}
+
+pub(crate) fn held_texture(address: usize) -> Option<Held> {
+    if address == 0 {
+        return None;
+    }
+    let all = textures();
+    let this = address as This;
+    (all.contains(&address) && crate::object::add_ref(this) > 0).then(|| Held(this))
 }

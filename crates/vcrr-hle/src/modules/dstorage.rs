@@ -730,7 +730,11 @@ fn scheduler() -> Option<&'static Scheduler> {
     STARTED.call_once(|| {
         let parallelism = std::thread::available_parallelism().map_or(4, |n| n.get());
         let workers = std::env::var("VCRR_DSTORAGE_WORKERS").ok();
-        let workers = dstorage_workers_for(total_ram_mib(), parallelism, workers.as_deref(), None);
+        let workers = if workers.is_none() && vcrr_gpu::cpus::auto() {
+            vcrr_gpu::cpus::threads(vcrr_gpu::cpus::Pool::Storage)
+        } else {
+            dstorage_workers_for(total_ram_mib(), parallelism, workers.as_deref(), None)
+        };
         let started = (0..workers)
             .filter(|i| {
                 std::thread::Builder::new()

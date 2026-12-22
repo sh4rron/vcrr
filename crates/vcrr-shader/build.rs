@@ -42,6 +42,7 @@ const SOURCES: &[&str] = &[
     "emit/halves.rs",
     "emit/interphigh.rs",
     "emit/lower.rs",
+    "emit/window_rooms.rs",
     "emit/store_provenance.rs",
     "emit/made.rs",
     "emit/meshcounts.rs",

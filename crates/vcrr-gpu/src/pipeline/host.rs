@@ -702,6 +702,7 @@ pub(crate) struct HostPipeline {
     /// True for exposure histogram sums (`214cae4f6e1ef745`), which the title
     /// dispatches right after clearing the histograms without a barrier.
     pub(crate) exposure_wait: bool,
+    pub(crate) skin_resolve: bool,
     /// What the card's time spent in it goes under (`crate::cardzones::pipeline`): made at its
     /// first mark and kept for the run.
     pub(crate) card_name: std::sync::OnceLock<&'static str>,
@@ -1653,6 +1654,7 @@ impl HostPipeline {
                 fast_bind_const_only,
                 quad_stage: false,
                 exposure_wait: shaders.iter().any(|s| s.hash == "214cae4f6e1ef745"),
+                skin_resolve: false,
                 card_name: std::sync::OnceLock::new(),
             });
         }
@@ -1780,6 +1782,7 @@ impl HostPipeline {
                 fast_bind_const_only,
                 quad_stage: quad_stage.is_some(),
                 exposure_wait: false,
+                skin_resolve: false,
                 card_name: std::sync::OnceLock::new(),
             });
         }
@@ -1932,6 +1935,7 @@ impl HostPipeline {
                 Some(candidate.finish(pso))
             })
         });
+        let skin_resolve = crate::rr::guides::skin::resolves(&bound);
         Some(HostPipeline {
             uber,
             gfx_canon,
@@ -1954,6 +1958,7 @@ impl HostPipeline {
             fast_bind_const_only,
             quad_stage: quad_stage.is_some(),
             exposure_wait: false,
+            skin_resolve,
             card_name: std::sync::OnceLock::new(),
             state: {
                 let (d, r, b) = (&g.depth, &g.rasterizer, &g.blend.RenderTarget[0]);
@@ -2930,6 +2935,7 @@ impl HostPipeline {
             fast_bind_const_only: true,
             quad_stage: false,
             exposure_wait: false,
+            skin_resolve: false,
             card_name: std::sync::OnceLock::new(),
         }
     }

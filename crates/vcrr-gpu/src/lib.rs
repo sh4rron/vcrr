@@ -17,6 +17,7 @@
 
 mod submitzones;
 pub mod framewaits;
+pub mod flashlight;
 pub mod framewarp;
 #[cfg(feature = "aftermath")]
 mod aftermath;
@@ -30,6 +31,9 @@ mod byteviews;
 mod pix;
 mod made;
 mod heaps;
+pub fn host_vram() -> Option<u64> {
+    heaps::host_vram()
+}
 mod drivercache;
 mod ramtrim;
 mod bufahead;
@@ -65,8 +69,9 @@ pub mod dlss;
 pub mod dlssfg;
 mod present_queue;
 mod gbuffer;
-mod rrdecode;
-pub mod rrhit;
+mod rrdecode_removed {} // Beer RR uses rr::*
+pub mod rr;
+pub mod postfx;
 /// The programs of the title's depth of field, listed; nothing acts on them yet.
 pub mod dof;
 pub mod mfg;
@@ -93,9 +98,36 @@ mod copystat;
 #[cfg(feature = "diagnostics")]
 pub use copystat::Counting;
 mod cullfirst;
+pub mod cpus;
+mod front;
+pub use front::{
+    audio_helper_place, audio_slow_now, background_section, background_thread,
+    builder_level_now, chain_enter, chain_leave,
+    core_classes_available, demand_on, DEMAND_RAISED, game_thread_seen, place_of,
+    set_audio_slow, set_builder_level, set_place, set_slow_first, set_wake_boost,
+    slow_first_available, slow_first_now, smt_title_place, throughput_thread,
+    title_render_place, title_sound_place, title_sound_slow, update_thread_place,
+    waited_thread, wake_boost_asked, wake_boost_now,
+};
 pub mod descriptor;
 pub mod device;
 mod draw;
+
+// Shader ABI: low 17 bits identify the night, bits 17..23 carry the
+// fixed occupancy percentage and the high byte is the dusk blend.
+const WINDOW_OCCUPANCY: u32 = 15 << 17;
+static WINDOW_NIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(WINDOW_OCCUPANCY);
+
+pub fn set_window_night(night: u32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let sample = (night & 0xff01_ffff) | WINDOW_OCCUPANCY;
+    if WINDOW_NIGHT.load(Relaxed) != sample {
+        let old = WINDOW_NIGHT.swap(sample, Relaxed);
+        if (old ^ sample) & 0x1ffff != 0 {
+            tracing::info!(night = sample & 0x1ffff, "night windows: updated occupancy");
+        }
+    }
+}
 pub use draw::set_defer_heap_pass;
 mod perf_flags;
 pub use perf_flags::opt_fence_wait;
@@ -106,6 +138,7 @@ mod finals;
 pub mod cardzones;
 mod fillclose;
 mod formatviews;
+mod gpu_upload;
 mod hags;
 mod halves;
 pub mod hdr;

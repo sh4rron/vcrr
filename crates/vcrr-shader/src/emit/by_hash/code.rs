@@ -687,7 +687,7 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
         len: 5504,
         fnv: 0x5760_82ff_a6c8_171c,
         from: 0x0,
-        to: 0x28,
+        to: 0x1c,
         every_host: true,
         words: &[
             0xBEC0_0305, // 0 s_mov_b32 s64, s5 (the title's 0x1c)
@@ -762,7 +762,7 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
         len: 14336,
         fnv: 0x0af3_8db4_05c5_9ec3,
         from: 0x0,
-        to: 0x28,
+        to: 0x1c,
         every_host: true,
         words: &[
             0xBECC_0305, // 0 s_mov_b32 s76, s5 (the title's 0x1c)
@@ -1840,6 +1840,963 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
         words: &[
             0xBE84_047E, 0xBEFE_046A, 0xBF88_0022, 0xF408_0008,
             0xFA00_0040, 0xBE8D_0380,
+        ],
+    },
+    // Raw reflections: the same two filters and the opaque temporal resolve
+    // (CS_TemporalResolve2_Opaque_FrameStatistics, 71883e40620a567a, above) while DLSS Ray
+    // Reconstruction takes the frames. It is a denoiser of its own and is given the finished
+    // frame, so what these three programs do to the reflections before the lighting reads them
+    // is denoising done twice.
+    //
+    // The word. The three programs' root signature has four root constants no build of them
+    // reads (root parameter 2, user-data dwords 6 to 9: `s6`-`s9` as a program is entered, each
+    // written over as scratch soon after). The layer writes dword 6 itself for these three
+    // programs, whatever the title's argument holds (`larp_gpu`'s `rr::raw`): 31 while the last
+    // upscaler dispatch was Ray Reconstruction's, 0 otherwise. Each program keeps it in `s97`,
+    // which no build names, taken from `s6` before anything writes `s6`, and shifts one value
+    // right by it: by 0 the value is the title's, by 31 it is 0.
+    //
+    // The filters (offsets SpatialFilter_Std's, SpatialFilter's in brackets). A thread's count
+    // of its neighbours' samples, `v32` [`v17`], is 0 where the filter's radius is under a
+    // texel and otherwise 2 to the title's most by roughness (0x6d4-0x704 [0x2610-0x2664]). A
+    // pixel whose packed word has bit 29 clear has a ray of its own this frame (0x714-0x724
+    // [0x283c-0x2860]: the others leave EXEC there until 0xa60 [0x2c58]). With the count 0
+    // such a pixel takes its own traced distance with weight 1 (0x740-0x754 [0x287c-0x2890])
+    // and its own colour (0xa0c-0xa5c [0x2c04-0x2c54]), and no neighbour's sample: the loop
+    // from 0xa60 [0x2c58] is not entered. Where the sum is divided by the weight and its tone
+    // map undone (0x1070-0x10c4 [0x3300-0x3354]) the one sample is itself again, to rounding:
+    // the colour and hit distance stored are the ray's own. That is the title's path for a
+    // mirror, which it runs every frame.
+    //
+    // The rule: where only the pixels with a ray of their own are in EXEC, and before the count
+    // is first read there, the count is shifted right by `s97`. The three instructions that
+    // follow move down one word, over an `s_waitcnt` (two `s_nop` follow it in the title's
+    // code), and the branch among them is a word shorter. A pixel without a ray of its own
+    // keeps its count and is filled from its neighbours' rays as before: it has nothing else.
+    //
+    // `s97` is made in the first `s_nop` the tiles' rule of the head leaves (0x1c: once, before
+    // the passes' loop enters at 0x28, and before 0x50 writes `s6`). These two entries overlap
+    // that rule's padding and so must stay after it in the table: rules are written in order.
+    //
+    // 63381c3250b287fa.
+    Code {
+        len: 5504,
+        fnv: 0x5760_82ff_a6c8_171c,
+        from: 0x1c,
+        to: 0x20,
+        every_host: true,
+        words: &[
+            0xBEE1_0306, // 1c s_mov_b32 s97, s6: the word (s_nop, the tiles' rule's)
+        ],
+    },
+    Code {
+        len: 5504,
+        fnv: 0x5760_82ff_a6c8_171c,
+        from: 0x728,
+        to: 0x738,
+        every_host: true,
+        words: &[
+            0x2C40_4061, // 728 v_lshrrev_b32 v32, s97, v32: no neighbour's sample
+            0xBE98_047E, // 72c s_mov_b64 s[24:25], exec (the title's 0x728)
+            0x7DA4_4080, // 730 v_cmpx_eq_u32 exec, 0, v32 (0x72c)
+            0xBF88_0009, // 734 s_cbranch_execz 0x75c (0x730; s_waitcnt lgkmcnt(0))
+        ],
+    },
+    // ff6fdf23ce0b9048: the same.
+    Code {
+        len: 14336,
+        fnv: 0x0af3_8db4_05c5_9ec3,
+        from: 0x1c,
+        to: 0x20,
+        every_host: true,
+        words: &[
+            0xBEE1_0306, // 1c s_mov_b32 s97, s6: the word (s_nop, the tiles' rule's)
+        ],
+    },
+    Code {
+        len: 14336,
+        fnv: 0x0af3_8db4_05c5_9ec3,
+        from: 0x2864,
+        to: 0x2874,
+        every_host: true,
+        words: &[
+            0x2C22_2261, // 2864 v_lshrrev_b32 v17, s97, v17: no neighbour's sample
+            0xBEAA_047E, // 2868 s_mov_b64 s[42:43], exec (the title's 0x2864)
+            0x7DA4_2280, // 286c v_cmpx_eq_u32 exec, 0, v17 (0x2868)
+            0xBF88_0009, // 2870 s_cbranch_execz 0x2898 (0x286c; s_waitcnt lgkmcnt(0))
+        ],
+    },
+    // Raw reflections, the same two filters: the sign of the hit distance they store says,
+    // while the word is 31, whether the distance is the pixel's own ray's. (Offsets
+    // SpatialFilter_Std's, SpatialFilter's in brackets.)
+    //
+    // A filter stores a texel's hit distance times -1 where the sum of its samples' weights is
+    // above 0, and times +1 where it is not: a flag, `v7` [`v10`], is set to 0 (0x1058
+    // [0x32e8]) and to 1 where the sum is divided by (0x10fc [0x338c]), and picks the sign
+    // (0x13ac-0x13c8 [0x363c-0x3658]); nothing else reads it. The distance goes to the view at
+    // the table's +0x140 (0x14d4 [0x3764]), which the filter does not read. The resolve takes
+    // its absolute value before any other use (its 0xec4), and so did the layer's guides for
+    // Ray Reconstruction (`larp_gpu`'s `rr/convert.hlsl`, from `rr::hit`'s copy of the view).
+    //
+    // With the rule above, a pixel with a ray of its own takes that ray's distance with weight
+    // 1, and one without (bit 29 of its word) is filled from its neighbours' rays where it has
+    // any: the sums of both are above 0, and both store a distance below 0. A ray that missed
+    // (its distance below 0, made 10000.0 at 0x750-0x754 [0x288c-0x2890]) then takes the
+    // distance of the first of the eight pixels around it, in the order the filter looks, that
+    // has a ray of its own and a distance from 0 to under 10000.0 (0x1110-0x1300
+    // [0x33a0-0x3590]; the `v_min_f32` at 0x128c [0x351c] takes it).
+    //
+    // The rule: while the word is 31, the flag is set only where the distance is the pixel's
+    // own ray's. A distance below 0 is then a ray's own; one above 0 was taken from the
+    // neighbours, or there was none to take. `s[100:101]`, which no build names, are all ones
+    // while the word is 0 and 0 while it is 31; they are made from `s6`, which holds the word
+    // until 0x50, in the two `s_nop` the tiles' rule of the head leaves after `s97` (0x20,
+    // 0x24: once, before the passes' loop enters at 0x28; SCC is next written at 0xcc, with
+    // nothing reading it before). A thread's mark, `v56` [`v66`], past the VGPRs either build
+    // names, is set to `s100` in the `v_nop` after the pixel's word is loaded (0x694 [0x2810]:
+    // each pixel of the pass, with the EXEC the flag is later set in, before bit 29 is
+    // tested), and to all ones by a pixel with a ray of its own and the count 0 (the first
+    // `s_nop` after that branch, 0x738 [0x2874]). The flag is set to the mark where it was set
+    // to 1, and is `and`ed with `s100` where a ray that missed takes a neighbour's distance
+    // (the `s_nop` after that `v_min_f32`, 0x1294 [0x3524]). While the word is 0 the mark is
+    // all ones and the `and` keeps the flag: it is not 0 wherever the title's is 1, and its
+    // one reader tests it against 0.
+    //
+    // These entries overlap the padding of the tiles' rule of the head, and so stay after it.
+    //
+    // 63381c3250b287fa.
+    Code {
+        len: 5504,
+        fnv: 0x5760_82ff_a6c8_171c,
+        from: 0x20,
+        to: 0x28,
+        every_host: true,
+        words: &[
+            0xBF06_8006, // 20 s_cmp_eq_u32 s6, 0: the word (s_nop, the tiles' rule's)
+            0x85E4_80C1, // 24 s_cselect_b64 s[100:101], -1, 0 (s_nop)
+        ],
+    },
+    Code {
+        len: 5504,
+        fnv: 0x5760_82ff_a6c8_171c,
+        from: 0x694,
+        to: 0x698,
+        every_host: true,
+        words: &[
+            0x7E70_0264, // 694 v_mov_b32 v56, s100: the mark (v_nop)
+        ],
+    },
+    Code {
+        len: 5504,
+        fnv: 0x5760_82ff_a6c8_171c,
+        from: 0x738,
+        to: 0x73c,
+        every_host: true,
+        words: &[
+            0x7E70_02C1, // 738 v_mov_b32 v56, -1: a ray of its own (s_nop)
+        ],
+    },
+    Code {
+        len: 5504,
+        fnv: 0x5760_82ff_a6c8_171c,
+        from: 0x10fc,
+        to: 0x1100,
+        every_host: true,
+        words: &[
+            0x7E0E_0338, // 10fc v_mov_b32 v7, v56 (v_mov_b32 v7, 1)
+        ],
+    },
+    Code {
+        len: 5504,
+        fnv: 0x5760_82ff_a6c8_171c,
+        from: 0x1294,
+        to: 0x1298,
+        every_host: true,
+        words: &[
+            0x360E_0E64, // 1294 v_and_b32 v7, s100, v7: a neighbour's distance (s_nop)
+        ],
+    },
+    // ff6fdf23ce0b9048: the same.
+    Code {
+        len: 14336,
+        fnv: 0x0af3_8db4_05c5_9ec3,
+        from: 0x20,
+        to: 0x28,
+        every_host: true,
+        words: &[
+            0xBF06_8006, // 20 s_cmp_eq_u32 s6, 0: the word (s_nop, the tiles' rule's)
+            0x85E4_80C1, // 24 s_cselect_b64 s[100:101], -1, 0 (s_nop)
+        ],
+    },
+    Code {
+        len: 14336,
+        fnv: 0x0af3_8db4_05c5_9ec3,
+        from: 0x2810,
+        to: 0x2814,
+        every_host: true,
+        words: &[
+            0x7E84_0264, // 2810 v_mov_b32 v66, s100: the mark (v_nop)
+        ],
+    },
+    Code {
+        len: 14336,
+        fnv: 0x0af3_8db4_05c5_9ec3,
+        from: 0x2874,
+        to: 0x2878,
+        every_host: true,
+        words: &[
+            0x7E84_02C1, // 2874 v_mov_b32 v66, -1: a ray of its own (s_nop)
+        ],
+    },
+    Code {
+        len: 14336,
+        fnv: 0x0af3_8db4_05c5_9ec3,
+        from: 0x338c,
+        to: 0x3390,
+        every_host: true,
+        words: &[
+            0x7E14_0342, // 338c v_mov_b32 v10, v66 (v_mov_b32 v10, 1)
+        ],
+    },
+    Code {
+        len: 14336,
+        fnv: 0x0af3_8db4_05c5_9ec3,
+        from: 0x3524,
+        to: 0x3528,
+        every_host: true,
+        words: &[
+            0x3614_1464, // 3524 v_and_b32 v10, s100, v10: a neighbour's distance (s_nop)
+        ],
+    },
+    // Raw reflections at GI Ultra. Resolved directly (`apps/larp`'s `ultra_reflections`), the
+    // reflections traced at the screen's resolution go through neither the two filters above nor
+    // the resolve below (71883e40620a567a): the title runs
+    // CS_TemporalResolveOpaque_FrameStatistics (4031c6c05fa7ec48) in its place, then
+    // BilateralBlur (dce085c07b9414b6), the log of a run of December 19 at tier 3 shows, the
+    // resolve first. Each has a rule here that reads the same word as the three above, kept in
+    // `s97` (which neither program names) as it is entered.
+    //
+    // 4031c6c05fa7ec48, the resolve. A group is 8 x 8 pixels, and a pixel reads a signed number,
+    // `v10`, at its own position (0x328: table 1's dword 40, t397). At 0 the pixel has no
+    // reflection (0x334). Otherwise `|v10|` is a view depth: the history is looked up where the
+    // point at that depth on the pixel's view ray falls in the last frame (0x10e4-0x1110), the
+    // reflected point's mirror image. Below 0 it marks a pixel with a ray this frame (0x364,
+    // `s[20:21]`). The pixel stores `current + (history - current) * w` for each of its colour's
+    // three numbers (0x1ea0-0x1eb4), where `w`, `v13` (0x1e98), is `1 - 1 / n` for `n` frames
+    // kept (0x1e7c-0x1e94, `v11`) at a pixel with a ray this frame, and 1.0 or 0.9 at one without
+    // (0x1e48-0x1e70: the history alone, or nearly).
+    //
+    // The rule: `1 - 1 / n` is shifted right by `s97` where it is made (0x1e94). It is a positive
+    // float, so by 31 it is 0.0 and a pixel with a ray this frame stores that ray's colour. The
+    // 0.9 becomes `s98` (which neither program names) in place of the literal, so the seven
+    // instructions after it move up a word and the shift takes the last. A pixel without a ray
+    // this frame keeps the history, as the title has it: it has nothing else. The word is at
+    // dword 7, `s7` as the program is entered: this program reads dword 6 (`s6` at 0x1080, the
+    // title's argument), and writes `s7` at 0x38 before anything reads it. The two moves stand in
+    // the first of the two `v_nop` of three words the program starts with.
+    //
+    // dce085c07b9414b6, the blur. A pixel whose packed word (table 1's dword 24, `.y`) is not 0
+    // (0x100) reads a colour (0x11c: t389, the register the resolve reads its colour from) and
+    // stores it, or a weighted mean of it and its neighbours' (0x24c-0x724), to u31 or u36, the
+    // registers the resolve stores to (0x848, 0x864). It takes the mean where bit 2 of the word
+    // is clear (0x110-0x124), a 7-bit value read at table 1's dword 8 is above the title's
+    // threshold (0x144-0x164) and the fourth number read at dword 32 is above about 0.03
+    // (0x17c-0x194); otherwise it branches to the store (0x788) with the colour as it read it.
+    //
+    // The rule: the bit is `or`ed with `s97` where it is tested (0x110), so by 31 no pixel takes
+    // the mean and each stores the colour it read; by 0 the test is the title's. The
+    // `s_waitcnt` at 0x118, a no-op in translation, makes room: the `s_mov_b64` before it moves
+    // down a word. The word is at dword 6, as for the three above: the program writes `s6` at
+    // 0x1c before anything reads it. `s97` is made in the first of the program's two `v_nop` of
+    // three words.
+    //
+    // 4031c6c05fa7ec48.
+    Code {
+        len: 8768,
+        fnv: 0xe827_beb1_db4e_c962,
+        from: 0x0,
+        to: 0xc,
+        every_host: true,
+        words: &[
+            0xBEE1_0307, // 0 s_mov_b32 s97, s7: the word (v_nop, three words)
+            0xBEE2_03FF, // 4 s_mov_b32 s98, 0.9
+            0x3F66_6666,
+        ],
+    },
+    Code {
+        len: 8768,
+        fnv: 0xe827_beb1_db4e_c962,
+        from: 0x1e70,
+        to: 0x1e98,
+        every_host: true,
+        words: &[
+            0xD501_0004, // 1e70 v_cndmask_b32 v4, 1.0, s98, s[4:5] (lit(0x3f666666))
+            0x0010_C4F2,
+            0x0E12_1909, // 1e78 v_mul_legacy_f32 v9, v9, v12 (0x1e7c)
+            0x0818_0F10, // 1e7c v_sub_f32 v12, v16, v7 (0x1e80)
+            0x2012_12F2, // 1e80 v_max_f32 v9, 1.0, v9 (0x1e84)
+            0x7E12_1109, // 1e84 v_cvt_i32_f32 v9, v9 (0x1e88)
+            0x7E16_0B09, // 1e88 v_cvt_f32_i32 v11, v9 (0x1e8c)
+            0x7E16_570B, // 1e8c v_rcp_iflag_f32 v11, v11 (0x1e90)
+            0x0816_16F2, // 1e90 v_sub_f32 v11, 1.0, v11 (0x1e94)
+            0x2C16_1661, // 1e94 v_lshrrev_b32 v11, s97, v11: no earlier frame mixed in
+        ],
+    },
+    // dce085c07b9414b6.
+    Code {
+        len: 2304,
+        fnv: 0x6721_298c_9635_0f88,
+        from: 0x0,
+        to: 0xc,
+        every_host: true,
+        words: &[
+            0xBEE1_0306, // 0 s_mov_b32 s97, s6: the word (v_nop, three words)
+            0xBF80_0000, // 4 s_nop 0
+            0xBF80_0000, // 8 s_nop 0
+        ],
+    },
+    Code {
+        len: 2304,
+        fnv: 0x6721_298c_9635_0f88,
+        from: 0x110,
+        to: 0x11c,
+        every_host: true,
+        words: &[
+            0xD771_0002, // 110 v_and_or_b32 v2, v2, 4, s97 (v_and_b32 v2, 4, v2): no mean taken
+            0x0185_0902,
+            0xBEB4_047E, // 118 s_mov_b64 s[52:53], exec (0x114; s_waitcnt lgkmcnt(0))
+        ],
+    },
+    // Raw reflections at GI Ultra, from the rays on: six programs before and beside the resolve,
+    // where Foxhound's beer 0.13.0 changes them for its raw reflections (`beer-shader`'s
+    // `emit::raw_program`), here as rules of the title's code. Each is given the word the other
+    // five raw programs are given (`larp_gpu`'s `rr::raw`) only where each pixel's reflection is
+    // its own (GI Ultra, resolved directly): 31 while Ray Reconstruction takes the frames, else 0,
+    // and 0 at every other tier, where each computes what the title has it compute. None reads
+    // user-data dword 7, so the word is there: `s7` as a program is entered, kept in `s97` (which
+    // none of them names) in the first of the two `v_nop` of three words each starts with, before
+    // anything writes `s7`. The log of a run of December 19 names four of them at tier 3 (the cull
+    // and the SSR pre-pass at tier 2 too, where they are given 0); it does not watch the material
+    // mask or the opaque pre-pass.
+    //
+    // 03e3e26783a5799b, CS_RayBudgeting_Cull_RayBinning (once a layer, opaque, glass and water:
+    // the layer in `s6`, beer's notes). A pixel with a reflection to trace (`v21`, set at
+    // 0xa08) stays in EXEC at 0xa3c, and is given a ray this frame where `v20` is not 0
+    // (0xa4c): the title's pick, by the pixel's class in `v12`, of all four pixels of each 2x2
+    // block, three, two or one, turning with the frame (0x990-0xa00). The others are filled
+    // from their neighbours' rays. Nothing else reads `v20`.
+    //
+    // The rule: `v20` is `or`ed with `s97` in the `s_waitcnt` before the two tests (0xa38, a
+    // no-op in translation). By 31 every such pixel is given a ray, as beer's host mask 0x444
+    // has it for the three layers; by 0 the pick is the title's.
+    //
+    // 03e3e26783a5799b.
+    Code {
+        len: 3456,
+        fnv: 0xeb2a_d04b_8505_73f6,
+        from: 0x0,
+        to: 0xc,
+        every_host: true,
+        words: &[
+            0xBEE1_0307, // 0 s_mov_b32 s97, s7: the word (v_nop, three words)
+        ],
+    },
+    Code {
+        len: 3456,
+        fnv: 0xeb2a_d04b_8505_73f6,
+        from: 0xa38,
+        to: 0xa3c,
+        every_host: true,
+        words: &[
+            0x3828_2861, // a38 v_or_b32 v20, s97, v20: a ray for every pixel (s_waitcnt lgkmcnt(0))
+        ],
+    },
+    // f0c91b4d2578f5bf, the material mask (beer's name). In each of its eight material branches
+    // it marks a pixel to be given no ray (beer: stencil bit 2, and the opaque pre-pass traces
+    // none there) where a term of its roughness and view angle is above an interleaved gradient
+    // noise, `v_cmp_gt_f32 vcc, term, noise` at 0x334c, 0x3408, 0x34b8, 0x3730, 0x37dc, 0x3a68,
+    // 0x3b14 and 0x3bc4. The noise is `fract(52.98 * fract(0.0671 x + 0.00584 y))` of the
+    // pixel's position moved by 5.588 a frame (0x3448-0x34b0, for the third), so the marked
+    // pixels change every frame: a dither the title's denoising averages over. Raw, each is a
+    // pixel with no ray of its own, which the resolve fills with the earlier frames' colour:
+    // grain on rough floors seen at a low angle (beer's notes).
+    //
+    // The rule: each test's `52.98 *` (`v_mul_legacy_f32 v, lit(52.98), v`, two words, on a
+    // `fract`, which is finite) becomes `v_fma_f32 v, s99, v, s98`. By the word 0, `s99` is
+    // 52.98 and `s98` 0: the same noise. By 31, `s99` is 0 and `s98` -2^-24: the noise is
+    // `fract(-2^-24)`, 1 - 2^-24, the greatest float below 1, and a pixel is marked only where
+    // its term is 1 or more, which is beer's test. `s98` and `s99`, which the program does not
+    // name, are made from `s7` in its two `v_nop`. (The noise at 0x2948, `v34`, is no such test
+    // and stays.)
+    //
+    // f0c91b4d2578f5bf.
+    Code {
+        len: 16512,
+        fnv: 0xdba2_8495_e5b3_36c0,
+        from: 0x0,
+        to: 0x18,
+        every_host: true,
+        words: &[
+            0xBEE1_0307, // 0 s_mov_b32 s97, s7: the word (v_nop, three words)
+            0xBF07_8007, // 4 s_cmp_lg_u32 s7, 0
+            0x8563_FF80, // 8 s_cselect_b32 s99, 0, 52.98
+            0x4253_EE82,
+            0x8562_80FF, // 10 s_cselect_b32 s98, -2^-24, 0 (from 0xc: v_nop, three words)
+            0xB380_0000,
+        ],
+    },
+    Code {
+        len: 16512,
+        fnv: 0xdba2_8495_e5b3_36c0,
+        from: 0x3330,
+        to: 0x3338,
+        every_host: true,
+        words: &[
+            0xD54B_0006, // 3330 v_fma_f32 v6, s99, v6, s98: the noise (v_mul_legacy_f32 v6, lit(52.98), v6)
+            0x018A_0C63,
+        ],
+    },
+    Code {
+        len: 16512,
+        fnv: 0xdba2_8495_e5b3_36c0,
+        from: 0x33ec,
+        to: 0x33f4,
+        every_host: true,
+        words: &[
+            0xD54B_0006, // 33ec v_fma_f32 v6, s99, v6, s98 (v_mul_legacy_f32 v6, lit(52.98), v6)
+            0x018A_0C63,
+        ],
+    },
+    Code {
+        len: 16512,
+        fnv: 0xdba2_8495_e5b3_36c0,
+        from: 0x34a0,
+        to: 0x34a8,
+        every_host: true,
+        words: &[
+            0xD54B_0005, // 34a0 v_fma_f32 v5, s99, v5, s98 (v_mul_legacy_f32 v5, lit(52.98), v5)
+            0x018A_0A63,
+        ],
+    },
+    Code {
+        len: 16512,
+        fnv: 0xdba2_8495_e5b3_36c0,
+        from: 0x3714,
+        to: 0x371c,
+        every_host: true,
+        words: &[
+            0xD54B_0006, // 3714 v_fma_f32 v6, s99, v6, s98 (v_mul_legacy_f32 v6, lit(52.98), v6)
+            0x018A_0C63,
+        ],
+    },
+    Code {
+        len: 16512,
+        fnv: 0xdba2_8495_e5b3_36c0,
+        from: 0x37c4,
+        to: 0x37cc,
+        every_host: true,
+        words: &[
+            0xD54B_0005, // 37c4 v_fma_f32 v5, s99, v5, s98 (v_mul_legacy_f32 v5, lit(52.98), v5)
+            0x018A_0A63,
+        ],
+    },
+    Code {
+        len: 16512,
+        fnv: 0xdba2_8495_e5b3_36c0,
+        from: 0x3a4c,
+        to: 0x3a54,
+        every_host: true,
+        words: &[
+            0xD54B_0006, // 3a4c v_fma_f32 v6, s99, v6, s98 (v_mul_legacy_f32 v6, lit(52.98), v6)
+            0x018A_0C63,
+        ],
+    },
+    Code {
+        len: 16512,
+        fnv: 0xdba2_8495_e5b3_36c0,
+        from: 0x3afc,
+        to: 0x3b04,
+        every_host: true,
+        words: &[
+            0xD54B_0005, // 3afc v_fma_f32 v5, s99, v5, s98 (v_mul_legacy_f32 v5, lit(52.98), v5)
+            0x018A_0A63,
+        ],
+    },
+    Code {
+        len: 16512,
+        fnv: 0xdba2_8495_e5b3_36c0,
+        from: 0x3ba8,
+        to: 0x3bb0,
+        every_host: true,
+        words: &[
+            0xD54B_0005, // 3ba8 v_fma_f32 v5, s99, v5, s98 (v_mul_legacy_f32 v5, lit(52.98), v5)
+            0x018A_0A63,
+        ],
+    },
+    // 7168dd781ca7efb9, CS_RayPrePass_Opaque_SSR, and fd8393c7f4e0e3da, the opaque ray
+    // pre-pass (beer's name): the sample cycle. Offsets 7168dd781ca7efb9's, fd8393c7f4e0e3da's
+    // in brackets. A pixel reads its ray's numbers from a table of 128 x 128 at the texel
+    // `(x & 127) | (y & 127) << 7` of its position (0x195c-0x1980 [0x1914-0x1930]), and the
+    // frame picks only which of them, `frame mod n` (from 0x1a3c [0x19dc]), so a
+    // pixel's rays come round again every `n` frames in a pattern fixed to the screen, which
+    // Ray Reconstruction cannot tell from the scene.
+    //
+    // The rule: the texel is moved by `(37k, 89k)` on its two axes, each mod 128, with
+    // `k = (frame >> 3) & s97` (the frame is `s64` [`s56`], the constants' 0x180, loaded at
+    // 0x370 [0x360]). By 31 it moves every 8 frames, to 32 places before it comes back (37 and
+    // 89 are odd; beer takes 8 of them); by 0 it is the title's. `s100` and `s101`, which the
+    // program does not name, hold `89k` and `37k`, made in four words of its head that are
+    // no-ops in translation (`v_nop`, `s_waitcnt`) after the frame is loaded and on every path:
+    // the first is where the branch at 0x43c [0x420] goes, and the code before it comes on to
+    // it; nothing between them branches, and SCC is next written at 0x4b4 [0x490] with nothing
+    // reading it before. At the texel, `x + 37k` takes the `and`'s place and `(y + 89k) << 7`
+    // the shift's, and `v_bfi_b32` with the mask 0x3f80 the `v_and_or_b32`'s: bits 7 to 13 of
+    // the shifted `y`, and the rest of `x + 37k`, whose bits from 14 up are 0 below a width of
+    // 16384 - 37 * 31. `x + 37k` is in `v25` [`v17`], which nothing reads before the next
+    // instruction writes it.
+    //
+    // 7168dd781ca7efb9.
+    Code {
+        len: 12544,
+        fnv: 0xaae9_fff3_0468_3566,
+        from: 0x0,
+        to: 0xc,
+        every_host: true,
+        words: &[
+            0xBEE1_0307, // 0 s_mov_b32 s97, s7: the word (v_nop, three words)
+        ],
+    },
+    Code {
+        len: 12544,
+        fnv: 0xaae9_fff3_0468_3566,
+        from: 0x458,
+        to: 0x45c,
+        every_host: true,
+        words: &[
+            0x9064_8340, // 458 s_lshr_b32 s100, s64, 3 (v_nop)
+        ],
+    },
+    Code {
+        len: 12544,
+        fnv: 0xaae9_fff3_0468_3566,
+        from: 0x47c,
+        to: 0x480,
+        every_host: true,
+        words: &[
+            0x8764_6164, // 47c s_and_b32 s100, s100, s97: k (s_waitcnt lgkmcnt(0))
+        ],
+    },
+    Code {
+        len: 12544,
+        fnv: 0xaae9_fff3_0468_3566,
+        from: 0x498,
+        to: 0x49c,
+        every_host: true,
+        words: &[
+            0x9365_A564, // 498 s_mul_i32 s101, s100, 37 (v_nop)
+        ],
+    },
+    Code {
+        len: 12544,
+        fnv: 0xaae9_fff3_0468_3566,
+        from: 0x4b0,
+        to: 0x4b4,
+        every_host: true,
+        words: &[
+            0xB864_0059, // 4b0 s_mulk_i32 s100, 89 (s_waitcnt lgkmcnt(0))
+        ],
+    },
+    Code {
+        len: 12544,
+        fnv: 0xaae9_fff3_0468_3566,
+        from: 0x195c,
+        to: 0x1968,
+        every_host: true,
+        words: &[
+            0x4A32_3265, // 195c v_add_nc_u32 v25, s101, v25 (v_and_b32 v25, lit(0x7f), v25)
+            0xD747_001A, // 1960 v_add_lshl_u32 v26, v26, s100, 7 (0x1964 v_lshlrev_b32 v26, 7, v26)
+            0x021C_C91A,
+        ],
+    },
+    Code {
+        len: 12544,
+        fnv: 0xaae9_fff3_0468_3566,
+        from: 0x1980,
+        to: 0x198c,
+        every_host: true,
+        words: &[
+            0xD54A_001A, // 1980 v_bfi_b32 v26, lit(0x3f80), v26, v25 (v_and_or_b32 v26, v26, lit(0x3f80), v25)
+            0x0466_34FF,
+            0x0000_3F80,
+        ],
+    },
+    // fd8393c7f4e0e3da: the same.
+    Code {
+        len: 9472,
+        fnv: 0xa722_cd79_7e15_a6b9,
+        from: 0x0,
+        to: 0xc,
+        every_host: true,
+        words: &[
+            0xBEE1_0307, // 0 s_mov_b32 s97, s7: the word (v_nop, three words)
+        ],
+    },
+    Code {
+        len: 9472,
+        fnv: 0xa722_cd79_7e15_a6b9,
+        from: 0x438,
+        to: 0x43c,
+        every_host: true,
+        words: &[
+            0x9064_8338, // 438 s_lshr_b32 s100, s56, 3 (v_nop)
+        ],
+    },
+    Code {
+        len: 9472,
+        fnv: 0xa722_cd79_7e15_a6b9,
+        from: 0x448,
+        to: 0x44c,
+        every_host: true,
+        words: &[
+            0x8764_6164, // 448 s_and_b32 s100, s100, s97: k (s_waitcnt lgkmcnt(0))
+        ],
+    },
+    Code {
+        len: 9472,
+        fnv: 0xa722_cd79_7e15_a6b9,
+        from: 0x454,
+        to: 0x458,
+        every_host: true,
+        words: &[
+            0x9365_A564, // 454 s_mul_i32 s101, s100, 37 (v_nop)
+        ],
+    },
+    Code {
+        len: 9472,
+        fnv: 0xa722_cd79_7e15_a6b9,
+        from: 0x468,
+        to: 0x46c,
+        every_host: true,
+        words: &[
+            0xB864_0059, // 468 s_mulk_i32 s100, 89 (s_waitcnt lgkmcnt(0))
+        ],
+    },
+    Code {
+        len: 9472,
+        fnv: 0xa722_cd79_7e15_a6b9,
+        from: 0x1914,
+        to: 0x1920,
+        every_host: true,
+        words: &[
+            0x4A22_2265, // 1914 v_add_nc_u32 v17, s101, v17 (v_and_b32 v17, lit(0x7f), v17)
+            0xD747_0012, // 1918 v_add_lshl_u32 v18, v18, s100, 7 (0x191c v_lshlrev_b32 v18, 7, v18)
+            0x021C_C912,
+        ],
+    },
+    Code {
+        len: 9472,
+        fnv: 0xa722_cd79_7e15_a6b9,
+        from: 0x1930,
+        to: 0x193c,
+        every_host: true,
+        words: &[
+            0xD54A_0012, // 1930 v_bfi_b32 v18, lit(0x3f80), v18, v17 (v_and_or_b32 v18, v18, lit(0x3f80), v17)
+            0x0446_24FF,
+            0x0000_3F80,
+        ],
+    },
+    // 441c0b3940ddfa2d, CS_TemporalResolveWater, and 1069ceb574bc92ca, CS_TemporalResolveAlpha:
+    // the water's and the glass's resolve at GI Ultra, one program. Offsets 441c0b3940ddfa2d's,
+    // 1069ceb574bc92ca's in brackets.
+    //
+    // A group of 8 x 8 pixels first gathers the 10 x 10 texels around it (0x1c8-0x4e4
+    // [0x1d0-0x4ec]). A texel takes the ray of its 2x2 block where the block's word (bits 24
+    // and 25) names it as the pixel that traced (0x2d4-0x2f8 [0x2dc-0x300]); otherwise, and
+    // where the word is -1 or has bit 29 (no ray), a ray at a random texel near it. Each is
+    // kept with its sign, + for the texel's own ray. A pixel has a ray of its own where the
+    // centre's sign is + (`vcc`, made at 0x730 [0x870]; nothing writes it again before the
+    // stores). The pixel then stores (0x1138 [0x1608]), where it has history (`v21` [`v20`] not
+    // 0), `current + (history - current) * s58` (0x10fc [0x15cc]) with its own ray as
+    // `current`, or the history alone (clipped to the window where the title asks) where it has
+    // none; and where it has no history the window's mean. It has none where its point falls
+    // outside the last frame (0xd60 [0xea0]), where the title's flag at the constants' 0x274 is
+    // 0 (0xd78 [0xeb8]), and where the history's taps have no weight (0x1060 [0x119c]).
+    //
+    // The rules. By 0 each computes what the title's code does.
+    // - Whose ray a texel takes: the test drops its "another pixel of the block traced" term
+    //   (`s_andn2_b64 s[2:3], s[2:3], s[98:99]`; `s[98:99]` is all ones by 31 and 0 by 0, made
+    //   as the program is entered). With the cull's rule above every pixel traced, and each
+    //   texel takes its own ray; one with no ray still takes a neighbour's. The four
+    //   instructions after it move down a word, over an `s_nop`, and the branch is a word
+    //   shorter.
+    // - `s58` is cleared after its load (`s_andn2_b32 s58, s58, s98`, in the `s_waitcnt` at
+    //   0xf0 [0x100]; nothing else writes `s58`, and SCC is written again before anything
+    //   reads it): a pixel with its own ray stores that ray, one without the history as before.
+    // - A pixel with its own ray counts as having history: `v42` [`v52`], which the program
+    //   does not name, holds the word from its entry on, and is kept only where the pixel has
+    //   its own ray (0xca8 [0xdf0], in place of `v_mov_b32 v21, 0` [of an `s_waitcnt`]).
+    //   Where the title sets `v21` [`v20`] to 0 (0xcb4, in an `s_waitcnt`, [0xe88]; 0x111c
+    //   [0x15ec]) or to whether the history's taps have weight (0x1068 [0x11a4]: 1 where they
+    //   have, else 0), it is set to `v42` [`v52`] in place of the 0. Such a pixel stores its
+    //   own ray where the title stores the window's mean: where the view uncovers a surface,
+    //   at the first frame.
+    //
+    // 441c0b3940ddfa2d.
+    Code {
+        len: 4800,
+        fnv: 0x804f_9c3b_337e_69ad,
+        from: 0x0,
+        to: 0x18,
+        every_host: true,
+        words: &[
+            0xBEE1_0307, // 0 s_mov_b32 s97, s7: the word (v_nop, three words)
+            0xBF07_8007, // 4 s_cmp_lg_u32 s7, 0
+            0x85E2_80C1, // 8 s_cselect_b64 s[98:99], -1, 0
+            0x7E54_0261, // c v_mov_b32 v42, s97 (v_nop, three words)
+        ],
+    },
+    Code {
+        len: 4800,
+        fnv: 0x804f_9c3b_337e_69ad,
+        from: 0xf0,
+        to: 0xf4,
+        every_host: true,
+        words: &[
+            0x8A3A_623A, // f0 s_andn2_b32 s58, s58, s98: no earlier frame mixed in (s_waitcnt lgkmcnt(0))
+        ],
+    },
+    Code {
+        len: 4800,
+        fnv: 0x804f_9c3b_337e_69ad,
+        from: 0x2ec,
+        to: 0x300,
+        every_host: true,
+        words: &[
+            0x8A82_6202, // 2ec s_andn2_b64 s[2:3], s[2:3], s[98:99]: each texel its own ray
+            0x8882_0206, // 2f0 s_or_b64 s[2:3], s[6:7], s[2:3] (the title's 0x2ec)
+            0x8880_0200, // 2f4 s_or_b64 s[0:1], s[0:1], s[2:3] (0x2f0)
+            0xBE82_2400, // 2f8 s_and_saveexec_b64 s[2:3], s[0:1] (0x2f4)
+            0xBF88_0040, // 2fc s_cbranch_execz 0x400 (0x2f8; s_nop)
+        ],
+    },
+    Code {
+        len: 4800,
+        fnv: 0x804f_9c3b_337e_69ad,
+        from: 0xca8,
+        to: 0xcac,
+        every_host: true,
+        words: &[
+            0x0254_5480, // ca8 v_cndmask_b32 v42, 0, v42, vcc: a ray of its own (v_mov_b32 v21, 0)
+        ],
+    },
+    Code {
+        len: 4800,
+        fnv: 0x804f_9c3b_337e_69ad,
+        from: 0xcb4,
+        to: 0xcb8,
+        every_host: true,
+        words: &[
+            0x7E2A_032A, // cb4 v_mov_b32 v21, v42 (s_waitcnt lgkmcnt(0))
+        ],
+    },
+    Code {
+        len: 4800,
+        fnv: 0x804f_9c3b_337e_69ad,
+        from: 0x1068,
+        to: 0x1070,
+        every_host: true,
+        words: &[
+            0xD501_0015, // 1068 v_cndmask_b32 v21, v42, 1, s[0:1] (v_cndmask_b32 v21, 0, 1, s[0:1])
+            0x0001_032A,
+        ],
+    },
+    Code {
+        len: 4800,
+        fnv: 0x804f_9c3b_337e_69ad,
+        from: 0x111c,
+        to: 0x1120,
+        every_host: true,
+        words: &[
+            0x7E2A_032A, // 111c v_mov_b32 v21, v42 (v_mov_b32 v21, 0)
+        ],
+    },
+    // 1069ceb574bc92ca: the same.
+    Code {
+        len: 6016,
+        fnv: 0x5457_de77_af45_e6a7,
+        from: 0x0,
+        to: 0x18,
+        every_host: true,
+        words: &[
+            0xBEE1_0307, // 0 s_mov_b32 s97, s7: the word (v_nop, three words)
+            0xBF07_8007, // 4 s_cmp_lg_u32 s7, 0
+            0x85E2_80C1, // 8 s_cselect_b64 s[98:99], -1, 0
+            0x7E68_0261, // c v_mov_b32 v52, s97 (v_nop, three words)
+        ],
+    },
+    Code {
+        len: 6016,
+        fnv: 0x5457_de77_af45_e6a7,
+        from: 0x100,
+        to: 0x104,
+        every_host: true,
+        words: &[
+            0x8A3A_623A, // 100 s_andn2_b32 s58, s58, s98: no earlier frame mixed in (s_waitcnt lgkmcnt(0))
+        ],
+    },
+    Code {
+        len: 6016,
+        fnv: 0x5457_de77_af45_e6a7,
+        from: 0x2f4,
+        to: 0x308,
+        every_host: true,
+        words: &[
+            0x8A82_6202, // 2f4 s_andn2_b64 s[2:3], s[2:3], s[98:99]: each texel its own ray
+            0x8882_0206, // 2f8 s_or_b64 s[2:3], s[6:7], s[2:3] (the title's 0x2f4)
+            0x8880_0200, // 2fc s_or_b64 s[0:1], s[0:1], s[2:3] (0x2f8)
+            0xBE82_2400, // 300 s_and_saveexec_b64 s[2:3], s[0:1] (0x2fc)
+            0xBF88_0040, // 304 s_cbranch_execz 0x408 (0x300; s_nop)
+        ],
+    },
+    Code {
+        len: 6016,
+        fnv: 0x5457_de77_af45_e6a7,
+        from: 0xdf0,
+        to: 0xdf4,
+        every_host: true,
+        words: &[
+            0x0268_6880, // df0 v_cndmask_b32 v52, 0, v52, vcc: a ray of its own (s_waitcnt lgkmcnt(0))
+        ],
+    },
+    Code {
+        len: 6016,
+        fnv: 0x5457_de77_af45_e6a7,
+        from: 0xe88,
+        to: 0xe8c,
+        every_host: true,
+        words: &[
+            0x7E28_0334, // e88 v_mov_b32 v20, v52 (v_mov_b32 v20, 0)
+        ],
+    },
+    Code {
+        len: 6016,
+        fnv: 0x5457_de77_af45_e6a7,
+        from: 0x11a4,
+        to: 0x11ac,
+        every_host: true,
+        words: &[
+            0xD501_0014, // 11a4 v_cndmask_b32 v20, v52, 1, s[0:1] (v_cndmask_b32 v20, 0, 1, s[0:1])
+            0x0001_0334,
+        ],
+    },
+    Code {
+        len: 6016,
+        fnv: 0x5457_de77_af45_e6a7,
+        from: 0x15ec,
+        to: 0x15f0,
+        every_host: true,
+        words: &[
+            0x7E28_0334, // 15ec v_mov_b32 v20, v52 (v_mov_b32 v20, 0)
+        ],
+    },
+    // The resolve, 71883e40620a567a. A pixel with an earlier frame to go by stores
+    // `current + (history - current) * w` for each of its colour's three numbers (0x1d5c-0x1d70),
+    // where `w`, `v7`, is `max(0.25, x)` (0x1c84) and `x` at most 0.98, or `1 - 1 / n` for `n`
+    // frames kept (0x1c38-0x1c80). `current` is the filter's colour of the pixel, or the mean of
+    // the texels around it where the filter stored none (`v14`, `v15`, `v13`).
+    //
+    // The rule: `w` is shifted right by `s97` where it is made. It is a positive float, so by 31
+    // it is 0.0 and the pixel stores `current`. The shift takes the word the 0.25 had, which is
+    // in `s98` from the program's first words on (two `v_nop` of three words stand there; the
+    // first becomes the two moves). A pixel with no earlier frame to go by stores the mean of
+    // the texels around it for that frame, as before (0x1b54-0x1b84), and the history's count
+    // and the frame's statistics are kept as the title keeps them.
+    //
+    // The layer gives this program 31 while Ray Reconstruction takes the frames only where each
+    // pixel's reflection is a texel of its own: traced at the screen's resolution (GI Ultra) and
+    // resolved directly, not through the title's 2x upscaler (`larp_gpu`'s `rr::raw`, its
+    // `runs_raw`). Elsewhere it gives 0, so `w` is the title's and the rule changes nothing: the
+    // resolve mixes the filters' unfiltered colour with the earlier frames as the title mixes its
+    // filtered one. Given 31 at every tier, puddles shimmered as the view moved (a run of
+    // December 15, through the upscaler): its clip shows 2x2-pixel blocks, one ray standing for
+    // four pixels, which the blend hid. The rule is unchanged, so the program's translation is the
+    // one already made, and the dword it reads holds the layer's word, not the title's argument.
+    Code {
+        len: 8512,
+        fnv: 0x425f_4f8e_ab8c_7578,
+        from: 0x0,
+        to: 0xc,
+        every_host: true,
+        words: &[
+            0xBEE1_0306, // 0 s_mov_b32 s97, s6: the word (v_nop, three words)
+            0xBEE2_03FF, // 4 s_mov_b32 s98, 0.25
+            0x3E80_0000,
+        ],
+    },
+    Code {
+        len: 8512,
+        fnv: 0x425f_4f8e_ab8c_7578,
+        from: 0x1c84,
+        to: 0x1c8c,
+        every_host: true,
+        words: &[
+            0x200E_2A62, // 1c84 v_max_f32 v7, s98, v21 (v_max_f32 v7, lit(0x3e800000), v21)
+            0x2C0E_0E61, // 1c88 v_lshrrev_b32 v7, s97, v7: no earlier frame mixed in
+        ],
+    },
+    // The sun's shadow at the full rate: every tile the title traces is traced in every pixel each
+    // frame, with Ray Reconstruction or without it. The title sorts the screen's 16 x 16 tiles into
+    // classes for the programs after it: one pass counts each group's tiles of each class
+    // (67353810417f6c19), the next makes each class's dispatch size from the counts
+    // (1b665832ef2a0ca6), and a third writes each tile into the lists of its classes
+    // (4e9b58cc637d9272). Each tiled RTShadowTrace32 program then traces the tiles of one class's
+    // list, which the CPU picks in its dispatch's constants (`& 31u` in the replacements).
+    //
+    // A tile to trace (bit 0 of its word) gets the class `22 + level` (0x1e8-0x248 in the first
+    // pass, 0x1e4-0x244 in the third, where `s8` and `s12` hold the first dword of the pass's
+    // constants): the level is that dword's bits 22 and 23, one less where the tile's bit 6 and the
+    // dword's bit 18 are set, and where the dword's bit 7 is set the tile's bits 4 and 5 are added
+    // and the sum is held to 2. The pass between multiplies the counts of classes 22, 23 and 24 by
+    // three numbers of its own constants: the groups a tile takes in the program the class goes to.
+    // A full-rate program takes a tile in 8 groups of 32 pixels (`list[base + (group >> 3)]`), a
+    // half-rate one in 4, a quarter-rate one in 2, an eighth-rate one in 1. In a run of December 14
+    // the half- and quarter-rate tiled programs took the sun's time, the eighth-rate one in one
+    // period of the log, and the full-rate one in none.
+    //
+    // The rule: the class is 22, level 0, for every tile to trace. The add that makes it becomes a
+    // move; what makes the level still runs, and nothing reads it. The two passes take the same
+    // rule: the third writes a tile into the list the first counted it in, at a place the counts
+    // make. The tiles not to trace, and each tile's other class, are as the title has them.
+    //
+    // Which program a class goes to is the CPU's choice, not in these programs. Level 0 is the full
+    // rate where the title gives its three levels to the full, half and quarter rates; where it
+    // gives them to the half, quarter and eighth rates, level 0 is the half rate. A full-rate
+    // program then traces no tile, and the card's time by program shows it. A run of December 15
+    // (DLSS Ultra Quality) showed the second: the tiled half-rate program took the sun's time and
+    // no full-rate program ran. So the two tiled half-rate programs run the code of their
+    // full-rate siblings (shaders/replace/ffd9788ba9fec033.compute.hlsl), and a tile of level 0 is
+    // traced in every pixel either way.
+    //
+    // 67353810417f6c19.
+    Code {
+        len: 4800,
+        fnv: 0xf674_d57a_15df_1e2c,
+        from: 0x248,
+        to: 0x24c,
+        every_host: true,
+        words: &[
+            0x7E06_0296, // 248 v_mov_b32 v3, 22: level 0 (v_add_nc_u32 v3, 22, v3)
+        ],
+    },
+    // 4e9b58cc637d9272: the same.
+    Code {
+        len: 4544,
+        fnv: 0x4fdb_e2f0_c8d3_ea21,
+        from: 0x244,
+        to: 0x248,
+        every_host: true,
+        words: &[
+            0x7E0A_0296, // 244 v_mov_b32 v5, 22: level 0 (v_add_nc_u32 v5, 22, v5)
         ],
     },
 ]

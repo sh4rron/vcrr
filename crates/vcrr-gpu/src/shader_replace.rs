@@ -580,6 +580,16 @@ fn read_with_effects(
         if name.ends_with(".vignette.dxil") && (!vignette_off || hdr_output) {
             continue;
         }
+        if name.ends_with(".sunss.dxil")
+            || name.ends_with(".steady.dxil")
+            || name.ends_with(".foliage.dxil")
+            || name.ends_with(".direct.dxil")
+        {
+            continue;
+        }
+        if name.ends_with(".sunrr.dxil") && !crate::rr::sun::on() {
+            continue;
+        }
         match load(&path) {
             Ok((key, file)) => {
                 if hdr && tonemap {

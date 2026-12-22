@@ -2138,7 +2138,7 @@ enum SlabPool {
 /// A buffer of the layer's in the structures' state that prebuilt structures lie in, several to
 /// it, each in a range on 256 bytes (D3D12's alignment of a structure's address) ([`Lease`]).
 const OVERSIZED_SPARE_CAP: usize = 4;
-const LOW_END_OVERSIZED_SPARE_CAP: usize = 0;
+const LOW_END_OVERSIZED_SPARE_CAP: usize = 2;
 
 fn oversized_spare_cap_for(dedicated: u64) -> usize {
     if crate::heaps::low_end(dedicated) {
@@ -2315,8 +2315,7 @@ fn drain_idle_rt_spares() -> (Vec<ID3D12Resource>, u64) {
 /// Periodic 1 Hz sweep hook (`host::sweep`): releases empty spare RT slabs and
 /// idle transient/live RT buffers whenever VRAM approaches or exceeds the card budget target (#87).
 pub(crate) fn trim_spare_slabs() {
-    let tight = crate::cardmem::figures().is_some_and(|f| f.used.saturating_add(f.reserve()) >= f.target());
-    if !tight {
+    if !crate::cardmem::tight_now() {
         return;
     }
     for pool in [SlabPool::Staging, SlabPool::Compact] {
@@ -2326,15 +2325,17 @@ pub(crate) fn trim_spare_slabs() {
             crate::host::retire(b.resource);
         }
     }
-    let (spares, bytes) = drain_idle_rt_spares();
-    if !spares.is_empty() {
-        tracing::debug!(
-            buffers = spares.len(),
-            mb = bytes >> 20,
-            "host ray tracing: trimmed idle transient/live spare buffers under VRAM pressure (#87)"
-        );
-        for resource in spares {
-            crate::host::retire(resource);
+    if crate::cardmem::past_target_now() == Some(true) {
+        let (spares, bytes) = drain_idle_rt_spares();
+        if !spares.is_empty() {
+            tracing::debug!(
+                buffers = spares.len(),
+                mb = bytes >> 20,
+                "host ray tracing: trimmed idle transient/live spare buffers under VRAM pressure (#87)"
+            );
+            for resource in spares {
+                crate::host::retire(resource);
+            }
         }
     }
 }
@@ -3734,7 +3735,7 @@ fn spare_slabs_default_to_four_and_are_capped() {
 type PendingCompact<L> = (u64, Weak<L>, u64);
 static PENDING_COMPACT: Mutex<VecDeque<PendingCompact<Lease>>> = Mutex::new(VecDeque::new());
 
-const COMPACT_STATIC_EVERY: u64 = 4;
+const COMPACT_STATIC_EVERY: u64 = 32;
 const COMPACT_STATIC_MAX_BYTES: u64 = 16 << 20;
 const COMPACT_STATIC_MAX_COUNT: usize = 64;
 
@@ -5412,6 +5413,22 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool,
             scratch.as_ref(), &build_resources, base, narrow_rt, lean, parallel_rt, parallel_mode, pure_tlas,
             &rt_ranges, &mut barriers, &writes,
         );
+        // `crate::rr::objects`: take the instances of any traced top-level build
+        // right after its build finishes (compute bindings become ours, `passes` reports it).
+        if crate::rr::guides::object_motion_on() {
+            for (desc, _, _) in &descs {
+                if desc.Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL {
+                    // SAFETY: TOP_LEVEL union variant was checked above.
+                    let instances = unsafe { desc.Inputs.Anonymous.InstanceDescs };
+                    passes |= crate::rr::guides::object_motion::built(
+                        l,
+                        desc.DestAccelerationStructureData,
+                        instances,
+                        desc.Inputs.NumDescs,
+                    );
+                }
+            }
+        }
     }
     let mut pending_tokens: Vec<(u64, u64)> = Vec::new();
     for ((dest, resource, gpu, span, holds, build_gen), &top_k) in tops.iter().zip(&top_job_indices) {
@@ -9892,8 +9909,8 @@ mod live_parts_tests {
         assert_eq!(slab_alloc_size(SlabPool::Compact, compact_low, LOW_END_SLAB), (compact_low, true));
         let compact_hi = (5u64 << 20).next_multiple_of(256);
         assert_eq!(slab_alloc_size(SlabPool::Compact, compact_hi, SLAB), (compact_hi, true));
-        // Low-end (<10 GiB) retains zero oversized spares (matches ebe9722); >=10 GiB keeps up to 4.
-        assert_eq!(oversized_spare_cap_for(8 << 30), 0);
+        // Low-end (<10 GiB) retains up to 2 oversized spares to avoid slab/heap churn; >=10 GiB keeps up to 4.
+        assert_eq!(oversized_spare_cap_for(8 << 30), 2);
         assert_eq!(oversized_spare_cap_for(16 << 30), 4);
         // Keeping Lease.len exact (separate from Lease.room) preserves compaction eligibility
         // for 14.3-16 MiB staging BLASes even though their padded backing room exceeds 16 MiB.

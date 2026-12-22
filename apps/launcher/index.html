@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en" data-theme="vice">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VCRR</title>
+  <link rel="icon" type="image/svg+xml" href="/brand/H5-mini.svg">
+  <link rel="stylesheet" href="/boot-splash.css">
+</head>
+<body>
+  <div id="app"></div>
+  <div id="boot-splash" class="boot-splash" aria-hidden="true" data-tauri-drag-region>
+    <div class="boot-splash-lockup">
+      <svg class="boot-splash-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="124" height="124" aria-hidden="true">
+        <defs>
+          <linearGradient id="gtavi-splash" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#ffffff"/>
+            <stop offset="55%" stop-color="#ff4d94"/>
+            <stop offset="100%" stop-color="#ff85b3"/>
+          </linearGradient>
+        </defs>
+        <rect x="2" y="2" width="60" height="60" rx="12" fill="#181124" stroke="url(#gtavi-splash)" stroke-width="2.5"/>
+        <path d="M12 18h10l7 21 7-21h10L34 48H24L12 18zm36 0h8v30h-8V18z" fill="url(#gtavi-splash)"/>
+      </svg>
+      <span class="boot-splash-word">VCRR</span>
+    </div>
+  </div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

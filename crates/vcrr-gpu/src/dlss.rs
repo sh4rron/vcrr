@@ -205,6 +205,7 @@ fn asked_for() -> u64 {
 pub fn ask_upscaler(which: Option<u32>) {
     let which = which.filter(|w| matches!(*w, OWN | DLSS | FSR | DITTO | XESS | DLSS_RR)).unwrap_or(DEFAULT);
     let prev = ASKED_UPSCALER.swap(which, Relaxed);
+    crate::rr::ask(Some(which == DLSS_RR));
     if let Some(notice) = rr_toggle_notice(
         prev,
         which,
@@ -429,6 +430,7 @@ pub(crate) fn on() -> bool {
 pub fn resetting() {
     crate::slotfree::frame_reset();
     crate::gbuffer::clear();
+    crate::rr::release_guides();
     let asked = asked_for();
     let was = TAKEN.swap(asked, Relaxed);
     if was != asked {
@@ -1327,8 +1329,6 @@ struct Feature {
     /// without an exposure texture).
     auto_exposure: bool,
     preset: u32,
-    /// Persistent Ray Reconstruction camera matrices.
-    camera: Mutex<[[[f32; 4]; 4]; 2]>,
 }
 
 /// Only the dispatch following a successful evaluation can reproject from
@@ -1536,9 +1536,6 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
         xess,
         rr: upscaler == DLSS_RR,
     };
-    if ctx.rr {
-        crate::rrdecode::prepare();
-    }
     tracing::info!(
         upscaler = name(upscaler),
         flags = format_args!("{:#x}", ctx.flags),
@@ -1913,7 +1910,6 @@ fn make_feature(
         output,
         auto_exposure,
         preset,
-        camera: Mutex::new([[[0.0; 4]; 4]; 2]),
     })
 }
 
@@ -2211,7 +2207,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let dispatch = ctx.dispatches.fetch_add(1, Relaxed).wrapping_add(1);
     let mut code = FFX_ERROR;
     let mut ran = false;
-    let (title_depth, title_vectors) = (depth, vectors);
+    let (title_color, title_depth, title_vectors) = (color, depth, vectors);
     let planes: [f32; 2] = [read(desc, 0x19C), read(desc, 0x1A0)];
     let fov: f32 = read(desc, 0x1A4);
     let depth_inverted = ctx.flags & FFX_DEPTH_INVERTED != 0;
@@ -2240,37 +2236,37 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         list.mark_work();
         let raw = list.list.as_raw();
         let wanted_render = [ctx.max_render[0].max(render[0]), ctx.max_render[1].max(render[1])];
-        let rr_inputs = ctx.rr.then(|| rr_inputs(render, planes, fov, depth_inverted));
-        let rr_reason = rr_inputs.as_ref().and_then(|inputs| inputs.as_ref().err().copied());
-        let rr_inputs = rr_inputs.and_then(Result::ok);
-        let rr_targets = rr_inputs.as_ref().map(|(guides, _)| guides.targets.map(|t| input_resource(list, t)));
-        let guide_sizes = rr_targets.unwrap_or([None; 3]).map(|target| target.map(|target| {
-            // SAFETY: input_resource keeps the host texture alive for this list.
-            let desc = unsafe { target.GetDesc() };
-            [desc.Width, u64::from(desc.Height)]
-        }));
+        let guide_inputs = (ctx.rr && crate::rr::guides::on())
+            .then(|| Some((input_resource(list, title_depth)?.clone(), input_resource(list, title_vectors)?.clone())))
+            .flatten();
+        let guide_frame = guide_inputs.as_ref().map(|(depth, motion)| crate::rr::guides::Frame {
+            depth_title: title_depth as usize,
+            depth,
+            motion,
+            jitter,
+            motion_scale: scale,
+            reset,
+        });
+        let color_res = input_resource(list, title_color);
+        let gathered = if ctx.rr && !crate::rr::dlaa_fallback(render, upscale) {
+            crate::rr::gather(list, render, ctx.flags, color_res, guide_frame.as_ref())
+        } else {
+            None
+        };
+        let try_rr = gathered.is_some();
         let fail_rr = |why: &'static str, result: Option<u32>| {
             if !RR_BROKEN.swap(true, Relaxed) {
                 tracing::warn!(
                     active = ?render,
                     create = ?wanted_render,
                     output = ?upscale,
-                    guides = ?guide_sizes,
                     ngx = ?result.map(result_text),
                     "{}", rr_broke_message(why, rr_rt_blend_active())
                 );
             }
         };
-        let try_rr = rr_inputs.is_some() && crate::gbuffer::guides_cover(guide_sizes, render);
         if ctx.rr {
-            rr_fell_back(rr_reason.or_else(|| (!try_rr).then_some("a guide is missing or smaller than the scene")));
-        }
-        if rr_inputs.is_some() && !try_rr {
-            static SAID: AtomicBool = AtomicBool::new(false);
-            if !SAID.swap(true, Relaxed) {
-                tracing::warn!(active = ?render, create = ?wanted_render, output = ?upscale, guides = ?guide_sizes,
-                "DLSS Ray Reconstruction: a guide is missing or smaller than the scene; using Super Resolution");
-            }
+            rr_fell_back((!try_rr).then_some("waiting for G-buffer guides"));
         }
         crate::cardzones::own(list, "layer: upscaler (DLSS)");
         // Keep the reactive mask readable for both evaluations, then restore via RAII.
@@ -2350,35 +2346,21 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             }
             let feature = feature?;
             list.hold(Box::new(feature.clone()));
-            let guides = if rr {
-                let Some([Some(albedo), Some(normals), Some(specular)]) = rr_targets else { return None };
-                let (guides, camera) = rr_inputs.as_ref()?;
-                match crate::rrdecode::record(
-                    list,
-                    [albedo, normals, specular],
-                    guides.albedo_srgb,
-                    render,
-                    input_resource(list, title_depth),
-                    planes,
-                    depth_inverted,
-                    camera,
-                ) {
-                    Ok(outputs) => Some(outputs),
-                    Err(why) => {
-                        fail_rr(why, None);
-                        state.after_foreign(list);
-                        return None;
-                    }
-                }
+            let guides = if rr { gathered.as_ref() } else { None };
+            if rr && guides.is_none() {
+                return None;
+            }
+            let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
+            crate::cardzones::own(list, CARD_UPSCALING);
+            let skin = if rr && crate::rr::guides::skin_on() {
+                Some(crate::rr::guides::skin::take(list, render)
+                    .filter(|_| !crate::rr::guides::blink_off()))
             } else {
                 None
             };
-            let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
-            crate::cardzones::own(list, CARD_UPSCALING);
             let (result, reset) = {
                 let _held = lock();
                 if feature.history.skipped(dispatch) && !reset {
-                    // Said for the first few: a release build counts resets nowhere else.
                     static SAID: AtomicU64 = AtomicU64::new(0);
                     if SAID.fetch_add(1, Relaxed) < 3 {
                         tracing::info!(
@@ -2387,25 +2369,46 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                         );
                     }
                 }
-                let reset = feature.history.needs_reset(dispatch, reset);
-                if let (Some((outputs, has_hit)), Some((_, camera))) = (&guides, &rr_inputs) {
-                    let mut kept = feature.camera.lock().unwrap_or_else(|e| e.into_inner());
-                    *kept = *camera;
-                    bind_rr_guide_params(
-                        &map,
-                        [outputs.albedo.as_raw(), outputs.specular.as_raw(), outputs.normal_roughness.as_raw()],
-                        outputs.hit_distance.as_raw(),
-                        crate::rrhit::wanted(),
-                        *has_hit,
-                        &*kept,
-                    );
+                let eff_reset = reset || crate::rr::switching(rr);
+                let reset = feature.history.needs_reset(dispatch, eff_reset);
+                let mut rr_reactive = mask;
+                // NGX reads the matrix pointers during evaluate below.
+                let (wtv, vtc);
+                if let Some(guides) = guides {
+                    let matrices = crate::dlssfg::camera_matrices(planes, fov, depth_inverted);
+                    wtv = guides.view.map(|v| v.world_to_view)
+                        .or_else(|| matrices.map(|m| m[0]))
+                        .unwrap_or([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]);
+                    vtc = matrices
+                        .map(|m| m[1])
+                        .unwrap_or([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]);
+                    map.set_resource(c"DLSS.Input.DiffuseAlbedo", guides.albedo.as_raw());
+                    map.set_resource(c"DLSS.Input.SpecularAlbedo", guides.specular.as_raw());
+                    map.set_resource(c"GBuffer.Normals", guides.normals.as_raw());
+                    map.set_resource(c"GBuffer.Roughness", guides.roughness.as_ref().map_or(std::ptr::null_mut(), Interface::as_raw));
+                    map.set_resource(c"DLSSD.SpecularHitDistance", guides.hit.as_ref().map_or(std::ptr::null_mut(), Interface::as_raw));
+                    map.set_resource(c"GBuffer.SpecularMvec", guides.specular_mv.as_ref().map_or(std::ptr::null_mut(), Interface::as_raw));
+                    map.set_resource(c"DLSSD.ResponsivityMask", guides.responsivity.as_ref().map_or(std::ptr::null_mut(), Interface::as_raw));
+                    map.set_resource(c"DLSSD.ScreenSpaceSubsurfaceScatteringGuide", skin.as_ref().and_then(Option::as_ref).map_or(std::ptr::null_mut(), Interface::as_raw));
+                    let smudges = guides.smudges.as_ref();
+                    map.set_resource(c"DLSS.TransparencyLayer", smudges.map_or(std::ptr::null_mut(), |s| s.layer.as_raw()));
+                    map.set_resource(c"DLSS.TransparencyLayerMvecs", smudges.map_or(std::ptr::null_mut(), |s| s.motion.as_raw()));
+                    if crate::rr::guides::smudge_on() {
+                        map.set_u32(c"DLSS.TransparencyLayer.Subrect.Base.X", 0);
+                        map.set_u32(c"DLSS.TransparencyLayer.Subrect.Base.Y", 0);
+                        map.set_u32(c"DLSS.TransparencyLayerMvecs.Subrect.Base.X", 0);
+                        map.set_u32(c"DLSS.TransparencyLayerMvecs.Subrect.Base.Y", 0);
+                    }
+                    map.set_pointer(c"WorldToViewMatrix", wtv.as_ptr().cast());
+                    map.set_pointer(c"ViewToClipMatrix", vtc.as_ptr().cast());
+                    rr_reactive = rr_reactive.or_else(|| guides.reactive.as_ref().map(Interface::as_raw));
                 }
                 map.set_resource(c"Color", color);
                 map.set_resource(c"Output", out);
                 map.set_resource(c"Depth", depth);
                 map.set_resource(c"MotionVectors", vectors);
                 map.set_resource(c"ExposureTexture", exposure.unwrap_or(std::ptr::null_mut()));
-                map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", mask.unwrap_or(std::ptr::null_mut()));
+                map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", rr_reactive.unwrap_or(std::ptr::null_mut()));
                 map.set_f32(c"Jitter.Offset.X", jitter[0]);
                 map.set_f32(c"Jitter.Offset.Y", jitter[1]);
                 map.set_f32(c"MV.Scale.X", if scale[0] == 0.0 { 1.0 } else { scale[0] });
@@ -2424,6 +2427,15 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             };
             // Restore title recording state before a possible SR retry.
             state.after_foreign(list);
+            let rr_ok = rr && succeeded(result);
+            crate::rr::took(rr_ok);
+            if rr {
+                if succeeded(result) {
+                    crate::rr::eval_succeeded();
+                } else {
+                    crate::rr::eval_failed(result);
+                }
+            }
             if succeeded(result) {
                 Some((rr, reset))
             } else {
@@ -2517,34 +2529,6 @@ fn rr_broke_message(why: &'static str, blend_active: bool) -> String {
     }
 }
 
-fn rr_broke(why: &'static str) {
-    if !RR_BROKEN.swap(true, Relaxed) {
-        tracing::warn!("{}", rr_broke_message(why, rr_rt_blend_active()));
-    }
-}
-
-fn rr_inputs(
-    render: [u32; 2],
-    planes: [f32; 2],
-    fov: f32,
-    depth_inverted: bool,
-) -> Result<(crate::gbuffer::Guides, [[[f32; 4]; 4]; 2]), &'static str> {
-    if RR_BROKEN.load(Relaxed) {
-        return Err("a ray reconstruction call failed earlier in the run");
-    }
-    if crate::rrdecode::failed() {
-        rr_broke("the guide decode pass failed to compile");
-        return Err("a ray reconstruction call failed earlier in the run");
-    }
-    if !crate::rrdecode::ready() {
-        return Err("the guide decode pass is not compiled yet");
-    }
-    let guides = crate::gbuffer::guides(render)?;
-    let camera = crate::dlssfg::camera_matrices(planes, fov, depth_inverted)
-        .ok_or(RR_NO_CAMERA)?;
-    Ok((guides, camera))
-}
-
 fn evaluate_with_sr_fallback<T>(
     rr: bool,
     mut attempt: impl FnMut(bool) -> Option<T>,
@@ -2569,11 +2553,21 @@ fn bind_rr_guide_params(
     hit_distance_raw: *mut c_void,
     wanted: bool,
     has_hit: bool,
+    specular_mv_raw: *mut c_void,
+    skin_sss_raw: *mut c_void,
+    responsivity_raw: *mut c_void,
     camera: &[[[f32; 4]; 4]; 2],
 ) {
     map.set_resource(c"DLSS.Input.DiffuseAlbedo", guides[0]);
     map.set_resource(c"DLSS.Input.SpecularAlbedo", guides[1]);
     map.set_resource(c"GBuffer.Normals", guides[2]);
+    // Roughness is packed in GBuffer.Normals's alpha (RGBA16F); specular MV, skin SSS,
+    // and responsivity are populated when Fidelity v1.3.0 guides are active and cleared
+    // to null otherwise so stale bindings never persist on NGX's persistent map.
+    map.set_resource(c"GBuffer.Roughness", std::ptr::null_mut());
+    map.set_resource(c"GBuffer.SpecularMvec", specular_mv_raw);
+    map.set_resource(c"DLSSD.ResponsivityMask", responsivity_raw);
+    map.set_resource(c"DLSSD.ScreenSpaceSubsurfaceScatteringGuide", skin_sss_raw);
     let hit = if wanted && has_hit {
         hit_distance_raw
     } else {
@@ -2939,28 +2933,29 @@ mod rr_tests {
         let tex_c = 0x3000_3000usize as *mut c_void;
 
         // Frame 1: valid guide -> binds guides, camera matrices, and tex_a.
-        bind_rr_guide_params(&map, guides, tex_a, true, true, &camera);
+        let n = std::ptr::null_mut();
+        bind_rr_guide_params(&map, guides, tex_a, true, true, n, n, n, &camera);
         assert_eq!(fake.entries.get("DLSS.Input.DiffuseAlbedo").copied(), Some(guides[0] as usize));
         assert_eq!(fake.entries.get("DLSSD.SpecularHitDistance").copied(), Some(tex_a as usize));
         assert_eq!(fake.entries.get("WorldToViewMatrix").copied(), Some(camera[0].as_ptr() as usize));
 
         // Frame 2: failed snapshot -> MUST explicitly clear persistent map entry to null (not retain tex_a).
-        bind_rr_guide_params(&map, guides, tex_a, true, false, &camera);
+        bind_rr_guide_params(&map, guides, tex_a, true, false, n, n, n, &camera);
         assert_eq!(fake.entries.get("DLSSD.SpecularHitDistance").copied(), Some(0));
 
         // Frame 3: valid guide after recovery -> binds tex_b.
-        bind_rr_guide_params(&map, guides, tex_b, true, true, &camera);
+        bind_rr_guide_params(&map, guides, tex_b, true, true, n, n, n, &camera);
         assert_eq!(fake.entries.get("DLSSD.SpecularHitDistance").copied(), Some(tex_b as usize));
 
         // Frame 4: resize allocates new output tex_c, followed by failed snapshot -> clears to null.
-        bind_rr_guide_params(&map, guides, tex_c, true, true, &camera);
+        bind_rr_guide_params(&map, guides, tex_c, true, true, n, n, n, &camera);
         assert_eq!(fake.entries.get("DLSSD.SpecularHitDistance").copied(), Some(tex_c as usize));
-        bind_rr_guide_params(&map, guides, tex_c, true, false, &camera);
+        bind_rr_guide_params(&map, guides, tex_c, true, false, n, n, n, &camera);
         assert_eq!(fake.entries.get("DLSSD.SpecularHitDistance").copied(), Some(0));
 
         // Frame 5: wanted=false even with has_hit=true -> explicitly null.
-        bind_rr_guide_params(&map, guides, tex_c, true, true, &camera);
-        bind_rr_guide_params(&map, guides, tex_c, false, true, &camera);
+        bind_rr_guide_params(&map, guides, tex_c, true, true, n, n, n, &camera);
+        bind_rr_guide_params(&map, guides, tex_c, false, true, n, n, n, &camera);
         assert_eq!(fake.entries.get("DLSSD.SpecularHitDistance").copied(), Some(0));
     }
 
@@ -3074,4 +3069,12 @@ mod rr_tests {
             }
         }
     }
+}
+
+pub fn rr_available() -> bool {
+    !RR_BROKEN.load(Relaxed)
+}
+
+pub(crate) fn evaluated_count() -> u64 {
+    EVALUATED.load(Relaxed)
 }

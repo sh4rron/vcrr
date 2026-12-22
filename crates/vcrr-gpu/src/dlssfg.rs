@@ -532,6 +532,44 @@ pub fn set_camera_source(source: fn() -> Option<Camera>) {
     let _ = CAMERA_SOURCE.set(source);
 }
 
+/// Returns the camera's world-space forward unit vector from `CAMERA_SOURCE`,
+/// if available and valid (used by `crate::flashlight` to distinguish the
+/// player's aimed flashlight from nearby world spotlights sharing `0x4001`).
+pub(crate) fn current_camera_forward() -> Option<[f32; 3]> {
+    let cam = CAMERA_SOURCE.get()?()?;
+    let fwd = [-cam.matrix[2][0], -cam.matrix[2][1], -cam.matrix[2][2]];
+    let len_sq = fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2];
+    if fwd.iter().all(|v| v.is_finite()) && (len_sq - 1.0).abs() < 0.05 {
+        Some(fwd)
+    } else {
+        None
+    }
+}
+
+/// Returns the latest live `world_to_view` matrix from `CAMERA_SOURCE`.
+#[allow(dead_code)]
+pub(crate) fn current_camera_world_to_view() -> Option<[[f32; 4]; 4]> {
+    let cam = CAMERA_SOURCE.get()?()?;
+    let m = cam.matrix;
+    let axis = |i: usize| [f64::from(m[i][0]), f64::from(m[i][1]), f64::from(m[i][2])];
+    let (right, up, back, at) = (axis(0), axis(1), axis(2), axis(3));
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    if ![right, up, back, at].iter().flatten().all(|v| v.is_finite()) {
+        return None;
+    }
+    let unit = |a: [f64; 3]| (dot(a, a) - 1.0).abs() < 0.02;
+    let square = |a: [f64; 3], b: [f64; 3]| dot(a, b).abs() < 0.02;
+    if !(unit(right) && unit(up) && unit(back) && square(right, up) && square(up, back) && square(back, right)) {
+        return None;
+    }
+    Some([
+        [right[0] as f32, up[0] as f32, back[0] as f32, 0.0],
+        [right[1] as f32, up[1] as f32, back[1] as f32, 0.0],
+        [right[2] as f32, up[2] as f32, back[2] as f32, 0.0],
+        [-dot(at, right) as f32, -dot(at, up) as f32, -dot(at, back) as f32, 1.0],
+    ])
+}
+
 /// Asks each generator whether it is there, and keeps the answers for
 /// [`offered`]: NGX, once [`crate::dlss::prepare`] made it ready, and AMD's
 /// runtime, once [`crate::ffx::prepare`] loaded it. The lines to print:

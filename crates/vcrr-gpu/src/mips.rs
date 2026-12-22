@@ -2294,7 +2294,7 @@ fn kept_limit(target: u64, cap: Option<u64>, large_card: bool, dedicated: u64) -
         } else if dedicated != 0 && dedicated < crate::heaps::TINY_CARD {
             TINY_CARD_KEPT_LIMIT
         } else {
-            (target / 24).clamp(128 << 20, 512 << 20)
+            (target / 10).clamp(256 << 20, 768 << 20)
         }
     })
 }
@@ -2435,8 +2435,7 @@ pub(crate) fn kept_bytes() -> u64 {
 pub(crate) fn trim_if_needed() {
     crate::keptagain::second();
     compaction_line();
-    let tight = crate::cardmem::figures().is_some_and(|f| f.used.saturating_add(f.reserve()) >= f.target());
-    if !tight {
+    if !crate::cardmem::tight_now() {
         return;
     }
     with_mips(|m| {
