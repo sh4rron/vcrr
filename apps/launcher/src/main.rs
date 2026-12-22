@@ -379,7 +379,7 @@ fn init(app: State<'_, Arc<App>>) -> Init {
         options,
         option_problems,
         hw: app.hw.clone(),
-        recommended: presets::recommended(app.hw.vram_gb, app.hw.laptop, app.hw.display),
+        recommended: presets::recommended(app.hw.vram_gb),
         presets: presets::all_for_display(app.hw.display, app.hw.vram_gb),
         resolutions: &options::RESOLUTIONS,
         vcrr_found: app.places.vcrr.is_some(),
