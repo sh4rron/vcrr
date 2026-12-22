@@ -47,8 +47,9 @@ after numbers.
 
 ## Where it stands
 
-**v0.5.0: 35 fps++ on Series X at 1440p (DLSS Quality, no frame generation) on an RTX 4060 Laptop, now with long-session VRAM stability, upgraded DLSS Ray Reconstruction guides, and full launcher controls.** Highlights across v0.4.0 to v0.5.0:
+**v0.5.0: DLSS Ray Reconstruction rebuilt for cards from 8 GB up, PS5 Pro as the main preset, and long-session VRAM stability.** On an RTX 4060 Laptop (8 GB) the PS5 Pro preset renders about 26 fps at 1440p with Ray Reconstruction on and no frame generation. Highlights across v0.4.0 to v0.5.0:
 
+- **Ray Reconstruction rebuilt (v0.5.0):** the game's own reflection filters are switched off and Ray Reconstruction gets a real reflection ray for every pixel, with guides for water, glass, motion and hit distance.
 - **VRAM creep & heap reclamation overhaul (v0.5.0):** upgraded texture allocation to 5 size-segregated D3D12MA pools (tiny 4 KiB, medium, large, xlarge, RT/DS), enabled texture-heap compaction for all GPUs under 20 GB (including 12 GB and 16 GB cards), extended the WDDM spill guard to 4-16 GB GPUs with proactive trimming before WDDM spills or Streamline `out of VRAM` (code 39) warnings, and immediately release the idle DLSS SR instance when Ray Reconstruction activates (~150-300 MB saved).
 - **Upgraded DLSS Ray Reconstruction guide pipeline (v0.5.0):** added a dedicated compute guide pass (`VCRR_RR_GUIDES`, on by default) generating reprojected specular motion vectors (`GBuffer.SpecularMvec`), temporal disocclusion/normal/hit-distance responsivity masks (`DLSSD.ResponsivityMask`), and HDR emissive reactive masks for cleaner reflections and less ghosting.
 - **AMD Radeon RX 6000 / 7000 (RDNA 2/3) stability & fixes (v0.4.2-v0.5.0):** fixed the in-world `0x887A0006` GPU page fault (live-verified on RX 6600), fixed black NaN lighting patches on roads, sidewalks, and vehicles, added a persistent per-driver SEH compiler fault skip-list (`faulted-pipelines.txt`) so faulting AMD shaders are never retried across runs, and added an opt-in tiled alias pool override (`VCRR_ALIAS_TILED`).
@@ -88,6 +89,7 @@ renders (generated frames not counted):
 | **VCRR v0.2.1**, DLSS Quality, no frame generation | **28.8 to 29.3** | **27.0 to 27.3 fps** | **42.6 to 44.8 ms** |
 | **VCRR v0.3.0**, DLSS Quality, no frame generation | **30 fps++** | not measured yet | not measured yet |
 | **VCRR v0.4.0** (LLVM PGO + submit-ahead), Series X 1440p, DLSS Quality, no frame generation | **35 fps++** | 0.2 ms frame-to-frame delta | -8.5 to -9.0 ms vs baseline |
+| **VCRR v0.5.0**, PS5 Pro preset at 1440p, Ray Reconstruction (Performance), no frame generation | **about 26** | not measured yet | not measured yet |
 
 Run-to-run noise is about 1 fps. Every row ran with the monitor on a laptop port wired to the
 integrated GPU, so each frame was copied across to it, even with the laptop set to dGPU mode; on
