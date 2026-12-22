@@ -755,7 +755,9 @@ fn keep_apart(
 }
 
 /// The RGBA8 colour targets of the title's G-buffer (`crate::gbuffer`): it binds five of one size
-/// at once, so the RGBA8 render targets of the largest size there are five of. The title has no
+/// at once, so the RGBA8 render targets of every size there are five of, down to half the area of
+/// the largest: the pool holds a second set a few columns wider than the one the scene is drawn
+/// into (1728 beside 1712), and kept apart alone it left the real one shared. The title has no
 /// more use for them once the scene is lit and takes their memory for other textures; Ray
 /// Reconstruction reads its guides from them at the upscale, after that. With the reflections
 /// traced at full resolution those textures cover the guides, and every surface turned into a
@@ -771,8 +773,12 @@ fn guide_targets(descs: &[D3D12_RESOURCE_DESC]) -> Vec<bool> {
     for d in descs.iter().filter(|d| target(d)) {
         *sizes.entry((d.Width, d.Height)).or_default() += 1;
     }
-    let scene = sizes.into_iter().filter(|&(_, n)| n >= 5).map(|(size, _)| size).max_by_key(|&(w, h)| (w * u64::from(h), w));
-    descs.iter().map(|d| target(d) && scene == Some((d.Width, d.Height))).collect()
+    let area = |w: u64, h: u32| w * u64::from(h);
+    let largest = sizes.iter().filter(|&(_, &n)| n >= 5).map(|(&(w, h), _)| area(w, h)).max().unwrap_or(0);
+    let scene = |d: &D3D12_RESOURCE_DESC| {
+        sizes.get(&(d.Width, d.Height)).is_some_and(|&n| n >= 5) && area(d.Width, d.Height) * 2 >= largest
+    };
+    descs.iter().map(|d| target(d) && scene(d)).collect()
 }
 
 fn cross_format_hdr(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> bool {
@@ -1805,7 +1811,7 @@ mod tiled_tests {
     }
 
     #[test]
-    fn the_guide_targets_are_the_largest_set_of_five_rgba8_render_targets() {
+    fn the_guide_targets_are_the_scene_sized_sets_of_five_rgba8_render_targets() {
         let of = |format, flags, width, height| {
             let mut d = texture(format, flags);
             (d.Width, d.Height) = (width, height);
@@ -1825,6 +1831,11 @@ mod tiled_tests {
         let guides = guide_targets(&descs);
         assert!(guides[..5].iter().all(|&g| g) && guides[5..].iter().all(|&g| !g));
         assert!(guide_targets(&descs[1..5]).iter().all(|&g| !g), "four are not the G-buffer");
+        // A set a few columns wider beside it: the scene is drawn into the narrower one.
+        let n = descs.len();
+        descs.extend((0..6).map(|_| of(DXGI_FORMAT_R8G8B8A8_UNORM, rt, 1728, 960)));
+        let guides = guide_targets(&descs);
+        assert!(guides[..5].iter().chain(&guides[n..]).all(|&g| g) && guides[5..n].iter().all(|&g| !g));
     }
 
     #[test]
