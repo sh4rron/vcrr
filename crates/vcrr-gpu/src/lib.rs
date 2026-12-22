@@ -62,6 +62,7 @@ mod shows;
 pub mod tableslots;
 pub mod bvh;
 pub mod dlss;
+pub mod dlss5;
 pub mod dlssfg;
 mod present_queue;
 mod gbuffer;

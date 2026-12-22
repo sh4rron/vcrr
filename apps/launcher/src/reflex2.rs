@@ -84,16 +84,22 @@ pub fn refuse(name: &str, bytes: &[u8]) -> Option<&'static str> {
     if !name.eq_ignore_ascii_case(DLL) {
         return Some("reflex2-name");
     }
-    if bytes.len() < 0x400 || bytes.len() > 256 << 20 || &bytes[..2] != b"MZ" {
-        return Some("reflex2-not-dll");
+    not_nvidia(bytes, 256 << 20).map(|dll| if dll { "reflex2-not-nvidia" } else { "reflex2-not-dll" })
+}
+
+/// Whether `bytes` are not a Windows DLL (MZ, PE) of at most `most` bytes whose version information names
+/// NVIDIA: `Some(true)` for another maker's DLL, `Some(false)` for no DLL at all, none for NVIDIA's.
+pub fn not_nvidia(bytes: &[u8], most: usize) -> Option<bool> {
+    if bytes.len() < 0x400 || bytes.len() > most || &bytes[..2] != b"MZ" {
+        return Some(false);
     }
     let pe = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap_or_default()) as usize;
     if bytes.get(pe..pe + 4) != Some(b"PE\0\0") {
-        return Some("reflex2-not-dll");
+        return Some(false);
     }
     let nvidia: Vec<u8> = "NVIDIA Corporation".encode_utf16().flat_map(u16::to_le_bytes).collect();
     if !bytes.windows(nvidia.len()).any(|w| w == nvidia) {
-        return Some("reflex2-not-nvidia");
+        return Some(true);
     }
     None
 }

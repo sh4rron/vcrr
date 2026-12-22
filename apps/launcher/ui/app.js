@@ -787,6 +787,27 @@ async function renderQuick() {
     if (on) note.push(t(f && f.count !== 'off' ? 'q.r2.fg' : 'q.r2.d'));
     else if (!r2.installed) note.push(t('q.r2.how'));
   }
+  // DLSS 5 neural rendering (NVIDIA, RTX 50): the player adds NVIDIA's own nvngx_dlssnr.dll, then turns it on.
+  let d5 = null;
+  try { d5 = await invoke('dlss5_status'); } catch (e) { d5 = null; }
+  $('q-d5-row').classList.toggle('hidden', !(d5 && d5.nvidia));
+  if (d5 && d5.nvidia) {
+    const add = async () => {
+      try { if (await invoke('dlss5_add')) toast(t('q.d5.added')); } catch (e) { toast(errText(e)); }
+      renderQuick();
+    };
+    $('q-d5-add').classList.toggle('hidden', !d5.runs || d5.installed);
+    $('q-d5-add').onclick = add;
+    seg($('q-d5'), [['off', t('q.off')], ['on', t('q.on')]], d5.on ? 'on' : 'off', async v => {
+      if (v === 'on' && !d5.runs) { toast(t('q.d5.card')); renderQuick(); return; }
+      if (v === 'on' && !d5.installed) { add(); return; }
+      try { await invoke('dlss5_set', { on: v === 'on' }); } catch (e) { toast(errText(e)); }
+      renderQuick();
+    });
+    if (d5.on) note.push(t('q.d5.d'));
+    else if (!d5.runs) note.push(t('q.d5.card'));
+    else if (!d5.installed) note.push(t(d5.rtx40 ? 'q.d5.how40' : 'q.d5.how'));
+  }
   if (S.settings.preset) note.push(t('p.' + S.settings.preset + '.d'));
   $('q-note').textContent = note.filter(Boolean).join('\n');
 }

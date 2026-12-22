@@ -50,6 +50,8 @@ pub struct Settings {
     /// Enhanced Ray Reconstruction guides (`VCRR_RR_GUIDES`; on by default, `false` passes `0`).
     #[serde(default = "default_true")]
     pub rr_guides: bool,
+    /// DLSS 5 neural rendering (`VCRR_DLSS5=1`; experimental, off by default).
+    pub dlss5: bool,
     /// Optional custom folder for shader and pipeline caches (`VCRR_CACHE_DIR`); empty uses package `cache\`.
     pub cache_dir: String,
     /// The first-run setup was finished.
@@ -77,6 +79,7 @@ impl Default for Settings {
             core_placement: String::new(),
             ds_speaker: true,
             rr_guides: true,
+            dlss5: false,
             cache_dir: String::new(),
             wizard_done: false,
             vcrr_hash: None,

@@ -10,6 +10,7 @@
 
 mod checks;
 mod dll_search;
+mod dlss5;
 mod errors;
 mod fg;
 mod game;
@@ -184,6 +185,9 @@ impl App {
         }
         if !s.rr_guides {
             env.push(("VCRR_RR_GUIDES".into(), "0".into()));
+        }
+        if s.dlss5 && dlss5::installed(&self.places.bin) && dlss5::runs_on(self.hw.nvidia, hw::rtx_generation(&self.hw.gpu)) {
+            env.push(("VCRR_DLSS5".into(), "1".into()));
         }
         // Reflex 2: Apply writes `frame_warp = on`; the warp runs through NVIDIA's late warp in bin\reflex2.
         // Frame Warp disables Streamline, so never pass VCRR_FRAME_WARP while frame generation is enabled.
@@ -806,6 +810,36 @@ fn set_game_pref(app: State<'_, Arc<App>>, key: String, value: String) -> Res<Op
         return Ok(Some(read_game_prefs(&ini, &app.places.bin, app.hw.nvidia)));
     }
     Err("bad-option".into())
+}
+
+/// DLSS 5 neural rendering: whether its library is in place, whether it is on, and whether this card runs it.
+#[tauri::command]
+fn dlss5_status(app: State<'_, Arc<App>>) -> serde_json::Value {
+    let runs = dlss5::runs_on(app.hw.nvidia, hw::rtx_generation(&app.hw.gpu));
+    let installed = dlss5::installed(&app.places.bin);
+    json!({ "nvidia": app.hw.nvidia, "rtx40": hw::rtx_generation(&app.hw.gpu) == Some(4), "runs": runs, "installed": installed, "on": app.settings().dlss5 && installed && runs })
+}
+
+/// The player picks their `nvngx_dlssnr.dll`: checked, copied into bin\dlss5 and turned on. None where cancelled.
+#[tauri::command]
+async fn dlss5_add(handle: AppHandle, app: State<'_, Arc<App>>) -> Res<Option<serde_json::Value>> {
+    let Some(picked) = handle.dialog().file().add_filter(dlss5::DLL, &["dll"]).blocking_pick_file() else {
+        return Ok(None);
+    };
+    dlss5::add(&app.places.bin, &picked.into_path().map_err(err)?, hw::rtx_generation(&app.hw.gpu))?;
+    dlss5_set(app, true).map(Some)
+}
+
+/// Turns DLSS 5 on or off for the next Play (on only with the library in place).
+#[tauri::command]
+fn dlss5_set(app: State<'_, Arc<App>>, on: bool) -> Res<serde_json::Value> {
+    if on && !dlss5::installed(&app.places.bin) {
+        return Err("dlss5-missing".into());
+    }
+    let mut s = app.settings();
+    s.dlss5 = on;
+    app.store(s)?;
+    Ok(dlss5_status(app))
 }
 
 /// Reflex 2 Frame Warp: whether its library is in place, whether it is on, and whether this card can run it.
@@ -1554,6 +1588,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             init,
             last_run,
+            dlss5_status,
+            dlss5_add,
+            dlss5_set,
             reflex2_status,
             reflex2_add,
             reflex2_download,

@@ -508,7 +508,7 @@ const FFX_DEPTH_INVERTED: u32 = 1 << 3;
 const FFX_AUTO_EXPOSURE: u32 = 1 << 5;
 
 // NGX constants (`nvsdk_ngx_defs.h`).
-const NGX_VERSION_API: u32 = 0x15;
+pub(crate) const NGX_VERSION_API: u32 = 0x15;
 const NGX_ENGINE_CUSTOM: i32 = 0;
 const NGX_FEATURE_SUPER_SAMPLING: i32 = 1;
 const NGX_FEATURE_RAY_RECONSTRUCTION: i32 = 13;
@@ -985,7 +985,7 @@ fn load_core() -> Result<(usize, String), String> {
     Err(format!("no NGX core ({})", tried.join(", ")))
 }
 
-fn export(module: usize, name: &std::ffi::CStr) -> Result<usize, String> {
+pub(crate) fn export(module: usize, name: &std::ffi::CStr) -> Result<usize, String> {
     use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
     // SAFETY: a loaded module and a terminated name.
     match unsafe { GetProcAddress(module as _, name.as_ptr().cast()) } {
@@ -1181,9 +1181,10 @@ fn prepare_ngx() -> Result<String, String> {
     // The model's folder, searched after the program's own (or `dlss\` beside `vcrr.exe`).
     let model = model_folder();
     let latewarp = crate::framewarp::ngx_dir().map(|path| path.to_string_lossy().into_owned());
+    let dlss5 = crate::dlss5::ngx_dir().map(|path| path.to_string_lossy().into_owned());
     // Kept for the run: NGX may look in these folders after init returns.
     let paths: &'static [*const u16] = Box::leak(
-        model.iter().chain(&latewarp).map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr()).collect(),
+        model.iter().chain(&latewarp).chain(&dlss5).map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr()).collect(),
     );
     let log = std::env::var_os("VCRR_DLSS_LOG").is_some_and(|v| v == "1");
     let info: &'static CommonInfo = Box::leak(Box::new(CommonInfo {
@@ -1615,6 +1616,7 @@ fn unregister_live_context(ptr: usize) {
     if guard.is_empty() {
         crate::gbuffer::watch(false);
         crate::gbuffer::clear();
+        crate::dlss5::clear();
     }
 }
 
@@ -2520,6 +2522,24 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             RECONSTRUCTED.fetch_add(u64::from(rr), Relaxed);
             RESETS.fetch_add(u64::from(reset), Relaxed);
             code = FFX_OK;
+            if crate::dlss5::on() {
+                crate::dlss5::record(
+                    list,
+                    state,
+                    ngx,
+                    &crate::dlss5::Frame {
+                        output: out,
+                        depth,
+                        vectors,
+                        render,
+                        upscale,
+                        vectors_scale: scale,
+                        jitter,
+                        reset,
+                        depth_inverted,
+                    },
+                );
+            }
             crate::sharpen::record(list, state, out, ctx.flags & FFX_HDR != 0);
             // The frame's depth, motion vectors and camera, for the frame
             // generated at its present.
