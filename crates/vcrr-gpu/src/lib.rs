@@ -26,6 +26,7 @@ mod texheap;
 mod keptagain;
 mod ui_half;
 mod barriers;
+mod bgwork;
 mod byteviews;
 mod hairtables;
 mod pix;

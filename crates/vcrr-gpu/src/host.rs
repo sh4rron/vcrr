@@ -2561,6 +2561,9 @@ fn create() -> windows::core::Result<Host> {
                                 error = %e,
                                 "host device: SetBackgroundProcessingMode(DISABLE_BACKGROUND_WORK) refused (Windows Developer Mode required)"
                             );
+                            if native {
+                                crate::bgwork::confine();
+                            }
                         }
                     }
                 }
