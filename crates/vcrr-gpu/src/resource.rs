@@ -1482,6 +1482,8 @@ pub(crate) struct HostTexture {
     rest: Option<u32>,
     /// It lies in the alias pool's heap (`crate::poolheap::pooled`).
     pooled: bool,
+    /// It lies there in memory no other member shares (`crate::poolheap::alone`).
+    own_memory: bool,
     /// Title texture backed by an address in the render-target alias pool
     /// (`crate::regions::pool_range_of`), whether placed in a shared pool heap
     /// or committed with memory of its own (e.g., 16-32 GB GPUs with
@@ -2447,6 +2449,7 @@ impl HostTexture {
             shape: shape_of(&texture, &desc),
             view_bounds: (u32::from(desc.MipLevels).max(1), u32::from(desc.DepthOrArraySize).max(1)),
             pooled: crate::poolheap::pooled(&texture),
+            own_memory: crate::poolheap::alone(&texture),
             in_alias_pool: false,
             s3_upgraded_rtv: false,
             known_zero_at_birth: std::sync::atomic::AtomicBool::new(false),
@@ -2501,6 +2504,12 @@ impl HostTexture {
     /// other members' too.
     pub(crate) fn pooled(&self) -> bool {
         self.pooled
+    }
+
+    /// Whether its memory is other members' of the alias pool's heap too, so that what it holds
+    /// when the title takes it into use can be theirs.
+    pub(crate) fn shares_memory(&self) -> bool {
+        self.pooled && !self.own_memory
     }
 
     /// Whether this title texture belongs to the render-target alias pool
@@ -3427,6 +3436,7 @@ fn host_texture(
             };
             match (made, texture.take()) {
                 (Ok(()), Some(t)) if held(&t) => {
+                    crate::poolheap::mark_alone(&t, at);
                     pooled.set(true);
                     return Ok(Some(t));
                 }

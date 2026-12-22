@@ -1612,7 +1612,10 @@ impl Read {
                 let (made_flags, format, samples) = copy.discard_zero_props();
                 if should_zero_on_discard(
                     discard_zero_mode(),
-                    copy.pooled(),
+                    // One kept apart holds nothing of others', and is not given zeros: Ray
+                    // Reconstruction reads the G-buffer's at the upscale, after the title has
+                    // discarded them, and zeros there made a mirror of every surface.
+                    copy.shares_memory(),
                     copy.in_alias_pool(),
                     copy.clear_color().is_some(),
                     false,
@@ -2991,12 +2994,13 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
 
 /// Which textures receive zero-initialization when transitioned
 /// `LAYOUT_UNDEFINED -> SRV/UAV + DISCARD` (`VCRR_DISCARD_ZERO`):
-/// - `Auto` (default): `poolheap::pooled()` textures (`#5320`) plus committed
+/// - `Auto` (default): textures that share memory in the pool's heap
+///   (`HostTexture::shares_memory`, `#5320`) plus committed
 ///   alias-pool RTVs that carry an explicit `D3D12_CLEAR_VALUE` (fixing stale
 ///   frame N->N+1 water-wake / blood-decal RTV texels on 16-32 GB GPUs where
 ///   `VCRR_ALIAS_SHARE=0`, `#8`), while never zero-copying non-pooled UAV-only
 ///   volumetric/GI textures (which lack console CMASK fast-clear metadata).
-/// - `Pooled`: only `poolheap::pooled()` textures whose VRAM is shared (`#5320`).
+/// - `Pooled`: only the textures that share memory in the pool's heap (`#5320`).
 /// - `All`: every title texture (`rest().is_none()`, for diagnostics/A/B).
 /// - `Off`: disabled (`0`/`off`/`false`/`no`, for A/B testing).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -111,6 +111,8 @@ struct Place {
     offset: u64,
     desc: D3D12_RESOURCE_DESC,
     tiles: Option<TileMap>,
+    /// No other member shares its memory ([`alone`]).
+    alone: bool,
 }
 
 #[derive(Clone)]
@@ -318,6 +320,40 @@ pub(crate) fn pooled(resource: &ID3D12Resource) -> bool {
     // SAFETY: a plain query on a live object; no data is asked for, only its size.
     let asked = unsafe { resource.GetPrivateData(&KEY, &mut size, None) };
     held(&asked, size)
+}
+
+// {5B1C8D20-3E77-4C0A-8F46-9D2B6A71C3E5}
+const ALONE: windows::core::GUID = windows::core::GUID::from_u128(0x5b1c8d20_3e77_4c0a_8f46_9d2b6a71c3e5);
+
+/// Marks `resource`, just made in the pool's heap for the texture at `address`, where the layout
+/// gave it memory no other member shares ([`alone`]).
+pub(crate) fn mark_alone(resource: &ID3D12Resource, address: usize) {
+    let Some(range) = crate::regions::pool_range_of(address) else { return };
+    let placement = crate::regions::pool_placements();
+    let found = state().as_ref().is_some_and(|s| {
+        let layout = s.layouts.iter().find(|l| l.range == range && l.placement == placement);
+        layout.and_then(|l| l.places.get(&address)).is_some_and(|p| p.alone)
+    });
+    if found {
+        let mark = 1u8;
+        // SAFETY: a plain call on a live object, which copies the one byte. Refused, the texture
+        // is taken for one that shares its memory.
+        let _ = unsafe { resource.SetPrivateData(&ALONE, 1, Some((&raw const mark).cast())) };
+    }
+}
+
+/// Whether `resource` lies in the pool's heap in memory of its own: what it holds stays until the
+/// title writes it, as in a committed texture.
+pub(crate) fn alone(resource: &ID3D12Resource) -> bool {
+    let mut size = 0u32;
+    // SAFETY: a plain query on a live object; no data is asked for, only its size.
+    let asked = unsafe { resource.GetPrivateData(&ALONE, &mut size, None) };
+    held(&asked, size)
+}
+
+/// Which members share memory with no other.
+fn sharing_with_none(shares: &[Vec<bool>]) -> Vec<bool> {
+    shares.iter().map(|with| !with.contains(&true)).collect()
 }
 
 /// The address of the heap `resource` was made to hold ([`hold`]), if any:
@@ -1218,11 +1254,12 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         baseline_held >> 20,
         saved_mb,
     );
+    let alone = sharing_with_none(&shares);
     let places = ones
         .iter()
         .zip(tile_maps)
         .enumerate()
-        .map(|(i, (o, tiles))| (o.address, Place { heap: o.heap, offset: offsets[i], desc: o.desc, tiles }))
+        .map(|(i, (o, tiles))| (o.address, Place { heap: o.heap, offset: offsets[i], desc: o.desc, tiles, alone: alone[i] }))
         .collect();
     Ok(Layout { range, placement, heaps, places })
 }
@@ -1492,6 +1529,13 @@ pub(crate) fn report() {
 #[cfg(test)]
 mod tests {
     use super::{PAGE, allowed_overlap, pack_alias_heaps};
+
+    #[test]
+    fn a_member_kept_apart_is_alone_and_the_ones_it_shared_with_are_not() {
+        // 0 and 1 share, 2 was kept apart from both.
+        let shares = [vec![false, true, false], vec![true, false, false], vec![false; 3]];
+        assert_eq!(super::sharing_with_none(&shares), [false, false, true]);
+    }
 
     #[test]
     fn allowed_overlap_scales_common_console_bytes_to_host_size() {
