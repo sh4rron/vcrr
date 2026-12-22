@@ -17697,6 +17697,29 @@ impl Batch {
     }
 }
 
+/// Copies title memory into a list's upload memory while the list is recorded, read as a fill at
+/// the submission reads it: for a source the title writes again before then.
+pub(crate) fn fill_at_recording(dst: *mut u8, src: *const u8, len: usize) {
+    let src = crate::pieces::readable(src as u64, len as u64, crate::pieces::Reader::Fill) as *const u8;
+    let read = crate::safecopy::step();
+    copy_mapped(dst, src, len, false);
+    #[cfg(feature = "diagnostics")]
+    crate::safecopy::count_step(StepFrom::FillFootprint, read.how(), len);
+    drop(read);
+}
+
+#[test]
+fn a_fill_at_recording_keeps_the_rows_it_had_then() {
+    for len in [1, 31, 256, 4096, 8193] {
+        let mut source = vec![0x35u8; len];
+        let mut upload = vec![0xa5u8; len + 2];
+        fill_at_recording(upload[1..].as_mut_ptr(), source.as_ptr(), len);
+        source.fill(0x88);
+        assert_eq!((upload[0], upload[len + 1]), (0xa5, 0xa5));
+        assert!(upload[1..=len].iter().all(|&v| v == 0x35));
+    }
+}
+
 /// Copies title memory at submission. The ranges were checked against their
 /// resources when recorded, but the title may since have unmapped pages of
 /// them (tiled memory, page mappings), which read as zeros here; a title

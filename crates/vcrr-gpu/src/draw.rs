@@ -4843,6 +4843,17 @@ impl State {
         ready
     }
 
+    /// Notes the two textures of hair colours the hair resolve's table names (`crate::hairtables`).
+    fn note_hair_tables(&self) {
+        if let Some(&Root::Table(first)) = self.compute.first() {
+            crate::hairtables::note(crate::hairtables::VIEWS_AT.map(|at| {
+                let handle = first.checked_add(at)?;
+                self.heap_of(handle)?;
+                crate::descriptor::view(handle)
+            }));
+        }
+    }
+
     /// The bound heap holding `handle`.
     fn heap_of(&self, handle: u64) -> Option<&'static crate::descriptor::Heap> {
         self.heaps
@@ -6728,6 +6739,9 @@ impl State {
         if !p.compute {
             once!("dispatch: dropped, with a graphics pipeline");
             return;
+        }
+        if p.stages.first().is_some_and(|s| crate::hairtables::resolves(&s.shader.hash)) {
+            self.note_hair_tables();
         }
         let read_only = crate::perf_flags::store_provenance() && p.uber.is_none() && !p.stages.is_empty()
             && p.stages.iter().all(|s| s.translated().host.store_provenance.is_read_only());
@@ -10980,6 +10994,9 @@ impl State {
                 p.compute, p.mesh, self.topology
             ));
             return dropped(Reason::PipelineMismatch);
+        }
+        if kind == DISPATCH && p.stages.first().is_some_and(|s| crate::hairtables::resolves(&s.shader.hash)) {
+            self.note_hair_tables();
         }
         let len = u64::from(stride) * u64::from(max.max(1));
         let Some(args) = self.memo.find(arguments, len, Asker::Indirect).cloned() else {

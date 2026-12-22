@@ -27,6 +27,7 @@ mod keptagain;
 mod ui_half;
 mod barriers;
 mod byteviews;
+mod hairtables;
 mod pix;
 mod made;
 mod heaps;
