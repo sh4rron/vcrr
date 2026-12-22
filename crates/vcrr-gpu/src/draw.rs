@@ -11130,7 +11130,9 @@ impl State {
         } else {
             (false, false)
         };
-        crate::barriers::indirect_before(list, kind == DISPATCH, counter.is_some(), rt_before);
+        let culled = kind != DISPATCH
+            && p.stages.iter().any(|s| s.shader.stage == "pixel" && crate::barriers::culled_unordered(&s.shader.hash));
+        crate::barriers::indirect_before(list, kind == DISPATCH, counter.is_some(), rt_before, culled);
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached.
         if let Some((((param, dword), n_parts), signature)) = &parts {

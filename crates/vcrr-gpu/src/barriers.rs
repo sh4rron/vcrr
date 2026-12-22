@@ -2777,13 +2777,34 @@ pub(crate) fn rt_gather_order(hash: &str, traces: bool) -> (bool, bool) {
     rt_gather_barriers(hash, traces, vendor, device)
 }
 
-/// Emits vendor-gated global barriers ahead of `ExecuteIndirect`.
-/// No-op on NVIDIA.
-pub(crate) fn indirect_before(list: &HostList, is_dispatch: bool, has_count: bool, rt_before: bool) {
+/// The pixel program of the lit windows of distant buildings.
+const DISTANT_WINDOWS: &str = "a09dcf112c9345a7";
+
+/// The compute writes of a culling pass ahead of the draw it culled: of its arguments, and of what
+/// its shaders read.
+const CULLED: Global = Global {
+    sync: [SYNC_COMPUTE_SHADING, SYNC_EXECUTE_INDIRECT | SYNC_ALL_SHADING],
+    access: [ACCESS_UNORDERED_ACCESS, ACCESS_INDIRECT_ARGUMENT | ACCESS_SHADER_RESOURCE],
+};
+
+/// Whether an indirect draw of the pixel program `hash` needs [`CULLED`] ahead of it. The title's
+/// own barriers do not order the distant windows' culling before their draw: drawn from half
+/// written records, the windows of distant buildings flash at night, or stay white.
+pub(crate) fn culled_unordered(hash: &str) -> bool {
+    hash == DISTANT_WINDOWS
+}
+
+/// Emits the global barriers ahead of `ExecuteIndirect`: those of `rt_before` and `culled`
+/// ([`culled_unordered`]) on every card, and the indirect guard on AMD's.
+pub(crate) fn indirect_before(list: &HostList, is_dispatch: bool, has_count: bool, rt_before: bool, culled: bool) {
     if rt_before {
         flush(list);
         list.mark_work();
         record(&list.list7, &[FULL], &[]);
+    } else if culled {
+        flush(list);
+        list.mark_work();
+        record(&list.list7, &[CULLED], &[]);
     } else if should_guard_indirect(crate::host::host_is_amd(), is_dispatch, has_count, false) {
         flush(list);
         list.mark_work();
@@ -6417,6 +6438,17 @@ mod tests {
         assert_eq!(rt_gather_barriers(IRRADIANCE_GATHER_WITH_FAR, true, 0x10de, 0x28e0), (false, false));
         assert_eq!(rt_gather_barriers(PRIMARY_GATHER_WITH_FAR, false, 0x1002, 0x73bf), (false, false));
         assert_eq!(rt_gather_barriers("deadbeefdeadbeef", true, 0x1002, 0x73bf), (false, false));
+    }
+
+    #[test]
+    fn only_the_distant_windows_wait_for_their_culling() {
+        assert!(culled_unordered("a09dcf112c9345a7"));
+        assert!(!culled_unordered("a09dcf112c9345a6"));
+        assert!(!culled_unordered(""));
+        assert!(global_legal(&CULLED));
+        assert_eq!(CULLED.access[0], ACCESS_UNORDERED_ACCESS);
+        assert_ne!(CULLED.access[1] & ACCESS_INDIRECT_ARGUMENT, 0);
+        assert_ne!(CULLED.sync[1] & SYNC_EXECUTE_INDIRECT, 0);
     }
 
     #[test]
