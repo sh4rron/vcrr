@@ -1,4 +1,4 @@
-//! Raw reflections for Ray Reconstruction (`VCRR_RR_RAW`, on by default where Ray
+//! Raw reflections for Ray Reconstruction (`VCRR_RR_RAW`, on by default on a card with room for a ray a pixel, where Ray
 //! Reconstruction runs from the start). With the title's own reflection filters patched out
 //! before it runs (`apps/vcrr` `run.rs`), its reflection programs keep every ray they trace and
 //! its resolves store each pixel's own sample (`vcrr_shader::emit::rr_raw`); Ray Reconstruction

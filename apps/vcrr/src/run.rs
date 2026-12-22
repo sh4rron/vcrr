@@ -623,7 +623,7 @@ fn dlss(hash: &str, image: &vcrr_loader::LoadedImage) -> Result<()> {
     Ok(())
 }
 
-/// Raw reflections for Ray Reconstruction (`VCRR_RR_RAW`, on by default; `0` keeps the title's
+/// Raw reflections for Ray Reconstruction (`VCRR_RR_RAW`; `0` keeps the title's
 /// reflection filters): on only where Ray Reconstruction runs from the start (`rr_at_start`)
 /// and every site of this build is as expected, since a title patched in part would trace for
 /// filters that are gone or filter rays that are not there. The translator and the host's
@@ -631,6 +631,14 @@ fn dlss(hash: &str, image: &vcrr_loader::LoadedImage) -> Result<()> {
 fn raw_reflections(hash: &str, base: usize, rr_at_start: bool) {
     let on = raw_reflections_patched(hash, base, rr_at_start);
     vcrr_shader::emit::set_rr_raw(on);
+}
+
+/// Whether the raw reflections run: with a ray for every pixel, or asked for (`VCRR_RR_RAW=1`).
+/// With one ray for four pixels the title's plain resolve, which would hand on each pixel's own
+/// sample, never runs: what is left is new ray numbers each frame with the title's history off,
+/// and trees reflected in water flickered twice as much as with its filters.
+fn raw_reflections_on(full_grid: bool, asked: Option<&str>) -> bool {
+    full_grid || asked.is_some_and(|v| v.trim() == "1")
 }
 
 fn raw_reflections_patched(hash: &str, base: usize, rr_at_start: bool) -> bool {
@@ -650,6 +658,10 @@ fn raw_reflections_patched(hash: &str, base: usize, rr_at_start: bool) -> bool {
         return false;
     }
     let full_grid = vcrr_gpu::rrraw::choose_grid();
+    if !raw_reflections_on(full_grid, std::env::var("VCRR_RR_RAW").ok().as_deref()) {
+        println!("dlss           raw reflections: left off, the card has no room for a ray a pixel; Ray Reconstruction takes the title's filtered reflections");
+        return false;
+    }
     let sites: Vec<_> = build.raw_reflections.iter().filter(|p| full_grid || !p.full_grid()).collect();
     for p in &sites {
         // SAFETY: checked `expect` bytes inside the mapped title image before its threads start.
@@ -1124,5 +1136,18 @@ fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) -> Option<QuietTitleWa
             eprintln!("VCRR_TITLE_WATCHDOG=0: the title's watchdog could not be told to quit: {error}");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod raw_reflection_tests {
+    use super::raw_reflections_on;
+
+    #[test]
+    fn raw_reflections_need_a_ray_a_pixel_or_to_be_asked_for() {
+        assert!(raw_reflections_on(true, None));
+        assert!(!raw_reflections_on(false, None), "water flickers with one ray for four pixels");
+        assert!(!raw_reflections_on(false, Some("")));
+        assert!(raw_reflections_on(false, Some(" 1 ")));
     }
 }
