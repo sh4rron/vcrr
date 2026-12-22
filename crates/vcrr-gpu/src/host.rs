@@ -20382,6 +20382,9 @@ mod meter_tests {
     /// finds a second gone by, and `since_logged` since the last logged line.
     fn second(meter: &mut Meter, hwnd: HWND, frames: u32, since_logged: Duration) {
         for _ in 1..frames {
+            // On a busy PC these frames can take a real second: it must not end one here.
+            meter.since = std::time::Instant::now();
+            meter.logged = meter.since;
             meter.frame(hwnd);
         }
         let now = std::time::Instant::now();
@@ -20631,6 +20634,18 @@ mod meter_tests {
 
     #[test]
     fn counters_taken_by_logged_lines_are_per_frame_since_the_last_line() {
+        // In a process of its own: tests beside it make host objects that these counters count.
+        const CHILD: &str = "VCRR_TEST_METER_COUNTERS";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "host::meter_tests::counters_taken_by_logged_lines_are_per_frame_since_the_last_line"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
         let _serial = serial();
         let lines = Arc::new(Mutex::new(Vec::new()));
         tracing::subscriber::with_default(Lines(lines.clone(), tracing::Level::DEBUG), || {

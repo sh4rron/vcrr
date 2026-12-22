@@ -10064,8 +10064,12 @@ mod live_parts_tests {
         // Discarded recording cancels its own REFITS + pending tokens while preserving newer owners.
         let rec1 = super::alloc_record_id();
         let rec2 = super::alloc_record_id();
-        super::refit_note(0xF100, Some(super::Refit { count: 1, flags: 1, gpu: 0xAA, updates: 0, record_id: rec1 }));
-        super::refit_note(0xF200, Some(super::Refit { count: 1, flags: 1, gpu: 0xBB, updates: 0, record_id: rec2 }));
+        // Put in directly: `refit_note` keeps nothing where refits are off, the default on Windows.
+        let note = |dest, refit| {
+            super::REFITS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(dest, refit);
+        };
+        note(0xF100, super::Refit { count: 1, flags: 1, gpu: 0xAA, updates: 0, record_id: rec1 });
+        note(0xF200, super::Refit { count: 1, flags: 1, gpu: 0xBB, updates: 0, record_id: rec2 });
         let (tok_d1, tok_d2) = {
             let mut s = super::heap_slots();
             let s = s.get_or_insert_with(Slots::default);
@@ -10096,7 +10100,7 @@ mod live_parts_tests {
             assert!(!s.take_pending(0xF100, tok_d1), "discarded pending token must be cancelled");
             assert!(s.take_pending(0xF200, tok_d2), "unrelated pending token must survive");
         }
-        super::refit_note(0xF200, None);
+        super::REFITS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|m| m.remove(&0xF200));
 
         hs.register_handle(0x1111, 0xA000, None);
         let old_tok = hs.by_handle[&0x1111].1;

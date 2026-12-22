@@ -4749,7 +4749,8 @@ mod tests {
                     .env(CHILD, mode)
                     .env("VCRR_KEEP_DRAWN_PIPELINES", "0")
                     .env("VCRR_PRELOAD", if mode == "preload" { "1" } else { "0 " })
-                    .env_remove("VCRR_KEEP_LASTING_PIPELINES")
+                    // Asked for: the default is on only for a PC with more than 32 GiB.
+                    .env("VCRR_KEEP_LASTING_PIPELINES", "1")
                     .env_remove("VCRR_SHADOW_WAIT")
                     .env_remove("VCRR_CULL_FIRST");
                 if mode == "off" {
