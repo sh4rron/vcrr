@@ -1,6 +1,6 @@
-# Contributing to vcrr
+# Contributing to VCRR
 
-Thank you for helping improve `vcrr`! Because this project moves fast across Windows NVIDIA, Windows AMD, and Linux/Proton, please follow these guidelines so maintainers can review and merge your work quickly and safely.
+Thank you for helping improve VCRR! Because this project moves fast across Windows NVIDIA, Windows AMD, and Linux/Proton, please follow these guidelines so maintainers can review and merge your work quickly and safely.
 
 ## Pull Request Rules
 1. **Keep PRs small and focused.** One PR = one bug fix, optimization, or feature. Large multi-feature PRs are hard to bisect and will be asked to split.

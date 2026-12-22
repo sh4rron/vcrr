@@ -1,3 +1,4 @@
+# The same environment as devenv.nix, for plain nix.
 # The linux/ scripts evaluate this flake from a copy that holds only the files in
 # VCRR_NIX_FLAKE_FILES (linux/common.sh): add any other file read here to that
 # list, and do not use `self` or a directory of the checkout.
