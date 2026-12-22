@@ -85,7 +85,8 @@ use windows::Win32::Graphics::Direct3D12::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R11G11B10_FLOAT,
-    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
+    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16G16_TYPELESS,
+    DXGI_FORMAT_R32G32_TYPELESS, DXGI_FORMAT_R32G32_UINT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R32_UINT,
 };
 
 const PAGE: usize = 64 << 10;
@@ -761,7 +762,10 @@ fn keep_apart(
 /// more use for them once the scene is lit and takes their memory for other textures; Ray
 /// Reconstruction reads its guides from them at the upscale, after that. With the reflections
 /// traced at full resolution those textures cover the guides, and every surface turned into a
-/// mirror.
+/// mirror. The same goes for what the water and glass guides read then (`crate::rrwater`,
+/// `crate::rrglass`), the water's depth, the rays' distances and words and the glass layer: every
+/// writable texture of the scene's size in their formats. Overwritten, they put a water surface
+/// over the whole picture.
 fn guide_targets(descs: &[D3D12_RESOURCE_DESC]) -> Vec<bool> {
     let target = |d: &D3D12_RESOURCE_DESC| {
         d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
@@ -778,7 +782,23 @@ fn guide_targets(descs: &[D3D12_RESOURCE_DESC]) -> Vec<bool> {
     let scene = |d: &D3D12_RESOURCE_DESC| {
         sizes.get(&(d.Width, d.Height)).is_some_and(|&n| n >= 5) && area(d.Width, d.Height) * 2 >= largest
     };
-    descs.iter().map(|d| target(d) && scene(d)).collect()
+    let writable = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+    let of_a_surface = |d: &D3D12_RESOURCE_DESC| {
+        d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+            && (d.Flags & writable).0 != 0
+            && matches!(
+                d.Format,
+                DXGI_FORMAT_R32_TYPELESS
+                    | DXGI_FORMAT_R32_FLOAT
+                    | DXGI_FORMAT_R32_UINT
+                    | DXGI_FORMAT_D32_FLOAT
+                    | DXGI_FORMAT_R16G16_FLOAT
+                    | DXGI_FORMAT_R16G16_TYPELESS
+                    | DXGI_FORMAT_R32G32_UINT
+                    | DXGI_FORMAT_R32G32_TYPELESS
+            )
+    };
+    descs.iter().map(|d| scene(d) && (target(d) || of_a_surface(d))).collect()
 }
 
 fn cross_format_hdr(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> bool {
@@ -1085,7 +1105,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
                 shares[j][i] = false;
             }
         }
-        tracing::info!(count, mb = bytes >> 20, "alias pool: the G-buffer's targets kept apart for Ray Reconstruction");
+        tracing::info!(count, mb = bytes >> 20, "alias pool: what Ray Reconstruction's guides are read from kept apart");
     }
     let mut isolated = isolate(&descs, &sizes, &pages_of, &covered, &mut shares);
     // Alias-pool overlap guard: two alias-pool members
@@ -1831,6 +1851,21 @@ mod tiled_tests {
         let guides = guide_targets(&descs);
         assert!(guides[..5].iter().all(|&g| g) && guides[5..].iter().all(|&g| !g));
         assert!(guide_targets(&descs[1..5]).iter().all(|&g| !g), "four are not the G-buffer");
+        // What the water and glass guides read: of the scene's size only, and only what is written.
+        let uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        let late = [
+            (DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL),
+            (DXGI_FORMAT_R16G16_FLOAT, uav),
+            (DXGI_FORMAT_R32_UINT, uav),
+            (DXGI_FORMAT_R32G32_UINT, uav),
+        ];
+        let mut with = descs.clone();
+        with.extend(late.map(|(format, flags)| of(format, flags, 1712, 960)));
+        assert!(guide_targets(&with)[descs.len()..].iter().all(|&g| g));
+        let mut other = descs.clone();
+        other.extend(late.map(|(format, flags)| of(format, flags, 856, 480)));
+        other.push(of(DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_NONE, 1712, 960));
+        assert!(guide_targets(&other)[descs.len()..].iter().all(|&g| !g));
         // A set a few columns wider beside it: the scene is drawn into the narrower one.
         let n = descs.len();
         descs.extend((0..6).map(|_| of(DXGI_FORMAT_R8G8B8A8_UNORM, rt, 1728, 960)));
