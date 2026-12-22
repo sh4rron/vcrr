@@ -767,6 +767,14 @@ fn isolate(
     keep_apart(descs, sizes, shares, |i, j| !fully_overlapping(&cover(i), &cover(j)))
 }
 
+/// The textures of one page. Each is given memory of its own: sharing saves next to nothing, and
+/// costs a clear at every discard. The title takes two of these, the lighting's tiles (14x8 at
+/// 1712x960), into use by a discard into the layout shaders read and reads what it wrote before:
+/// given zeros there, every tile was lit wrong, a blue haze over the scene with the leaves gone.
+fn small_textures(descs: &[D3D12_RESOURCE_DESC], sizes: &[u64]) -> Vec<bool> {
+    descs.iter().zip(sizes).map(|(d, &size)| d.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER && size <= PAGE as u64).collect()
+}
+
 fn keep_apart(
     descs: &[D3D12_RESOURCE_DESC],
     sizes: &[u64],
@@ -1143,6 +1151,16 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         }
         tracing::info!(count, mb = bytes >> 20, "alias pool: what Ray Reconstruction's guides are read from kept apart");
     }
+    let small = small_textures(&descs, &sizes);
+    let mut count = 0usize;
+    for i in (0..ones.len()).filter(|&i| small[i]) {
+        count += 1;
+        for j in 0..ones.len() {
+            shares[i][j] = false;
+            shares[j][i] = false;
+        }
+    }
+    tracing::info!(count, kb = (count * PAGE) >> 10, "alias pool: textures of one page kept apart");
     let mut isolated = isolate(&descs, &sizes, &pages_of, &covered, &mut shares);
     // Alias-pool overlap guard: two alias-pool members
     // that share a console physical page usually overlap on only part of their bytes,
@@ -1529,6 +1547,22 @@ pub(crate) fn report() {
 #[cfg(test)]
 mod tests {
     use super::{PAGE, allowed_overlap, pack_alias_heaps};
+
+    #[test]
+    fn textures_of_one_page_get_memory_of_their_own() {
+        use super::*;
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8_UINT, DXGI_FORMAT_UNKNOWN};
+        let of = |dimension, format| D3D12_RESOURCE_DESC { Dimension: dimension, Format: format, ..Default::default() };
+        let page = PAGE as u64;
+        // The lighting's tiles in both formats, a texture of two pages, and a buffer of one.
+        let descs = [
+            of(D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R32_UINT),
+            of(D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8_UINT),
+            of(D3D12_RESOURCE_DIMENSION_TEXTURE2D, DXGI_FORMAT_R32_UINT),
+            of(D3D12_RESOURCE_DIMENSION_BUFFER, DXGI_FORMAT_UNKNOWN),
+        ];
+        assert_eq!(small_textures(&descs, &[page, page, 2 * page, page]), [true, true, false, false]);
+    }
 
     #[test]
     fn a_member_kept_apart_is_alone_and_the_ones_it_shared_with_are_not() {
