@@ -339,6 +339,9 @@ fn open_with<T>(
             match found {
                 Some(p) => Ok(p),
                 None => {
+                    // Read (and logged) now: the thread may give this allocator back as it ends,
+                    // where the log's own thread local can be gone and a line ends the process.
+                    allocator_recycle_on();
                     let home = allocator_affine_on()
                         .then(|| taken.home.get_or_insert_with(|| Arc::new(Home::new())).clone());
                     let p = take(kind, true, home.as_ref())?;
@@ -501,6 +504,35 @@ pub(crate) fn log(frames: f64) {
 
 #[cfg(test)]
 mod tests {
+    /// The first allocator given back by a thread that ends: nothing may log there.
+    #[test]
+    fn a_thread_that_ends_with_the_first_allocator_leaves_the_process_alive() {
+        const CHILD: &str = "VCRR_TEST_ALLOCATOR_THREAD_END";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "allocators::tests::a_thread_that_ends_with_the_first_allocator_leaves_the_process_alive"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        vcrr_core::logging::init();
+        let Some(gpu) = crate::host::host() else {
+            eprintln!("skip: no D3D12 adapter available");
+            return;
+        };
+        std::thread::spawn(|| {
+            let list = gpu.new_list().expect("host command list");
+            // After the allocators' thread local, so the log's goes first as the thread ends.
+            tracing::info!("a line of this thread");
+            drop(list);
+        })
+        .join()
+        .unwrap();
+    }
+
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
