@@ -49,6 +49,7 @@ use std::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::LUID;
 use windows::Win32::Graphics::Direct3D12::*;
@@ -1206,7 +1207,42 @@ struct State {
     /// Forces `sl::Constants::reset = TRUE` on the next valid tagged frame (set after any
     /// untagged / grace-held frame so Streamline never interpolates across a cut or menu).
     force_reset: bool,
+    /// When the last tagged frame came, and the pace of those before it.
+    last_tagged: Option<Instant>,
+    pace: Pace,
     recent: crate::pacing::transitions::Recent,
+}
+
+/// The pace of the frames frame generation is given. Across a hitch the scene has moved too far
+/// for a frame between its two sides: one made there smears whatever moved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Pace {
+    usual: Option<Duration>,
+    hitches: u8,
+}
+
+impl Pace {
+    /// Hitches in a row that are taken for the new pace, so that a slow scene is not one long
+    /// hitch without generated frames.
+    const NEW_PACE: u8 = 4;
+
+    /// Whether the frame `interval` after the one before follows a hitch: over three times the
+    /// usual interval, or over 100 ms and half as long again as usual.
+    fn hitch(&mut self, interval: Duration) -> bool {
+        let Some(usual) = self.usual else {
+            self.usual = (!interval.is_zero()).then_some(interval);
+            return false;
+        };
+        if interval > usual * 3 || (interval > Duration::from_millis(100) && interval > usual * 3 / 2) {
+            self.hitches += 1;
+            if self.hitches == Self::NEW_PACE {
+                *self = Pace { usual: Some(interval), hitches: 0 };
+            }
+            return true;
+        }
+        *self = Pace { usual: Some((usual * 7 + interval) / 8), hitches: 0 };
+        false
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1368,7 +1404,10 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2], shown: &ID3D12Resource,
         output: size,
         picture: picture_in(crate::planes::aspect_viewport(size), size),
     });
-    let reset_needed = state.force_reset || previous_sizes != sizes;
+    let now = Instant::now();
+    let hitch = inputs.is_some()
+        && state.last_tagged.is_some_and(|at| state.pace.hitch(now.saturating_duration_since(at)));
+    let reset_needed = state.force_reset || previous_sizes != sizes || hitch;
     let tagged = inputs.as_ref().zip(sizes).is_some_and(|(f, sizes)| {
         let constants = f.constants(reset_needed);
         // SAFETY: constants for this frame and viewport.
@@ -1433,7 +1472,9 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2], shown: &ID3D12Resource,
     }
     if tagged {
         state.force_reset = false;
+        state.last_tagged = Some(now);
     } else {
+        state.last_tagged = None;
         state.previous_sizes = None;
         state.force_reset = true;
     }
@@ -1871,6 +1912,25 @@ pub(crate) fn line(frames: f64) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_hitch_resets_the_history_and_a_slow_scene_does_not() {
+        let ms = Duration::from_millis;
+        let mut pace = Pace::default();
+        assert!(!pace.hitch(ms(0)) && pace.usual.is_none());
+        assert!(!pace.hitch(ms(40)) && !pace.hitch(ms(40)));
+        assert!(!pace.hitch(ms(90)), "a long frame is not yet a hitch");
+        assert!(pace.hitch(ms(200)));
+        assert!(!pace.hitch(ms(40)), "the frame after it is of the usual pace");
+        // Fast frames: three times the usual interval is one, well under 100 ms.
+        let mut fast = Pace { usual: Some(ms(16)), hitches: 0 };
+        assert!(!fast.hitch(ms(48)));
+        assert!(Pace { usual: Some(ms(16)), hitches: 0 }.hitch(ms(49)));
+        // From 25 to 8 fps and staying there: the new pace after four.
+        let mut slow = Pace { usual: Some(ms(40)), hitches: 0 };
+        let hitches = (0..20).filter(|_| slow.hitch(ms(125))).count();
+        assert_eq!(hitches, usize::from(Pace::NEW_PACE));
+    }
 
     #[test]
     fn picture_change_at_the_same_backbuffer_size_requires_a_reset() {
