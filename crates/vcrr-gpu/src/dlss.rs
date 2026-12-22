@@ -2369,6 +2369,28 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                     camera,
                 ) {
                     Ok((outputs, has_hit, has_reactive)) => {
+                        // The water and glass surfaces over what the G-buffer holds behind them
+                        // (`crate::rrwater`, `crate::rrglass`).
+                        if let Some(d) = depth_res.filter(|_| depth_inverted)
+                            // SAFETY: a live texture's description.
+                            && let Some(format) = crate::rrdecode::depth_view_format(unsafe { d.GetDesc() }.Format)
+                        {
+                            let guides = [&outputs.specular, &outputs.normal_roughness, &outputs.hit_distance];
+                            let [specular, normals, hit] = guides;
+                            let read = crate::rrdecode::READ;
+                            let water = crate::rrwater::on()
+                                .then(|| crate::rrwater::record(list, render, d, format, camera, specular, normals, hit, read));
+                            let glass = crate::rrglass::on()
+                                .then(|| crate::rrglass::record(list, render, d, format, camera, specular, normals, hit, read));
+                            static SAID: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+                            for (i, (what, done)) in [("water", water), ("glass", glass)].into_iter().enumerate() {
+                                if let Some(Err(why)) = done
+                                    && !SAID[i].swap(true, Relaxed)
+                                {
+                                    tracing::info!("Ray Reconstruction guides: no {what} guide: {why} (said once)");
+                                }
+                            }
+                        }
                         let extra = depth_res.and_then(|d| {
                             let mv = input_resource(list, title_vectors)?;
                             crate::rrguides::record(
@@ -2435,7 +2457,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                         &map,
                         [outputs.albedo.as_raw(), outputs.specular.as_raw(), outputs.normal_roughness.as_raw()],
                         outputs.hit_distance.as_raw(),
-                        crate::rrhit::wanted(),
+                        crate::rrhit::guide_on(),
                         *has_hit,
                         spec_mv,
                         resp,

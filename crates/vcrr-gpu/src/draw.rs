@@ -4751,6 +4751,23 @@ impl State {
         if kind == USER_QUAD_MASK {
             return self.quad_bits;
         }
+        // The raw reflections' programs (`crate::rrraw`): the frame and the rays kept, and
+        // the extent a resolve stores its own samples over (0: it keeps its own store).
+        if kind == vcrr_shader::emit::USER_REFLECTION_FRAME {
+            if dword == vcrr_shader::emit::REFLECTION_KEEP_MASK {
+                return crate::rrraw::KEEP_ALL;
+            }
+            return crate::rrraw::reflection_sample_frame();
+        }
+        if kind == vcrr_shader::emit::USER_REFLECTION_RESOLVE {
+            if !crate::rrraw::on() {
+                return 0;
+            }
+            if dword == vcrr_shader::emit::WATER_RESOLVE_EXTENT {
+                return self.water_resolve_extent().unwrap_or_default();
+            }
+            return self.reflection_resolve_extent().unwrap_or_default();
+        }
         if kind == USER_MEMORY_BASE {
             return memory.map_or(0, |m| m.base);
         }
@@ -6762,6 +6779,9 @@ impl State {
             self.bind_cache[1].valid = false;
         } else {
             self.run_uber(list, Some(p), true, || unsafe { list.list.Dispatch(x, y, z) });
+        }
+        if crate::rrraw::on() && ![x, y, z].contains(&0) {
+            self.raw_reflections_after(list, p);
         }
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
@@ -10531,6 +10551,297 @@ impl State {
 }
 
 impl State {
+    /// The extent of the output of the water or alpha reflection resolve when its
+    /// ray grid (current color at table dword 72, ray word at 40) is the output's size and both
+    /// outputs (80, 88) are one R32_UINT texture; else none, and the resolve stores its own result.
+    fn water_resolve_extent(&self) -> Option<u32> {
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_UINT;
+        let Root::Table(table) = self.roots_ref(true).get(1)? else { return None };
+        let views = [72, 40, 80, 88].map(|slot| crate::descriptor::view(table + slot * 4));
+        let described = |resource: usize| crate::resource::host_resource(resource as This)
+            // SAFETY: a live host copy.
+            .map(|r| unsafe { r.GetDesc() })
+            .map(|d| (d.Format.0, d.Width, d.Height));
+        match views {
+            [Some(View::Shader(input, _)), Some(View::Shader(owner, _)), Some(View::Unordered(output, _, uav)),
+             Some(View::Unordered(alias, _, alias_uav))] => {
+                let formats = [uav, alias_uav].map(|words| words.map(|w| crate::descriptor::host::uav_desc(&*w).Format));
+                let shapes = [input, owner, output].map(described);
+                let fits = output == alias
+                    && formats.iter().all(|f| f.is_none_or(|f| f == DXGI_FORMAT_R32_UINT))
+                    && shapes.iter().all(|s| s.is_some_and(|s| s.1 == shapes[2].map_or(0, |o| o.1) && s.2 == shapes[2].map_or(0, |o| o.2)))
+                    && shapes[2].is_some_and(|s| s.0 == DXGI_FORMAT_R32_UINT.0 && s.1 <= u64::from(u16::MAX) && s.2 <= u32::from(u16::MAX));
+                static LOGGED: std::sync::Once = std::sync::Once::new();
+                LOGGED.call_once(|| {
+                    if fits {
+                        tracing::info!(?shapes, "Ray Reconstruction, water or alpha resolve: the raw store is on (color, ray word, output: format, width, height)");
+                    } else {
+                        tracing::warn!(?shapes, same = output == alias, "Ray Reconstruction, water or alpha resolve: unexpected ray grid or output, the resolve keeps its own store");
+                    }
+                });
+                fits.then(|| shapes[2].map(|s| s.1 as u32 | s.2 << 16)).flatten()
+            }
+            _ => {
+                static LOGGED: std::sync::Once = std::sync::Once::new();
+                LOGGED.call_once(|| tracing::warn!(views = ?views.map(|v| v.map(|v| std::mem::discriminant(&v))), "Ray Reconstruction, water resolve: unexpected views"));
+                None
+            }
+        }
+    }
+
+    /// The extent of the opaque reflection resolve (`4031c6c05fa7ec48`) when the raw reflections
+    /// are on and its input (table dword 48) and aliased R32_UINT outputs (120, 136) match.
+    fn reflection_resolve_extent(&self) -> Option<u32> {
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R32_UINT};
+        if !crate::rrraw::on() {
+            return None;
+        }
+        let Root::Table(table) = self.roots_ref(true).get(1)? else { return None };
+        let [Some(View::Shader(input, srv)), Some(View::Unordered(output, 0, uav)), Some(View::Unordered(alias, 0, alias_uav))] =
+            [48, 120, 136].map(|slot| crate::descriptor::view(table + slot * 4))
+        else {
+            return None;
+        };
+        if input == output || output != alias {
+            return None;
+        }
+        if let Some(words) = &srv {
+            let desc = crate::descriptor::host::srv_desc(&**words);
+            if desc.Format != DXGI_FORMAT_R11G11B10_FLOAT || desc.ViewDimension != D3D12_SRV_DIMENSION_TEXTURE2D {
+                return None;
+            }
+            // SAFETY: the dimension selects Texture2D.
+            if unsafe { desc.Anonymous.Texture2D.MostDetailedMip != 0 || desc.Anonymous.Texture2D.PlaneSlice != 0 } {
+                return None;
+            }
+        }
+        for words in [uav, alias_uav].iter().flatten() {
+            let desc = crate::descriptor::host::uav_desc(&**words);
+            if desc.Format != DXGI_FORMAT_R32_UINT || desc.ViewDimension != D3D12_UAV_DIMENSION_TEXTURE2D {
+                return None;
+            }
+            // SAFETY: the dimension selects Texture2D.
+            if unsafe { desc.Anonymous.Texture2D.MipSlice != 0 || desc.Anonymous.Texture2D.PlaneSlice != 0 } {
+                return None;
+            }
+        }
+        let input = crate::resource::host_resource(input as This)?;
+        let output = crate::resource::host_resource(output as This)?;
+        if input.as_raw() == output.as_raw() {
+            return None;
+        }
+        // SAFETY: both resources have live host copies.
+        let [src, dst] = [input, output].map(|resource| unsafe { resource.GetDesc() });
+        if src.Format != DXGI_FORMAT_R11G11B10_FLOAT
+            || dst.Format != DXGI_FORMAT_R32_UINT
+            || [src, dst].iter().any(|desc| {
+                desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
+                    || desc.DepthOrArraySize != 1
+                    || desc.SampleDesc.Count != 1
+                    || desc.Width == 0
+                    || desc.Height == 0
+                    || desc.Width > u64::from(u16::MAX)
+                    || desc.Height > u32::from(u16::MAX)
+            })
+            || (src.Width, src.Height) != (dst.Width, dst.Height)
+        {
+            return None;
+        }
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        LOGGED.call_once(|| tracing::info!(width = src.Width, height = src.Height, "Ray Reconstruction takes the opaque reflections' own samples"));
+        Some(src.Width as u32 | src.Height << 16)
+    }
+
+    /// Records the opaque ray words texture (`table + 136 * 4`) written by the opaque ray pre-pass
+    /// (`fd8393c7f4e0e3da`) for [`crate::rr::raw::energy`].
+    fn note_reflection_rays(&self, p: &HostPipeline) {
+        use crate::rrraw as energy;
+        if !energy::on() || p.stages.first().is_none_or(|stage| stage.shader.hash != "fd8393c7f4e0e3da") {
+            return;
+        }
+        let [_, Root::Table(table), ..] = self.roots_ref(true).as_slice() else { return };
+        if let Some(View::Unordered(rays, _, _)) = crate::descriptor::view(table + 136 * 4) {
+            energy::note_rays(rays);
+        }
+    }
+
+    /// Runs [`crate::rrraw::apply`] right after `4031c6c05fa7ec48` so the
+    /// lighting reads per-pixel samples whose mean matches the title's two-stage weighted mean.
+    fn reflection_energy_after(&mut self, list: &HostList, p: &HostPipeline) {
+        use crate::rrraw as energy;
+        if !energy::on()
+            || p.stages.first().is_none_or(|stage| stage.shader.hash != "4031c6c05fa7ec48")
+        {
+            return;
+        }
+        let [Root::Table(scene), Root::Table(table), ..] = self.roots_ref(true).as_slice() else { return };
+        let (scene, table) = (*scene, *table);
+        let [Some(View::Shader(samples, _)), Some(View::Shader(material, mat_words)),
+             Some(View::Unordered(lit, 0, _)), Some(View::Unordered(alias, 0, _))] =
+            [48, 96, 120, 136].map(|slot| crate::descriptor::view(table + slot * 4))
+        else {
+            return;
+        };
+        if samples == lit || lit != alias {
+            return;
+        }
+        let Some(View::Shader(exposure, exp_words)) = crate::descriptor::view(scene + 688 * 4) else { return };
+        let resolve_buffer = |view: &Option<View>, needed: u64| -> Option<(Option<crate::rrraw::BufferSlice>, u64, u64)> {
+            let (address, size) = match view.as_ref()? {
+                View::Constant(address, size) => (*address, u64::from(*size)),
+                buffer => {
+                    let (_, address, size) = crate::descriptor::host::buffer_copy(buffer)?;
+                    (address, size)
+                }
+            };
+            if size < needed {
+                return None;
+            }
+            let gpu = crate::shadow::find(address, needed).and_then(|shadow| {
+                let offset = shadow.offset_in(address)?;
+                (offset.is_multiple_of(4) && shadow.left(address) >= needed).then(|| {
+                    shadow.refresh(list, address, needed, Ask::sized(Who::TableCbv, needed));
+                    crate::rrraw::BufferSlice {
+                        buffer: shadow.buffer.clone(),
+                        offset,
+                        size: needed as u32,
+                    }
+                })
+            });
+            Some((gpu, address, size))
+        };
+        let read_cpu_f32 = |address: u64, size: u64, at: u64| -> Option<f32> {
+            let mut bytes = [0u8; 4];
+            (size >= at + 4 && crate::host::read_into((address + at) as *const u8, &mut bytes))
+                .then(|| f32::from_le_bytes(bytes))
+        };
+        let frame = crate::descriptor::view(scene + 1032 * 4);
+        let scales = crate::descriptor::view(scene + 176 * 4);
+        let Some((scales_gpu, scales_addr, scales_size)) = resolve_buffer(&scales, 8) else { return };
+        let Some((frame_gpu, frame_addr, frame_size)) = resolve_buffer(&frame, 0x194) else { return };
+        let (in_scale, out_scale) = if scales_gpu.is_some() {
+            (1.0, 1.0)
+        } else {
+            let (Some(a), Some(b)) = (
+                read_cpu_f32(scales_addr, scales_size, 0),
+                read_cpu_f32(scales_addr, scales_size, 4),
+            ) else {
+                return;
+            };
+            (a, b)
+        };
+        let (s1_const, s2_const, spatial_taps) = if frame_gpu.is_some() {
+            (0.0, 0.0, 2.0)
+        } else {
+            let (Some(s1), Some(s2)) = (
+                read_cpu_f32(frame_addr, frame_size, 0x190),
+                read_cpu_f32(frame_addr, frame_size, 0x90),
+            ) else {
+                return;
+            };
+            (s1, s2, read_cpu_f32(frame_addr, frame_size, 0x74).unwrap_or(2.0))
+        };
+        let inputs = energy::Inputs {
+            scales_gpu,
+            frame_gpu,
+            in_scale,
+            out_scale,
+            s1_const,
+            s2_const,
+            spatial_taps,
+        };
+        crate::cardzones::own(list, "layer: reflection brightness");
+        if energy::apply(list, samples, material, mat_words.map(|w| *w), exposure, exp_words.map(|w| *w), lit, inputs) {
+            self.after_foreign(list);
+        }
+    }
+
+    /// After a dispatch with the raw reflections on: the ray words noted and, after the opaque
+    /// resolve, the brightness pass.
+    fn raw_reflections_after(&mut self, list: &HostList, p: &HostPipeline) {
+        self.note_reflection_rays(p);
+        self.reflection_energy_after(list, p);
+        self.note_reflection_trace(list, p);
+        self.note_water(list, p);
+        self.note_glass(p);
+    }
+
+    /// After the alpha reflection resolve (`crate::rrglass::RESOLVE`): the glass layer (scene
+    /// table dword 936), the glass ray's distance (its table's dword 16) and the rays' words (40).
+    fn note_glass(&self, p: &HostPipeline) {
+        if !crate::rrglass::on() || p.stages.first().is_none_or(|stage| stage.shader.hash != crate::rrglass::RESOLVE) {
+            return;
+        }
+        if let [Root::Table(scene), Root::Table(layer), ..] = self.roots_ref(true).as_slice()
+            && let Some(View::Shader(glass, _)) = crate::descriptor::view(scene + 936 * 4)
+            && let Some(View::Shader(distance, _)) = crate::descriptor::view(layer + 16 * 4)
+        {
+            let owner = match crate::descriptor::view(layer + 40 * 4) {
+                Some(View::Shader(owner, _)) => Some(owner),
+                _ => None,
+            };
+            crate::rrglass::note(glass, distance, owner);
+        }
+    }
+
+    /// After the water ray pre-pass (`crate::rrwater::PREPASS`): its water surface (table dword
+    /// 72), water depth (24), ray distance (120) and the frame's roughness bias (word 0x264 of
+    /// the scene table's dword 1032); after the water resolve (`crate::rrwater::RESOLVE`): its
+    /// ray words (table dword 40).
+    fn note_water(&self, list: &HostList, p: &HostPipeline) {
+        if !crate::rrwater::on() {
+            return;
+        }
+        let Some(hash) = p.stages.first().map(|stage| stage.shader.hash.as_str()) else { return };
+        if crate::rrwater::PREPASS.contains(&hash) {
+            if let [Root::Table(scene), Root::Table(water), ..] = self.roots_ref(true).as_slice()
+                && let Some(View::Shader(target, _)) = crate::descriptor::view(water + 72 * 4)
+                && let Some(View::Shader(depth, _)) = crate::descriptor::view(water + 24 * 4)
+                && let Some(View::Unordered(hit, _, _)) = crate::descriptor::view(water + 120 * 4)
+            {
+                use crate::rrwater::{BIAS_AT, Bias};
+                // The frame constants: on the card where the card holds them (title memory is
+                // stale there), else read from title memory.
+                let needed = BIAS_AT + 4;
+                let bias = match crate::descriptor::view(scene + 1032 * 4) {
+                    Some(View::Constant(address, size)) if u64::from(size) >= needed => crate::shadow::find(address, needed)
+                        .and_then(|shadow| {
+                            let offset = shadow.offset_in(address)?;
+                            (offset.is_multiple_of(4) && shadow.left(address) >= needed).then(|| {
+                                shadow.refresh(list, address, needed, Ask::sized(Who::TableCbv, needed));
+                                Bias::OnCard(crate::rrraw::BufferSlice { buffer: shadow.buffer.clone(), offset, size: needed as u32 })
+                            })
+                        })
+                        .unwrap_or_else(|| {
+                            let mut bytes = [0; 4];
+                            let read = crate::host::read_into((address + BIAS_AT) as *const u8, &mut bytes);
+                            Bias::Value(if read { f32::from_le_bytes(bytes) } else { 0.0 })
+                        }),
+                    _ => Bias::Value(0.0),
+                };
+                crate::rrwater::note(target, depth, hit, bias);
+            }
+        } else if hash == crate::rrwater::RESOLVE
+            && let [_, Root::Table(layer), ..] = self.roots_ref(true).as_slice()
+            && let Some(View::Shader(owner, _)) = crate::descriptor::view(layer + 40 * 4)
+        {
+            crate::rrwater::note_owner(owner);
+        }
+    }
+
+    /// After the opaque reflection trace (`crate::rrhit::TRACE`): its distances (reflections
+    /// table dword 16) are the hit distance guide's ([`crate::rrhit::snapshot_trace`]).
+    fn note_reflection_trace(&self, list: &HostList, p: &HostPipeline) {
+        if p.stages.first().is_none_or(|stage| stage.shader.hash != crate::rrhit::TRACE) {
+            return;
+        }
+        if let [_, Root::Table(reflections), ..] = self.roots_ref(true).as_slice()
+            && let Some(View::Shader(hit, _)) = crate::descriptor::view(reflections + 16 * 4)
+        {
+            crate::rrhit::snapshot_trace(list, hit);
+        }
+    }
+
     /// Indirect execution of a one-argument signature of `kind` (PC
     /// numbering: 0 draw, 1 indexed draw, 2 dispatch, 10 mesh dispatch) with
     /// records `stride` bytes apart at title address `arguments`, and the
@@ -10863,6 +11174,9 @@ impl State {
         #[cfg(feature = "diagnostics")]
         self.note_views(list, kind == DISPATCH, Some(if parts.is_some() { None } else { Some((arguments, len)) }));
         if kind == DISPATCH {
+            if crate::rrraw::on() {
+                self.raw_reflections_after(list, p);
+            }
             self.local_dispatched += 1;
         } else {
             self.local_drawn += 1;

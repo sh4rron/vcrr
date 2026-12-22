@@ -308,10 +308,23 @@ unsafe fn sync_upscale(base: usize) {
     if UPSCALE_OK.load(Relaxed) {
         unsafe {
             let tier: i32 = read(base, GI_TIER);
-            write(base, SR_UPSCALE, u8::from(tier != 3));
-            vcrr_gpu::rrhit::set_full_res_reflections(tier == 3);
+            let full = full_resolution(tier, vcrr_gpu::rrraw::full_grid());
+            write(base, SR_UPSCALE, u8::from(!full));
+            vcrr_gpu::rrhit::set_full_res_reflections(full);
+            if LAST_TIER.swap(tier as u32, Relaxed) != tier as u32 {
+                tracing::info!(tier, upscale = !full, "RT Ultra: ray-tracing tier");
+            }
         }
     }
+}
+
+static LAST_TIER: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// Whether the stochastic reflections trace at full resolution: at the full-resolution tier (3),
+/// and at every tier with the raw reflections on the full grid (`vcrr_gpu::rrraw::full_grid`), whose title
+/// sites put the trace on the full grid. The upscale switch is off exactly there.
+fn full_resolution(tier: i32, full_grid: bool) -> bool {
+    tier == 3 || full_grid
 }
 
 unsafe fn write_q3_row(base: usize, reset_clamp: bool) {
@@ -479,6 +492,13 @@ pub fn frame() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_full_grid_traces_at_full_resolution_on_every_tier() {
+        assert!(!full_resolution(2, false));
+        assert!(full_resolution(3, false));
+        assert!((0..=3).all(|tier| full_resolution(tier, true)));
+    }
 
     #[test]
     fn the_presets_keep_the_values_in_range() {

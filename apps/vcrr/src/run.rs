@@ -611,6 +611,7 @@ fn dlss(hash: &str, image: &vcrr_loader::LoadedImage) -> Result<()> {
         tracing::debug!("hook: {symbol} (VCRR_UPSCALER)");
     }
     if crate::hooks::upscaler_mode(image.base(), &mode) {
+        raw_reflections(hash, image.base(), vcrr_shader::emit::rr_shader_gate());
         // Frame generation goes by the upscaler dispatch's inputs.
         crate::hooks::camera_source(hash, image.base());
         // Each generator's answer: NGX's where DLSS's prepare made it
@@ -620,6 +621,48 @@ fn dlss(hash: &str, image: &vcrr_loader::LoadedImage) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Raw reflections for Ray Reconstruction (`VCRR_RR_RAW`, on by default; `0` keeps the title's
+/// reflection filters): on only where Ray Reconstruction runs from the start (`rr_at_start`)
+/// and every site of this build is as expected, since a title patched in part would trace for
+/// filters that are gone or filter rays that are not there. The translator and the host's
+/// reflection passes go by the answer (`vcrr_shader::emit::rr_raw`, `vcrr_gpu::rrraw`).
+fn raw_reflections(hash: &str, base: usize, rr_at_start: bool) {
+    let on = raw_reflections_patched(hash, base, rr_at_start);
+    vcrr_shader::emit::set_rr_raw(on);
+}
+
+fn raw_reflections_patched(hash: &str, base: usize, rr_at_start: bool) -> bool {
+    if !vcrr_core::switch::on_unless_off("VCRR_RR_RAW") || !rr_at_start {
+        return false;
+    }
+    let Some(build) = vcrr_game::identify(hash) else {
+        println!("dlss           raw reflections: left off, no sites for this build of the title");
+        return false;
+    };
+    // SAFETY: the mapped title image, read before its threads start.
+    let as_expected = |p: &vcrr_game::rawrefl::CodePatch| unsafe {
+        std::slice::from_raw_parts((base + p.rva) as *const u8, p.expect.len()) == p.expect
+    };
+    if let Some(other) = build.raw_reflections.iter().find(|p| !as_expected(p)) {
+        tracing::warn!(patch = other.name, rva = format_args!("{:#x}", other.rva), "raw reflections: left off, the title's bytes are not the expected ones");
+        return false;
+    }
+    let full_grid = vcrr_gpu::rrraw::choose_grid();
+    let sites: Vec<_> = build.raw_reflections.iter().filter(|p| full_grid || !p.full_grid()).collect();
+    for p in &sites {
+        // SAFETY: checked `expect` bytes inside the mapped title image before its threads start.
+        if let Err(e) = unsafe { vcrr_loader::patch(base + p.rva, p.expect, p.write) } {
+            tracing::warn!(patch = p.name, rva = format_args!("{:#x}", p.rva), "raw reflections: a site was not patched: {e}");
+        }
+    }
+    println!(
+        "dlss           raw reflections: {} title sites patched, Ray Reconstruction takes the reflections' own rays ({})",
+        sites.len(),
+        if full_grid { "one a pixel" } else { "one for four pixels: the card has no room for more" }
+    );
+    true
 }
 
 /// The debugging aids (README): scheduled stack dumps.

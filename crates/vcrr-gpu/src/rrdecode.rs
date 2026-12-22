@@ -29,7 +29,7 @@ const HEAPS: usize = 16;
 const VIEWS: u32 = 11;
 
 /// The state the outputs are in between passes and when handed over.
-const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATES(
+pub(crate) const READ: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATES(
     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE.0 | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0,
 );
 
@@ -516,7 +516,7 @@ pub(crate) fn record(
             Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
             Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_SRV { MipLevels: 1, ..Default::default() } },
         };
-        device.CreateShaderResourceView(hit.as_ref().map(|h| &h.texture), Some(&srv(DXGI_FORMAT_R16G16B16A16_FLOAT)), at(3));
+        device.CreateShaderResourceView(hit.as_ref().map(|h| &h.texture), Some(&srv(crate::rrhit::snapshot_format())), at(3));
         device.CreateShaderResourceView(depth, Some(&srv(depth_format.unwrap_or(DXGI_FORMAT_R32_FLOAT))), at(4));
         device.CreateShaderResourceView(color, Some(&srv(color_format.unwrap_or(DXGI_FORMAT_R16G16B16A16_FLOAT))), at(5));
         for (i, out) in outs.iter().enumerate() {
@@ -570,7 +570,7 @@ fn camera_constants([to_view, to_clip]: &[[[f32; 4]; 4]; 2]) -> [u32; 12] {
 }
 
 /// A depth texture's format as a compute shader reads its depth.
-fn depth_view_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+pub(crate) fn depth_view_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     Some(match format {
         DXGI_FORMAT_R32G8X24_TYPELESS | DXGI_FORMAT_D32_FLOAT_S8X24_UINT => DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS,
         DXGI_FORMAT_R32_TYPELESS | DXGI_FORMAT_D32_FLOAT | DXGI_FORMAT_R32_FLOAT => DXGI_FORMAT_R32_FLOAT,

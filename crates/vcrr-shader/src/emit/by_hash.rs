@@ -988,7 +988,8 @@ fn scoped_gates(
     features: crate::gfx10::Features,
     h: u64,
     sited: bool,
-) -> [(&'static str, bool); 12] {
+    raw: bool,
+) -> [(&'static str, bool); 14] {
     let all = program.is_none() || sited;
     let ms = program.is_none_or(|p| p.stage == crate::HwStage::Ms || matches!(p.io, crate::native::StageIo::Ms(_)));
     let cs64 = program.is_none_or(|p| matches!(p.io, crate::native::StageIo::Cs(_)) && p.wave64);
@@ -1011,6 +1012,10 @@ fn scoped_gates(
             "emit/heat_haze.rs",
             super::heat_haze::heat_haze_strip_enabled() && (all || program.is_some_and(super::heat_haze::strips)),
         ),
+        // Reached only with the raw reflections on (Ray Reconstruction from the start), and then
+        // only by the reflection programs they change (`rr_raw::raw_program`).
+        ("emit/rr_raw.rs", super::rr_raw::rr_raw() && (all || raw)),
+        ("emit/lower/reflection_color.rs", super::rr_raw::rr_raw() && (all || raw)),
     ]
 }
 
@@ -1220,7 +1225,7 @@ fn rules_for_in(container: &[u8], sound_legacy_muls: &[u64]) -> [u8; 32] {
             perm_or_movrel: code.perm_or_movrel || patched.perm_or_movrel,
         }
     });
-    any |= feed_scoped(&scoped_gates(program.as_ref(), features, h, sited), &mut f);
+    any |= feed_scoped(&scoped_gates(program.as_ref(), features, h, sited, super::rr_raw::raw_program(c.digest)), &mut f);
     any |= feed_override(tune_table::override_for(h), &mut f);
     if let Some(tag) = super::hdr_join::cache_tag(h) {
         f.u64(tag);
@@ -1960,15 +1965,21 @@ mod scoped_cache_tests {
 
     #[test]
     fn scoped_gates_cover_every_scoped_source_and_open_all_when_unsure() {
-        let names: Vec<&str> = scoped_gates(None, Features::default(), 0, false).iter().map(|g| g.0).collect();
+        let names: Vec<&str> = scoped_gates(None, Features::default(), 0, false, false).iter().map(|g| g.0).collect();
         assert_eq!(names, crate::scoped_sources());
         super::super::heat_haze::with_strip(true, || {
-            assert!(scoped_gates(None, Features::default(), 0, false).iter().all(|g| g.1));
+            super::super::rr_raw::with_rr_raw(true, || {
+                assert!(scoped_gates(None, Features::default(), 0, false, false).iter().all(|g| g.1));
+            })
         });
         let heat_haze = |program, sited| {
-            scoped_gates(program, Features::default(), 0, sited).iter().find(|g| g.0 == "emit/heat_haze.rs").unwrap().1
+            scoped_gates(program, Features::default(), 0, sited, false).iter().find(|g| g.0 == "emit/heat_haze.rs").unwrap().1
         };
         super::super::heat_haze::with_strip(false, || assert!(!heat_haze(None, true)));
+        // The raw reflections key a program only while on, and then only the programs they change.
+        let rr_raw = |sited, raw| scoped_gates(None, Features::default(), 0, sited, raw).iter().find(|g| g.0 == "emit/rr_raw.rs").unwrap().1;
+        super::super::rr_raw::with_rr_raw(false, || assert!(!rr_raw(true, true)));
+        super::super::rr_raw::with_rr_raw(true, || assert!(rr_raw(false, true)));
         for name in crate::scoped_sources() {
             assert_ne!(scoped_digest(name), [0xff; 32], "{name}");
         }
@@ -1977,21 +1988,24 @@ mod scoped_cache_tests {
         let p = super::super::translated_program(&parsed).unwrap();
         let h = hash(&parsed);
         super::super::heat_haze::with_strip(true, || {
-            assert!(scoped_gates(Some(&p), Features::default(), h, true).iter().all(|g| g.1));
+            super::super::rr_raw::with_rr_raw(true, || {
+                assert!(scoped_gates(Some(&p), Features::default(), h, true, false).iter().all(|g| g.1));
+            })
         });
         super::super::heat_haze::with_strip(true, || assert!(!heat_haze(Some(&p), false)));
         let gate = |features: Features, name: &str| {
-            scoped_gates(Some(&p), features, h, false).iter().find(|g| g.0 == name).unwrap().1
+            scoped_gates(Some(&p), features, h, false, false).iter().find(|g| g.0 == name).unwrap().1
         };
         let plain = Features::default();
+        super::super::rr_raw::with_rr_raw(true, || assert!(!gate(plain, "emit/rr_raw.rs")));
         assert!(!gate(plain, "emit/rayquery.rs"));
         assert!(!gate(plain, "emit/intersect.rs"));
         assert!(!gate(plain, "emit/lower/perm.rs"));
         assert!(!gate(plain, "emit/bitcode/mesh_fold.rs"));
         assert!(gate(Features { bvh: true, perm_or_movrel: false }, "emit/intersect.rs"));
         assert!(gate(Features { bvh: false, perm_or_movrel: true }, "emit/lower/perm.rs"));
-        let closed = scoped_gates(Some(&p), plain, h, false);
-        let bvh = scoped_gates(Some(&p), Features { bvh: true, perm_or_movrel: false }, h, false);
+        let closed = scoped_gates(Some(&p), plain, h, false, false);
+        let bvh = scoped_gates(Some(&p), Features { bvh: true, perm_or_movrel: false }, h, false, false);
         let none = closed.map(|(n, _)| (n, false));
         assert_eq!(digest(|f| feed_scoped(&none, f)), None);
         assert_ne!(digest(|f| feed_scoped(&closed, f)), digest(|f| feed_scoped(&bvh, f)));

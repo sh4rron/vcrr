@@ -841,6 +841,25 @@ fn s3_prior_layout_sync_access(layout: u32) -> Option<(u32, u32)> {
     }
 }
 
+/// Whether a texture in `layout` takes unordered access as it is (a pass of the layer's
+/// writing a title texture the title's dispatch just wrote).
+pub(crate) fn unordered_layout(layout: u32) -> bool {
+    matches!(layout, LAYOUT_UNORDERED_ACCESS | LAYOUT_DIRECT_UNORDERED_ACCESS | LAYOUT_COMPUTE_UNORDERED_ACCESS)
+}
+
+/// Whether a texture in `layout` is read through a shader resource view as it is.
+pub(crate) fn shader_read_layout(layout: u32) -> bool {
+    matches!(
+        layout,
+        LAYOUT_GENERIC_READ
+            | LAYOUT_SHADER_RESOURCE
+            | LAYOUT_DIRECT_GENERIC_READ
+            | LAYOUT_DIRECT_SHADER_RESOURCE
+            | LAYOUT_COMPUTE_GENERIC_READ
+            | LAYOUT_COMPUTE_SHADER_RESOURCE
+    )
+}
+
 /// The two barriers that take the subresources `sub` of `texture` from
 /// `layout` to the layout of `access` ([`ACCESS_COPY_SOURCE`],
 /// [`ACCESS_COPY_DEST`] or [`ACCESS_SHADER_RESOURCE`]) and back.

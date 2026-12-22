@@ -278,6 +278,19 @@ pub fn set_full_res_reflections(full: bool) {
 
 /// `VCRR_RR_HIT_DISTANCE=0` turns the guide off (on by default while ray reconstruction runs).
 pub(crate) fn wanted() -> bool {
+    // With the raw reflections the spatial filter whose output this reads does not run: the
+    // trace's own distances are taken instead ([`snapshot_trace`]).
+    !crate::rrraw::on() && asked()
+}
+
+/// Whether Ray Reconstruction is given a hit distance guide: from the spatial filter's output
+/// ([`wanted`]) or, with the raw reflections, from the trace's own ([`snapshot_trace`]).
+pub(crate) fn guide_on() -> bool {
+    asked()
+}
+
+/// Whether the hit distance guide is asked (`VCRR_RR_HIT_DISTANCE`, on unless `0`).
+fn asked() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("VCRR_RR_HIT_DISTANCE").map_or(true, |v| !matches!(v.trim(), "0" | "off")))
 }
@@ -417,6 +430,16 @@ pub(crate) fn invalidate() {
     invalidate_for_frame(crate::frame::current());
 }
 
+/// The snapshots' format: the spatial filter's output (RGBA16F), or with the raw reflections
+/// (`crate::rrraw`, decided once before the title runs) the reflection trace's own distances
+/// (R16G16F). Distance in red either way, negative for a far hit.
+pub(crate) fn snapshot_format() -> DXGI_FORMAT {
+    if crate::rrraw::on() { DXGI_FORMAT_R16G16_FLOAT } else { DXGI_FORMAT_R16G16B16A16_FLOAT }
+}
+
+/// The opaque reflection trace whose distances the raw reflections take ([`snapshot_trace`]).
+pub(crate) const TRACE: &str = "63381c3250b287fa";
+
 fn snapshot_texture(device: &ID3D12Device, size: [u32; 2]) -> Option<ID3D12Resource> {
     let desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
@@ -424,7 +447,7 @@ fn snapshot_texture(device: &ID3D12Device, size: [u32; 2]) -> Option<ID3D12Resou
         Height: size[1],
         DepthOrArraySize: 1,
         MipLevels: 1,
-        Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+        Format: snapshot_format(),
         SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
         ..Default::default()
     };
@@ -490,6 +513,71 @@ pub(crate) fn snapshot(list: &HostList, source: usize, cbv_refl_size: Option<[f3
         }
         return;
     };
+    copy_into_ring(list, texture, copy, layout, active, source_size, frame);
+}
+
+/// With the raw reflections (`crate::rrraw`), right after the opaque reflection trace
+/// ([`TRACE`]) on `list`: its distances (`source`, R16G16F, on the title's grid) are the guide's.
+pub(crate) fn snapshot_trace(list: &HostList, source: usize) {
+    if !crate::rrraw::on() || !asked() || !crate::dlss::rr_active() || source == 0 {
+        return;
+    }
+    let frame = crate::frame::current();
+    let (Some(texture), Some(copy)) = (
+        crate::resource::host_resource(source as crate::object::This),
+        crate::resource::host_copy(source as crate::object::This),
+    ) else {
+        invalidate_for_frame(frame);
+        return;
+    };
+    let Some(layout) = list.layout_now(&copy) else {
+        invalidate_for_frame(frame);
+        return;
+    };
+    // SAFETY: a live texture's description.
+    let desc = unsafe { texture.GetDesc() };
+    if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        || desc.Format != DXGI_FORMAT_R16G16_FLOAT
+        || desc.DepthOrArraySize != 1
+        || desc.SampleDesc.Count != 1
+        || desc.Width < 1
+        || desc.Width > u64::from(u32::MAX)
+        || desc.Height < 1
+    {
+        invalidate_for_frame(frame);
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::info!(format = desc.Format.0, width = desc.Width, height = desc.Height,
+                "DLSS Ray Reconstruction: the reflection trace's distances are not where they were looked for (no guide)");
+        }
+        return;
+    }
+    let size = [desc.Width as u32, desc.Height];
+    let render = crate::dlss::live_sizes().map(|(render, _)| render);
+    copy_into_ring(list, texture, copy, layout, trace_active_size(size, render), size, frame);
+}
+
+/// The part of the raw reflection trace's distances (`size`) traced at render size `render`:
+/// the render size where the texture holds it (a larger texture), else the whole texture (the
+/// half grid, or a texture of exactly that size).
+fn trace_active_size(size: [u32; 2], render: Option<[u32; 2]>) -> [u32; 2] {
+    match render {
+        Some(render) if render[0] > 0 && render[1] > 0 && render[0] <= size[0] && render[1] <= size[1] => render,
+        _ => size,
+    }
+}
+
+/// Copies `active` of title texture `texture` (host copy `copy`, in `layout` at this point of
+/// `list`) into the next snapshot of the ring and publishes it for `frame`.
+fn copy_into_ring(
+    list: &HostList,
+    texture: &ID3D12Resource,
+    copy: Arc<crate::resource::HostTexture>,
+    layout: u32,
+    active: [u32; 2],
+    source_size: [u32; 2],
+    frame: u64,
+) {
     let Some(host) = crate::host::host() else {
         invalidate_for_frame(frame);
         return;
@@ -572,6 +660,15 @@ pub(crate) fn newest() -> Option<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_raw_trace_guide_covers_the_render_size_inside_a_larger_texture() {
+        assert_eq!(trace_active_size([2560, 1440], Some([1707, 960])), [1707, 960]);
+        assert_eq!(trace_active_size([1707, 960], Some([1707, 960])), [1707, 960]);
+        assert_eq!(trace_active_size([854, 480], Some([1707, 960])), [854, 480], "never past the texture");
+        assert_eq!(trace_active_size([854, 480], None), [854, 480]);
+        assert_eq!(trace_active_size([854, 480], Some([0, 0])), [854, 480]);
+    }
 
     #[test]
     fn active_size_preserves_half_res_supports_full_res_and_suppresses_ambiguous_missing_cbv() {

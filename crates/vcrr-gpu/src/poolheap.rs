@@ -84,7 +84,8 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_TILED_RESOURCE_COORDINATE, D3D12_TILED_RESOURCES_TIER_2, D3D12_TILED_RESOURCES_TIER_3, ID3D12Heap, ID3D12Resource,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
+    DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R11G11B10_FLOAT,
+    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
 };
 
 const PAGE: usize = 64 << 10;
@@ -753,6 +754,27 @@ fn keep_apart(
     apart.iter().filter(|&&a| a).count()
 }
 
+/// The RGBA8 colour targets of the title's G-buffer (`crate::gbuffer`): it binds five of one size
+/// at once, so the RGBA8 render targets of the largest size there are five of. The title has no
+/// more use for them once the scene is lit and takes their memory for other textures; Ray
+/// Reconstruction reads its guides from them at the upscale, after that. With the reflections
+/// traced at full resolution those textures cover the guides, and every surface turned into a
+/// mirror.
+fn guide_targets(descs: &[D3D12_RESOURCE_DESC]) -> Vec<bool> {
+    let target = |d: &D3D12_RESOURCE_DESC| {
+        d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+            && (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET).0 != 0
+            && matches!(d.Format, DXGI_FORMAT_R8G8B8A8_TYPELESS | DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)
+            && (d.DepthOrArraySize, d.MipLevels, d.SampleDesc.Count) == (1, 1, 1)
+    };
+    let mut sizes: HashMap<(u64, u32), usize> = HashMap::new();
+    for d in descs.iter().filter(|d| target(d)) {
+        *sizes.entry((d.Width, d.Height)).or_default() += 1;
+    }
+    let scene = sizes.into_iter().filter(|&(_, n)| n >= 5).map(|(size, _)| size).max_by_key(|&(w, h)| (w * u64::from(h), w));
+    descs.iter().map(|d| target(d) && scene == Some((d.Width, d.Height))).collect()
+}
+
 fn cross_format_hdr(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> bool {
     let rw = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     let hdr_rw = |d: &D3D12_RESOURCE_DESC| {
@@ -1047,6 +1069,18 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     let descs: Vec<D3D12_RESOURCE_DESC> = ones.iter().map(|o| o.desc).collect();
     let sizes: Vec<u64> = ones.iter().map(|o| o.size).collect();
     let covered: Vec<Vec<bool>> = ones.iter().zip(&pages_of).map(|(o, pages)| covered_pages(pages, &o.spans)).collect();
+    if crate::rrraw::on() {
+        let guides = guide_targets(&descs);
+        let (mut count, mut bytes) = (0usize, 0u64);
+        for i in (0..ones.len()).filter(|&i| guides[i]) {
+            (count, bytes) = (count + 1, bytes + sizes[i]);
+            for j in 0..ones.len() {
+                shares[i][j] = false;
+                shares[j][i] = false;
+            }
+        }
+        tracing::info!(count, mb = bytes >> 20, "alias pool: the G-buffer's targets kept apart for Ray Reconstruction");
+    }
     let mut isolated = isolate(&descs, &sizes, &pages_of, &covered, &mut shares);
     // Alias-pool overlap guard: two alias-pool members
     // that share a console physical page usually overlap on only part of their bytes,
@@ -1768,6 +1802,29 @@ mod tiled_tests {
 
     fn texture(format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT, flags: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAGS) -> D3D12_RESOURCE_DESC {
         D3D12_RESOURCE_DESC { Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D, Format: format, Flags: flags, ..Default::default() }
+    }
+
+    #[test]
+    fn the_guide_targets_are_the_largest_set_of_five_rgba8_render_targets() {
+        let of = |format, flags, width, height| {
+            let mut d = texture(format, flags);
+            (d.Width, d.Height) = (width, height);
+            d.DepthOrArraySize = 1;
+            d.MipLevels = 1;
+            d.SampleDesc.Count = 1;
+            d
+        };
+        let rt = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        let mut descs = vec![of(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, rt, 1712, 960)];
+        descs.extend((0..4).map(|_| of(DXGI_FORMAT_R8G8B8A8_UNORM, rt, 1712, 960)));
+        // Not the scene's: a smaller set, a lone larger target, an HDR target, a storage texture.
+        descs.extend((0..6).map(|_| of(DXGI_FORMAT_R8G8B8A8_UNORM, rt, 856, 480)));
+        descs.push(of(DXGI_FORMAT_R8G8B8A8_UNORM, rt, 2560, 1440));
+        descs.push(of(DXGI_FORMAT_R11G11B10_FLOAT, rt, 1712, 960));
+        descs.push(of(DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, 1712, 960));
+        let guides = guide_targets(&descs);
+        assert!(guides[..5].iter().all(|&g| g) && guides[5..].iter().all(|&g| !g));
+        assert!(guide_targets(&descs[1..5]).iter().all(|&g| !g), "four are not the G-buffer");
     }
 
     #[test]

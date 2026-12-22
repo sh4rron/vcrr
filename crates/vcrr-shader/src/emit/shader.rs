@@ -308,6 +308,14 @@ pub const USER_ZERO: u32 = 0x10a;
 pub const USER_PROMO_DELTAS: u32 = 0x10b;
 /// `RootType::Other` code of the user-data words carrying packed 12-bit `space2` row deltas, two per word.
 pub const USER_PROMO_DELTAS_WIDE: u32 = 0x10c;
+/// `RootType::Other` code of the user-data dwords the host sets for the reflection programs of
+/// the raw reflections (`super::rr_raw`): dword 0 the frame the ray numbers are hashed with,
+/// dword `super::REFLECTION_KEEP_MASK` the rays kept in each layer.
+pub const USER_REFLECTION_FRAME: u32 = 0x10d;
+/// `RootType::Other` code of the user-data dword the host sets to a reflection resolve's
+/// extent, the width in its low half and the height in its high one: dword 0 the opaque
+/// resolve's, dword `super::WATER_RESOLVE_EXTENT` the water and glass resolves'.
+pub const USER_REFLECTION_RESOLVE: u32 = 0x10e;
 
 /// `ShaderFlags` bits (metadata) and their `SFI0` feature bits.
 pub(crate) mod flags {

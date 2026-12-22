@@ -493,6 +493,13 @@ fn effective_block_value(
         ));
         return Some(0.0);
     }
+    if let Some(ultra) = full_grid_quality(key, vcrr_gpu::rrraw::full_grid()) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| println!(
+            "settings       reflection_quality held at ultra: the raw reflections for Ray Reconstruction trace every pixel, which needs it (VCRR_RR_RAW=0 lets a lower level run)"
+        ));
+        return Some(ultra);
+    }
     if explicit.is_some() {
         return floor(key, explicit, title);
     }
@@ -500,6 +507,12 @@ fn effective_block_value(
         return Some(0.0);
     }
     floor(key, None, title)
+}
+
+/// With the raw reflections on the full grid the reflections run at Ultra (3), whatever the settings say:
+/// below it they smear.
+fn full_grid_quality(key: &str, full_grid: bool) -> Option<f64> {
+    (full_grid && key == "reflection_quality").then_some(3.0)
 }
 
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
@@ -1810,6 +1823,13 @@ fn thread() -> String {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+
+    #[test]
+    fn the_full_grid_holds_only_reflection_quality_at_ultra() {
+        assert_eq!(super::full_grid_quality("reflection_quality", true), Some(3.0));
+        assert_eq!(super::full_grid_quality("reflection_quality", false), None);
+        assert_eq!(super::full_grid_quality("mirror_quality", true), None);
+    }
 
     use vcrr_game::settings::{BLOCK_SIZE, SETTINGS, Setting, Target, size_of};
 

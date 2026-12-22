@@ -199,6 +199,9 @@ mod halves;
 /// `v_perm_b32` and `v_movrels_b32` lowering, a child module likewise.
 #[path = "lower/perm.rs"]
 mod perm;
+/// The reflection resolves with the raw reflections, a child module likewise.
+#[path = "lower/reflection_color.rs"]
+pub(super) mod reflection_color;
 
 type Why = &'static str;
 
@@ -343,6 +346,66 @@ fn checking_retries() -> bool {
         || *ON.get_or_init(|| {
             std::env::var("VCRR_VERIFY").is_ok_and(|v| matches!(v.as_str(), "1" | "on" | "true" | "yes"))
         })
+}
+
+/// What the raw reflections for Ray Reconstruction ([`super::rr_raw`]) change in a program:
+/// each is off in every other program, which is then translated as before.
+#[derive(Clone, Copy, Default)]
+struct RawSettings {
+    ray_budget_mask: bool,
+    rr_packed_word: bool,
+    resolve_store: Option<(usize, reflection_color::Resolve)>,
+    sample_cycle: Option<super::rr_raw::SampleCycle>,
+    ray_numbers: Option<super::rr_raw::RayPass>,
+    reflection_dither: bool,
+}
+
+thread_local! {
+    /// The settings of the program this thread translates ([`lower_container`]).
+    static RAW: std::cell::Cell<RawSettings> = std::cell::Cell::new(RawSettings::default());
+}
+
+/// Sets [`RAW`] for a translation and clears it after, also when the translation unwinds.
+struct RawFor;
+
+impl RawFor {
+    fn new(settings: RawSettings) -> RawFor {
+        RAW.set(settings);
+        RawFor
+    }
+}
+
+impl Drop for RawFor {
+    fn drop(&mut self) {
+        RAW.set(RawSettings::default());
+    }
+}
+
+/// [`lower`] for the program of a container with this digest: with the raw reflections on
+/// ([`super::rr_raw::rr_raw`]) the reflection programs ([`super::rr_raw::raw_program`]) take
+/// their changes. A resolve that does not translate with its store changed keeps the title's.
+pub(super) fn lower_container(parts: &Parts, digest: [u8; 16]) -> Result<Lowered, ShaderError> {
+    if !super::rr_raw::raw_program(digest) {
+        return lower(parts);
+    }
+    let cs = parts.native.stage == HwStage::Cs;
+    let settings = RawSettings {
+        ray_budget_mask: digest == super::rr_raw::RAY_BUDGET_CULL && cs,
+        rr_packed_word: true,
+        resolve_store: reflection_color::table(parts, digest),
+        sample_cycle: super::rr_raw::sample_cycle(digest).filter(|_| cs),
+        ray_numbers: super::rr_raw::ray_numbers(digest).filter(|_| cs),
+        reflection_dither: super::rr_raw::reflection_dither(digest) && cs,
+    };
+    let translated = {
+        let _raw = RawFor::new(settings);
+        lower(parts)
+    };
+    if translated.is_err() && settings.resolve_store.is_some() {
+        let _raw = RawFor::new(RawSettings { resolve_store: None, ..settings });
+        return lower(parts);
+    }
+    translated
 }
 
 pub(crate) fn lower(parts: &Parts) -> Result<Lowered, ShaderError> {
@@ -964,6 +1027,13 @@ struct Lower<'a> {
     /// earlier one of their block, by IR block and machine offset ([`Self::lane_reads`]).
     batch_slots: Option<(u32, u32)>,
     lane_batch: HashMap<(usize, usize), V>,
+    /// The raw reflections' changes in this program ([`RawSettings`]).
+    ray_budget_mask: bool,
+    rr_packed_word: bool,
+    resolve_store: Option<(usize, reflection_color::Resolve)>,
+    sample_cycle: Option<super::rr_raw::SampleCycle>,
+    ray_numbers: Option<super::rr_raw::RayPass>,
+    reflection_dither: bool,
     /// With `exchange`: the wave ORs that only steer a loop over each lane's own bits, which
     /// a host wave takes over its own lanes wherever they stand ([`super::own_bits`]).
     own_bits: super::own_bits::OwnBits,
@@ -5088,6 +5158,12 @@ impl<'a> Lower<'a> {
             alike: if exchange.as_ref().is_some_and(|e| !e.1) && !LOCAL_WAVES.get() { alike } else { None },
             batch_slots: if LOCAL_WAVES.get() { None } else { batch_slots },
             lane_batch: HashMap::default(),
+            ray_budget_mask: RAW.get().ray_budget_mask,
+            rr_packed_word: RAW.get().rr_packed_word,
+            resolve_store: RAW.get().resolve_store,
+            sample_cycle: RAW.get().sample_cycle,
+            ray_numbers: RAW.get().ray_numbers,
+            reflection_dither: RAW.get().reflection_dither,
             own_bits,
             exchange,
             own_tests,
@@ -9526,6 +9602,76 @@ impl<'a> Lower<'a> {
         Ok((bx, by, ex, ey))
     }
 
+    /// A packed texel and the predicate that selects its UAV at a format join (the raw reflections).
+    fn packed_word(&mut self, inst: &Inst, reg: u8, view: &Source) -> Option<(Value, Option<V>)> {
+        if !self.rr_packed_word {
+            return None;
+        }
+        let p = self.x.p;
+        let writer = |v: Value| {
+            p.blocks[*self.def_block.get(&v)?].insts.iter().find(|i| i.writes.iter().any(|w| w.1 == v))
+        };
+        let source = |mut v: Value| {
+            for _ in 0..8 {
+                let Some(w) = writer(v) else { return v };
+                let Fields::Valu(f) = &w.fields else { return v };
+                let from = match (w.name(), f.src.first()) {
+                    ("v_mov_b32", Some(&Operand::Vector { reg, .. })) => Reg::V(reg),
+                    ("v_mov_b32", Some(&Operand::Scalar { code, .. })) => Reg::S(code),
+                    _ => return v,
+                };
+                let Some(next) = w.read(from) else { return v };
+                v = next;
+            }
+            v
+        };
+        let channels = [0, 1, 2, 3u8].map(|k| inst.read(Reg::V(reg + k)).map(source));
+        let [Some(a), Some(b), Some(c), Some(d)] = channels else { return None };
+        // The word 0xffffffff in every channel: the reflection programs' "no ray" owner word
+        // (opaque ray pre-pass 0x2424, opaque reflection tile generation 0x08c8).
+        let all_ones = |v: Value| {
+            writer(v).is_some_and(|w| {
+                let src = match &w.fields {
+                    Fields::Valu(f) if w.name() == "v_mov_b32" => f.src.first(),
+                    Fields::Sop { src, .. } if w.name() == "s_mov_b32" => src.first(),
+                    _ => None,
+                };
+                matches!(src, Some(Operand::Const(193) | Operand::Literal(u32::MAX)))
+            })
+        };
+        if [a, b, c, d].into_iter().all(all_ones) {
+            return Some((inst.read(Reg::V(reg))?, None));
+        }
+        let packed = |[a, b, c, d]: [Value; 4]| {
+            a == b && a == c && a == d && writer(a).is_some_and(|w| matches!(w.name(),
+                "v_or_b32" | "v_or3_b32" | "v_lshl_or_b32" | "v_and_or_b32" |
+                "v_bfi_b32" | "v_perm_b32" | "v_alignbit_b32" | "s_or_b32"))
+        };
+        if packed([a, b, c, d]) {
+            return Some((inst.read(Reg::V(reg))?, None));
+        }
+        let Source::Phi { block, .. } = view else { return None };
+        let channel_phi = |v: Value| {
+            let &(owner, index) = self.phi_at.get(&v)?;
+            (owner == *block).then(|| &p.blocks[owner].phis[index])
+        };
+        let phis = [channel_phi(a)?, channel_phi(b)?, channel_phi(c)?, channel_phi(d)?];
+        let mut incoming = Vec::new();
+        for (index, &pred) in p.blocks[*block].preds.iter().enumerate() {
+            if self.block[pred].is_some() {
+                let edge = self.edges.get(&(pred, *block)).copied().or(self.tail[pred])?;
+                incoming.push((packed(phis.map(|phi| source(phi.args[index]))), edge));
+            }
+        }
+        if !incoming.iter().any(|&(is_packed, _)| is_packed) {
+            return None;
+        }
+        let tag = self.s.m.phi(self.block[*block]?, self.s.t.i1);
+        let incoming = incoming.into_iter().map(|(v, edge)| (self.s.m.bool(v), edge)).collect();
+        self.s.m.set_phi(tag, incoming);
+        Some((inst.read(Reg::V(reg))?, Some(tag)))
+    }
+
     /// The float value of a register value.
     fn float_of(&mut self, v: Value) -> Result<V, Why> {
         if let Some(&f) = self.floats.get(&v) {
@@ -13871,6 +14017,25 @@ impl<'a> Lower<'a> {
                 int(self, r)
             }
             "v_mov_b32" => {
+                // The raw reflections' ray budget cull: the adaptive tier the pass packs.
+                if self.ray_budget_mask && inst.machine.offset == 0x0a08 {
+                    let v12 = self
+                        .x
+                        .p
+                        .blocks
+                        .iter()
+                        .flat_map(|b| &b.insts)
+                        .find(|i| i.machine.offset == 0x0990)
+                        .and_then(|i| i.read(Reg::V(12)))
+                        .ok_or("reflection adaptive tier")?;
+                    let v12 = self.i32_of(v12)?;
+                    let m = &mut self.s.m;
+                    let three = m.i32(3);
+                    let one = m.i32(1);
+                    let t = m.bin(c, Bin::And, v12, three);
+                    let packed = m.bin(c, Bin::Add, t, one);
+                    return int(self, packed);
+                }
                 let a = self.modified_src_bits(inst, 0)?;
                 if v.clamp || v.omod != 0 {
                     let a = self.as_float(a);
@@ -14267,6 +14432,79 @@ impl<'a> Lower<'a> {
                     Cast::UiToFp
                 };
                 let r = self.s.m.cast(c, op, a, self.s.t.f32);
+                // The prepass maps a byte b to (b + 0.5) / 256. Its two bytes are replaced by
+                // 256 u - 0.5, so that the title's mapping receives u in [0, 1) at full precision.
+                let offset = inst.machine.offset;
+                let table_read = |p: &crate::ir::Program| {
+                    let source = inst.reads.iter().find(|r| matches!(r.0, Reg::V(_)))?.1;
+                    let load = p.blocks.iter().flat_map(|b| &b.insts)
+                        .find(|i| i.name() == "buffer_load_format_x" && i.writes.iter().any(|w| w.1 == source))?;
+                    Some((source, load.reads.iter().find(|r| matches!(r.0, Reg::V(_)))?.1))
+                };
+                let site = match self.ray_numbers {
+                    Some(super::rr_raw::RayPass::Opaque) if [super::rr_raw::RAY_NUMBERS_CVT, super::rr_raw::RAY_NUMBERS_CVT + 4].contains(&offset) => {
+                        let native = |at: usize| self.x.p.blocks.iter().flat_map(|b| &b.insts).find(|i| i.machine.offset == at);
+                        let x = native(super::rr_raw::RAY_NUMBERS_PIXEL).and_then(|i| i.read(Reg::V(10))).ok_or("ray pixel X")?;
+                        let y = native(super::rr_raw::RAY_NUMBERS_PIXEL).and_then(|i| i.read(Reg::V(11))).ok_or("ray pixel Y")?;
+                        let attempt = native(super::rr_raw::RAY_NUMBERS_TRY).and_then(|i| i.read(Reg::S(15))).ok_or("ray try")?;
+                        let (x, y, attempt) = (self.i32_of(x)?, self.i32_of(y)?, self.i32_of(attempt)?);
+                        let c = self.cur;
+                        let sixteen = self.s.m.i32(16);
+                        let attempt = self.s.m.bin(c, Bin::Shl, attempt, sixteen);
+                        let x = self.s.m.bin(c, Bin::Xor, x, attempt);
+                        Some((x, y, offset == super::rr_raw::RAY_NUMBERS_CVT))
+                    }
+                    Some(super::rr_raw::RayPass::Water) if matches!(name, "v_cvt_f32_ubyte0" | "v_cvt_f32_ubyte1") && let Some((word, index)) = table_read(self.x.p) => {
+                        let (word, index) = (self.i32_of(word)?, self.i32_of(index)?);
+                        let Val::I32(group) = self.compute_id("groupId.i32", 94, 0) else { return Err("ray group") };
+                        let (e, i32t) = (self.s.entry, self.s.t.i32);
+                        let thread = self.s.op(e, "flattenedThreadIdInGroup.i32", Attr::ReadNone, i32t, 96, &[]);
+                        let c = self.cur;
+                        let m = &mut self.s.m;
+                        let (golden, eight) = (m.i32(0x9e37_79b9), m.i32(8));
+                        let x = m.bin(c, Bin::Mul, word, golden);
+                        let x = m.bin(c, Bin::Add, x, index);
+                        let y = m.bin(c, Bin::Shl, group, eight);
+                        let y = m.bin(c, Bin::Add, y, thread);
+                        Some((x, y, name == "v_cvt_f32_ubyte1"))
+                    }
+                    _ => None,
+                };
+                let r = match site {
+                    Some((x, y, second)) => {
+                        let z = self.host_word(RootType::Other(super::USER_REFLECTION_FRAME), 0, 0);
+                        let c = self.cur;
+                        let f32t = self.s.t.f32;
+                        let m = &mut self.s.m;
+                        let sixteen = m.i32(16);
+                        // PCG3D (Jarzynski and Olano, "Hash Functions for GPU Rendering", 2020).
+                        let (mul, add) = (m.i32(1_664_525), m.i32(1_013_904_223));
+                        let mut v = [x, y, z].map(|a| {
+                            let a = m.bin(c, Bin::Mul, a, mul);
+                            m.bin(c, Bin::Add, a, add)
+                        });
+                        for round in 0..2 {
+                            for (i, j, k) in [(0, 1, 2), (1, 2, 0), (2, 0, 1)] {
+                                let p = m.bin(c, Bin::Mul, v[j], v[k]);
+                                v[i] = m.bin(c, Bin::Add, v[i], p);
+                            }
+                            if round == 0 {
+                                v = v.map(|a| {
+                                    let s = m.bin(c, Bin::LShr, a, sixteen);
+                                    m.bin(c, Bin::Xor, a, s)
+                                });
+                            }
+                        }
+                        let eight = m.i32(8);
+                        let bits = m.bin(c, Bin::LShr, v[usize::from(second)], eight);
+                        let u = m.cast(c, Cast::UiToFp, bits, f32t);
+                        let scale = m.f32((256.0f32 / 16_777_216.0).to_bits());
+                        let half = m.f32((-0.5f32).to_bits());
+                        let u = m.bin(c, Bin::Mul, u, scale);
+                        m.bin(c, Bin::Add, u, half)
+                    }
+                    _ => r,
+                };
                 float(self, r)
             }
             "v_fma_mix_f32" | "v_fma_mixlo_f16" | "v_fma_mixhi_f16" => {
@@ -14674,6 +14912,34 @@ impl<'a> Lower<'a> {
             }
             _ => {
                 let r = self.integer(inst, name)?;
+                // The opaque ray prepass reads its sample table at `y << 7 | x` (128x128 texels,
+                // 8 layers chosen by `frame mod history length`). Each 8-frame cycle of the
+                // title's 64-frame counter shifts the texel by a fixed torus offset.
+                let r = match self.sample_cycle {
+                    Some(cycle) if inst.machine.offset == cycle.table && name == "v_and_or_b32" => {
+                        let frame = self.x.p.blocks.iter().flat_map(|b| &b.insts)
+                            .find(|i| i.machine.offset == cycle.frame_read)
+                            .and_then(|i| i.read(Reg::S(cycle.frame_sgpr)))
+                            .ok_or("ray prepass frame counter")?;
+                        let frame = self.i32_of(frame)?;
+                        let c = self.cur;
+                        let m = &mut self.s.m;
+                        let (three, seven, mask) = (m.i32(3), m.i32(7), m.i32(127));
+                        let phase = m.bin(c, Bin::LShr, frame, three);
+                        let phase = m.bin(c, Bin::And, phase, seven);
+                        let [sx, sy] = [37, 89].map(|step| m.i32(step));
+                        let ox = m.bin(c, Bin::Mul, phase, sx);
+                        let oy = m.bin(c, Bin::Mul, phase, sy);
+                        let x = m.bin(c, Bin::Add, r, ox);
+                        let x = m.bin(c, Bin::And, x, mask);
+                        let y = m.bin(c, Bin::LShr, r, seven);
+                        let y = m.bin(c, Bin::Add, y, oy);
+                        let y = m.bin(c, Bin::And, y, mask);
+                        let y = m.bin(c, Bin::Shl, y, seven);
+                        m.bin(c, Bin::Or, y, x)
+                    }
+                    _ => r,
+                };
                 int(self, r)
             }
         }
@@ -16202,6 +16468,28 @@ impl<'a> Lower<'a> {
             }
             _ => return Err(inst.name()),
         };
+        // With the raw reflections every pixel of every layer traces its ray: the ray budget
+        // cull pass keeps them all (`rr_raw::REFLECTION_KEEP_MASK`, four of four in each 2x2
+        // block), as the title's Ultra reflections on the full grid do.
+        let r = if self.ray_budget_mask && inst.machine.offset == 0x0a4c && inst.name() == "v_cmpx_ne_u32" {
+            self.s.m.bool(true)
+        } else {
+            r
+        };
+        // The material mask pass sets stencil bit 2 (no ray) where its roughness and view
+        // term is above an interleaved gradient noise. With the title's reflection denoiser
+        // off under the raw reflections, those dithered holes are filled by no pass and leave
+        // grainy steep-angle floor reflections, so bit 2 stays only where the term reaches 1.
+        let r = if self.reflection_dither
+            && super::rr_raw::REFLECTION_DITHER_TESTS.contains(&inst.machine.offset)
+            && inst.name() == "v_cmp_gt_f32"
+        {
+            let term = self.fsrc(inst, 0)?;
+            let one = self.s.m.f32(1.0f32.to_bits());
+            self.s.m.cmp(self.cur, pred::OGE, term, one)
+        } else {
+            r
+        };
         self.lane_bits_for(inst, r);
         Ok(())
     }
@@ -16832,6 +17120,35 @@ impl<'a> Lower<'a> {
             let Operand::Vector { reg, .. } = *data else {
                 return Err("image store data");
             };
+            // The raw reflections: a resolve stores this frame's own sample where a ray was
+            // traced (`reflection_color.rs`), and a packed word is stored as the integer it is.
+            let guard = if kind == 2 && !*d16 {
+                self.current_reflection_store(site, src, &cs, guard, inst, reg)?
+            } else {
+                guard
+            };
+            let mut float_guard = guard;
+            if !*d16 && !int_store && let Some((word, tag)) = self.packed_word(inst, reg, src) {
+                let x = self.i32_of(word)?;
+                let h = self.handle(site, src, false, (kind | 0x1000, 0x405))?;
+                let integer_guard = tag.map(|tag| {
+                    let yes = self.s.m.bool(true);
+                    let float = self.s.m.bin(self.cur, Bin::Xor, tag, yes);
+                    float_guard = Some(guard.map_or(float, |g| self.s.m.bin(self.cur, Bin::And, g, float)));
+                    guard.map_or(tag, |g| self.s.m.bin(self.cur, Bin::And, g, tag))
+                }).or(guard);
+                let at = self.begin_guarded(integer_guard);
+                let mut args = vec![h];
+                args.extend_from_slice(&cs);
+                args.extend([x; 4]);
+                args.push(self.s.m.i8(0xF));
+                let void = self.s.t.void;
+                self.s.op(self.cur, "textureStore.i32", Attr::NoUnwind, void, 67, &args);
+                self.end_guarded(at, &[]);
+                if tag.is_none() {
+                    return Ok(());
+                }
+            }
             let mut vals = Vec::new();
             for k in 0..4u8 {
                 // d16: two f16 channels per VGPR, low half first.
@@ -16864,7 +17181,7 @@ impl<'a> Lower<'a> {
             } else {
                 None
             };
-            let at = self.begin_guarded(guard);
+            let at = self.begin_guarded(float_guard);
             let op_name = if int_store { "textureStore.i32" } else { "textureStore.f32" };
             let void = self.s.t.void;
             if let Some((uv_x, uv_y, cx, cy)) = submerged_dims {

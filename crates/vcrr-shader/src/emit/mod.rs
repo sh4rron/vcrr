@@ -122,6 +122,8 @@ mod made;
 mod meshexact;
 mod own_bits;
 mod rect;
+mod rr_raw;
+pub use rr_raw::{REFLECTION_KEEP_MASK, WATER_RESOLVE_EXTENT, raw_reflections_for, rr_raw, set_rr_raw};
 mod sampler;
 mod shader;
 mod threading;
@@ -150,7 +152,7 @@ pub use shader::{
     PROMO_CBV_MAX_BYTES, PROMO_CBV_SPACE, PromoCbv, TABLE_SLOT_MASK, USER_PROMO_DELTAS,
     USER_PROMO_DELTAS_WIDE, stage_max_promo,
     BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS, SLOT_STRIDES,
-    SLOT_STRIDES_COUNT, SLOT_TABLES, USER_DATA_SPACE, USER_GROUP_BASE, USER_MEMORY_BASE, USER_QUAD_MASK, USER_ZERO,
+    SLOT_STRIDES_COUNT, SLOT_TABLES, USER_DATA_SPACE, USER_GROUP_BASE, USER_MEMORY_BASE, USER_QUAD_MASK, USER_REFLECTION_FRAME, USER_REFLECTION_RESOLVE, USER_ZERO,
     USER_VIEW_ADDRESS, USER_VIEW_BIAS, VIEW_CONSTANT, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, heap_view_slot, set_view_heap_limit, set_view_title_limit, view_heap_limit, view_title_limit,
 };
 pub use shader::{LOOP_REPORT_ENTRIES, loop_report_read, loop_report_slot};
@@ -2013,7 +2015,7 @@ fn emit_program(
         || {
             lower::with_idle_lds_reads(by_hash::idle_lds_reads(c), || {
                 lower::with_idle_raw_loads(by_hash::idle_raw_loads(c), || {
-                    with_sound_legacy_muls(by_hash::sound_legacy_muls(c), || lower::lower(&parts))
+                    with_sound_legacy_muls(by_hash::sound_legacy_muls(c), || lower::lower_container(&parts, c.digest))
                 })
             })
         },

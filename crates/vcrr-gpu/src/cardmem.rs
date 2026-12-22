@@ -657,6 +657,21 @@ fn share_asked() -> Option<bool> {
     *ASKED
 }
 
+/// Whether the title's reflections can trace on the full grid (`crate::rrraw::full_grid`). Their
+/// textures are then of the scene's size, and in shared memory they and the scene's colour
+/// overwrite each other. So only without sharing, on a card with room for that (16 GB and up);
+/// the pool is then never shared by its need either ([`may_share_by_need`]).
+pub(crate) fn room_for_full_grid() -> bool {
+    full_grid_rule(share_pool(), share_asked(), figures().map(|f| f.budget))
+}
+
+fn full_grid_rule(share: bool, asked: Option<bool>, budget: Option<u64>) -> bool {
+    !share && (asked == Some(false) || budget.is_some_and(|b| b >= FULL_GRID_FROM))
+}
+
+/// The budget of a card of 16 GB is about 15.
+const FULL_GRID_FROM: u64 = 14 << 30;
+
 /// Whether [`share_pool`] may still become true by what a placement of the
 /// pool needs ([`share_pool_of`]): discrete NVIDIA on native Windows,
 /// where 12-16 GB cards benefit from sharing when the alias pool exceeds
@@ -664,6 +679,7 @@ fn share_asked() -> Option<bool> {
 pub(crate) fn may_share_by_need() -> bool {
     static NVIDIA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     share_asked().is_none()
+        && !crate::rrraw::full_grid()
         && figures().is_some()
         && !crate::host::on_wine()
         && crate::host::host().is_some_and(|h| *NVIDIA.get_or_init(|| h.is_discrete_nvidia()))
@@ -1101,5 +1117,19 @@ mod share_hardware_tests {
                 assert!(copy.pooled() && crate::cardmem::share_pool());
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod full_grid_tests {
+    use super::*;
+
+    #[test]
+    fn the_full_reflection_grid_is_for_cards_that_never_share_the_pool() {
+        let gb = |n: u64| Some(n << 30);
+        assert!(full_grid_rule(false, None, gb(15)));
+        assert!(!full_grid_rule(false, None, gb(11)), "a 12 GB card may come to share by need");
+        assert!(!full_grid_rule(true, None, gb(7)) && !full_grid_rule(true, Some(true), gb(23)));
+        assert!(full_grid_rule(false, Some(false), gb(7)) && !full_grid_rule(false, None, None));
     }
 }

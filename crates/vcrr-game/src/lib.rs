@@ -5,6 +5,7 @@
 pub mod hooks;
 pub mod mips;
 pub mod prompts;
+pub mod rawrefl;
 pub mod seed_pipelines;
 pub mod settings;
 pub mod sgd5;
@@ -21,6 +22,8 @@ pub struct KnownBuild {
     pub key_prompts: prompts::HookOffsets,
     /// Pipeline keys its draws asked for in earlier runs.
     pub seed_pipelines: seed_pipelines::SeedPipelines,
+    /// Raw reflections for Ray Reconstruction ([`rawrefl`]).
+    pub raw_reflections: &'static [rawrefl::CodePatch],
 }
 
 /// Builds we support.
@@ -34,6 +37,7 @@ pub const KNOWN_BUILDS: &[KnownBuild] = &[KnownBuild {
         class_lookup_entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x60],
     },
     seed_pipelines: seed_pipelines::XBOX_SERIES_MASTER,
+    raw_reflections: rawrefl::XBOX_SERIES_MASTER,
 }];
 
 /// Looks up a build by the BLAKE3 hash of its executable.

@@ -80,6 +80,8 @@ const SCOPED_SOURCES: &[&str] = &[
     "emit/rayquery.rs",
     "emit/sites.rs",
     "emit/heat_haze.rs",
+    "emit/rr_raw.rs",
+    "emit/lower/reflection_color.rs",
 ];
 
 const DATA_SOURCES: &[&str] = &[
