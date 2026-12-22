@@ -1,3 +1,4 @@
+# The shell for cross-building the Windows binaries on Linux.
 { pkgs, ... }:
 {
   packages = [

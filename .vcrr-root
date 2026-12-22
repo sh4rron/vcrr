@@ -1,4 +1,5 @@
 This marker file identifies the root of the vcrr source tree.
+Keep it at the top of the repository.
 
 Tools refuse to write game-derived output (caches, converted assets, prepared
 images, logs containing game data) anywhere below a directory that contains

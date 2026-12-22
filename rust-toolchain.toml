@@ -1,3 +1,4 @@
+# The toolchain every build uses. Release hashes depend on it.
 [toolchain]
 channel = "1.98.1"
 targets = ["x86_64-pc-windows-msvc"]

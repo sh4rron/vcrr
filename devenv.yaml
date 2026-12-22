@@ -1,3 +1,4 @@
+# Inputs of the devenv shell (devenv.nix).
 inputs:
   nixpkgs:
     url: github:NixOS/nixpkgs/nixpkgs-unstable
