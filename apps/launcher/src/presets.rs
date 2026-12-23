@@ -17,21 +17,22 @@ pub struct Preset {
     pub upscaler_mode: &'static str,
     /// Frame generation 2x (on cards that have it: RTX 40 and later).
     pub framegen: bool,
-    /// The least video memory it is for, in GB (for the "needs" note).
+    /// The least video memory it was made to run on, in GB. Every card may pick it all the same.
     pub min_vram_gb: u32,
     /// The video memory it is made for, in GB (for the "recommended" note); below it, down to
     /// [`Preset::min_vram_gb`], it is trimmed to fit ([`for_display`], [`graphics_lines`]).
     pub recommended_vram_gb: u32,
 }
 
+/// In the order they are shown: the lightest first.
 pub const PRESETS: [Preset; 5] = [
+    Preset { id: "laptop", console: "series-s", resolution: "1920x1080", upscaler_mode: "quality", framegen: false, min_vram_gb: 4, recommended_vram_gb: 4 },
+    Preset { id: "series-s", console: "series-s", resolution: "2560x1440", upscaler_mode: "quality", framegen: false, min_vram_gb: 8, recommended_vram_gb: 8 },
+    Preset { id: "series-x", console: "series-x", resolution: "2560x1440", upscaler_mode: "quality", framegen: true, min_vram_gb: 12, recommended_vram_gb: 12 },
+    Preset { id: "series-x-4k", console: "series-x", resolution: "3840x2160", upscaler_mode: "performance", framegen: true, min_vram_gb: 16, recommended_vram_gb: 16 },
     // The display's own size ([`for_display`]), DLSS Balanced and the title's settings raised
     // past the Series X ones ([`PS5_PRO_GRAPHICS`]).
     Preset { id: "ps5-pro", console: "series-x", resolution: "2560x1440", upscaler_mode: "balanced", framegen: true, min_vram_gb: 8, recommended_vram_gb: 12 },
-    Preset { id: "laptop", console: "series-s", resolution: "1920x1080", upscaler_mode: "quality", framegen: false, min_vram_gb: 4, recommended_vram_gb: 4 },
-    Preset { id: "series-s", console: "series-s", resolution: "2560x1440", upscaler_mode: "quality", framegen: false, min_vram_gb: 10, recommended_vram_gb: 10 },
-    Preset { id: "series-x", console: "series-x", resolution: "2560x1440", upscaler_mode: "quality", framegen: true, min_vram_gb: 16, recommended_vram_gb: 16 },
-    Preset { id: "series-x-4k", console: "series-x", resolution: "3840x2160", upscaler_mode: "performance", framegen: true, min_vram_gb: 16, recommended_vram_gb: 16 },
 ];
 
 /// The title's own settings (`settings.ini`'s `[untested]`) of the PS5 Pro preset: high and
@@ -196,7 +197,14 @@ mod tests {
         for vram in [0.0, 3.9, 5.8] {
             assert_eq!(recommended(vram), "laptop", "{vram}");
         }
-        assert_eq!(PRESETS[0].id, "ps5-pro", "shown first");
+    }
+
+    #[test]
+    fn the_presets_go_from_the_lightest_to_ps5_pro() {
+        assert_eq!(PRESETS.each_ref().map(|p| p.id), ["laptop", "series-s", "series-x", "series-x-4k", "ps5-pro"]);
+        let asks = |id| by_id(id).unwrap().recommended_vram_gb;
+        assert!(asks("series-s") <= by_id("ps5-pro").unwrap().min_vram_gb, "a lighter preset asks for no more than PS5 Pro runs on");
+        assert!(asks("series-x") <= asks("ps5-pro"));
     }
 
     #[test]

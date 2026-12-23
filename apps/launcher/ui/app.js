@@ -298,14 +298,14 @@ function showPresets() {
   const cur = S.settings.preset || S.init.recommended;
   S.init.presets.forEach(p => {
     const best = p.id === S.init.recommended;
-    const tooBig = hw.vram_gb && hw.vram_gb + 0.6 < p.min_vram_gb;
-    const lighter = hw.vram_gb && !tooBig && hw.vram_gb + 0.6 < p.recommended_vram_gb;
-    const b = el('button', 'preset' + (p.id === cur ? ' on' : '') + (tooBig ? ' dim' : ''));
+    // Advice only: every preset can be picked on every card.
+    const lighter = !best && hw.vram_gb && hw.vram_gb + 0.6 < p.recommended_vram_gb;
+    const b = el('button', 'preset' + (p.id === cur ? ' on' : ''));
     b.innerHTML = `<span class="tick">${icon('i-check')}</span>
       <span class="name">${esc(t('p.' + p.id))}</span>
       <span class="spec">${esc(presetSpec(p))}</span>
       <span class="spec">${esc(t('p.' + p.id + '.d'))}</span>
-      <span class="tags">${best ? `<span class="badge accent">${esc(t('p.best'))}</span>` : ''}${tooBig ? `<span class="badge">${esc(t('p.need', p.min_vram_gb))}</span>` : ''}${lighter ? `<span class="badge">${esc(t('p.rec', p.recommended_vram_gb))}</span>` : ''}</span>`;
+      <span class="tags">${best ? `<span class="badge accent">${esc(t('p.best'))}</span>` : ''}${lighter ? `<span class="badge">${esc(t('p.rec', p.recommended_vram_gb))}</span>` : ''}</span>`;
     b.onclick = () => { S.settings.preset = p.id; showPresets(); };
     box.append(b);
   });
