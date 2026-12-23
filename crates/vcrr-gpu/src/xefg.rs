@@ -1,5 +1,5 @@
 //! Intel XeSS frame generation (`frame_generator = xess` in the settings with their multiplier, or
-//! `VCRR_XESS_FG=<2..4>`, which wins: 2x to 4x, within what the card offers; read at the start) from
+//! `VCRR_XESS_FG=<2..4>`, which wins: 2x to 4x, within what the card offers) from
 //! Intel's `libxess_fg.dll` and `libxell.dll` in `VCRR_XESS_PATH`. Unlike [`crate::dlssfg`], whose own pacer shows
 //! the frames it generates, XeSS FG is a swap chain: Intel's proxy is made in place of ours ([`swap_chain`]) and
 //! generates and paces the frames itself at each present. It needs Intel's latency library (XeLL) beside it, whose
@@ -10,6 +10,9 @@
 //! that copies the frame into the back buffer ([`tag`]), with the picture before the title's interface planes as the
 //! HUD-less picture: the interface is kept out of the generated frames. Works with any upscaler of the layer's (FSR,
 //! XeSS, DLSS), not with the title's own (no dispatch of ours gives the inputs).
+//!
+//! The settings' choice takes effect at once: at the next present the presenter is made again with Intel's swap
+//! chain or without it ([`changed`], [`gone`]).
 //!
 //! While Intel's XeSS swap chain presents, FSR/DLSS frame generation
 //! ([`crate::dlssfg`]) and AMD's swap chain ([`crate::fsrfg`]) stay off: one generator.
@@ -133,7 +136,9 @@ struct Api {
     tag_constants: unsafe extern "C" fn(Handle, u32, *const FrameConstants) -> i32,
     set_present_id: unsafe extern "C" fn(Handle, u32) -> i32,
     last_status: unsafe extern "C" fn(Handle, *mut PresentStatus) -> i32,
+    destroy: unsafe extern "C" fn(Handle) -> i32,
     xell_create: unsafe extern "C" fn(*mut c_void, *mut Handle) -> i32,
+    xell_destroy: unsafe extern "C" fn(Handle) -> i32,
     xell_sleep_mode: unsafe extern "C" fn(Handle, *const SleepParams) -> i32,
     xell_sleep: unsafe extern "C" fn(Handle, u32) -> i32,
     xell_marker: unsafe extern "C" fn(Handle, u32, u32) -> i32,
@@ -148,19 +153,44 @@ fn variable() -> u32 {
     *ASKED.get_or_init(|| std::env::var("VCRR_XESS_FG").ok().and_then(|v| v.trim().trim_end_matches(['x', 'X']).parse().ok()).filter(|n| (2..=4).contains(n)).unwrap_or(0))
 }
 
-/// The settings' frame generator is XeSS, as of the first question: the device and its swap chain are made for it.
+/// `VCRR_XESS_FG` asks for it: for the whole run, whatever the settings say.
+pub(crate) fn forced() -> bool {
+    variable() > 0
+}
+
+/// The settings choose XeSS and have frame generation on, now.
 pub(crate) fn from_settings() -> bool {
-    static CHOSEN: OnceLock<bool> = OnceLock::new();
-    variable() == 0 && *CHOSEN.get_or_init(crate::dlssfg::xess_asked)
+    !forced() && crate::dlssfg::xess_asked() && crate::dlssfg::asked_count() > 0
 }
 
-/// XeSS frame generation is asked for in this run, by the variable or the settings.
+/// Intel's swap chain could not be made: not tried again until XeSS is chosen anew.
+static REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// XeSS frame generation is asked for, by the variable or the settings, and not known to fail here.
 pub(crate) fn on() -> bool {
-    variable() > 0 || from_settings()
+    (forced() || from_settings()) && !REFUSED.load(Relaxed)
 }
 
-/// The multiplier asked for: the variable's, else the settings' (2x while they have generation off, so that turning it
-/// on in the menu finds a swap chain that can).
+/// It is asked for but its swap chain could not be made (the menu says so).
+pub(crate) fn refused() -> bool {
+    from_settings() && REFUSED.load(Relaxed)
+}
+
+/// Whether the swap chain in use is the other kind than the one asked for now, so that the presenter is to be made
+/// again. Asked at each present.
+pub(crate) fn changed() -> bool {
+    let asked = forced() || from_settings();
+    if !asked {
+        REFUSED.store(false, Relaxed);
+    }
+    remake(asked, REFUSED.load(Relaxed), presents())
+}
+
+fn remake(asked: bool, refused: bool, presents: bool) -> bool {
+    (asked && !refused) != presents
+}
+
+/// The multiplier asked for: the variable's, else the settings'.
 fn asked() -> u32 {
     if from_settings() { multiplier(crate::dlssfg::asked_count()) } else { variable() }
 }
@@ -169,12 +199,12 @@ fn multiplier(generated: u32) -> u32 {
     (generated + 1).clamp(2, 4)
 }
 
-/// Whether frames are to be generated now: chosen in the settings, the menu turns them off and on.
+/// Whether frames are to be generated now (no longer, between the menu's change and the next present).
 pub(crate) fn generates() -> bool {
-    variable() > 0 || (from_settings() && crate::dlssfg::asked_count() > 0)
+    forced() || from_settings()
 }
 
-/// Intel's swap chain presents in this run (made at the swap chain's creation). Read without [`RUNNING`]'s lock: the
+/// Intel's swap chain presents (made at the swap chain's creation). Read without [`RUNNING`]'s lock: the
 /// presenting thread holds it through XeLL's wait ([`sleep`]), and other threads ask this each frame.
 pub(crate) fn presents() -> bool {
     PRESENTS.load(Acquire)
@@ -269,7 +299,9 @@ fn load() -> Result<Api, String> {
         tag_constants: f!(fg, c"xefgSwapChainTagFrameConstants"),
         set_present_id: f!(fg, c"xefgSwapChainSetPresentId"),
         last_status: f!(fg, c"xefgSwapChainGetLastPresentStatus"),
+        destroy: f!(fg, c"xefgSwapChainDestroy"),
         xell_create: f!(xell, c"xellD3D12CreateContext"),
+        xell_destroy: f!(xell, c"xellDestroyContext"),
         xell_sleep_mode: f!(xell, c"xellSetSleepMode"),
         xell_sleep: f!(xell, c"xellSleep"),
         xell_marker: f!(xell, c"xellAddMarkerData"),
@@ -389,6 +421,32 @@ fn held() -> std::sync::MutexGuard<'static, Option<Running>> {
     RUNNING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The presenter let go of its swap chain: if it was Intel's, its context and XeLL's are destroyed (the card has run
+/// all that used them, and no reference of ours to the swap chain is left).
+pub(crate) fn gone() {
+    let Some(r) = held().take() else { return };
+    PRESENTS.store(false, Release);
+    SHOWN_EACH.store(0, Relaxed);
+    CAPPED_TO.store(0, Relaxed);
+    if let Some(api) = api() {
+        destroy(api, r.fg, r.xell);
+        tracing::info!("XeSS frame generation: its swap chain is gone");
+    }
+}
+
+/// Destroys what was made of the two contexts, XeSS FG's first: it uses XeLL's.
+fn destroy(api: &Api, fg: Handle, xell: Handle) {
+    // SAFETY: contexts these functions' libraries made, each destroyed once.
+    unsafe {
+        if !fg.is_null() {
+            (api.destroy)(fg);
+        }
+        if !xell.is_null() {
+            (api.xell_destroy)(xell);
+        }
+    }
+}
+
 /// Intel's proxy swap chain for `hwnd` in place of a plain one, when XeSS FG is asked for; `None` (asked for or
 /// not) leaves the plain one to the caller. Depth inverted, motion vectors at render size without jitter: the
 /// title's; a frame of another kind is presented without generation.
@@ -402,6 +460,18 @@ pub(crate) fn swap_chain(
     if !on() {
         return None;
     }
+    let made = make(factory, device, queue, hwnd, desc);
+    REFUSED.store(made.is_none(), Relaxed);
+    made
+}
+
+fn make(
+    factory: &IDXGIFactory2,
+    device: &ID3D12Device,
+    queue: &ID3D12CommandQueue,
+    hwnd: HWND,
+    desc: &DXGI_SWAP_CHAIN_DESC1,
+) -> Option<IDXGISwapChain3> {
     let api = api()?;
     let mut xell = null_mut();
     // SAFETY: the host device and room for the handle.
@@ -417,6 +487,7 @@ pub(crate) fn swap_chain(
     // SAFETY: as above.
     if unsafe { (api.create)(device.as_raw(), &mut fg) } != SUCCESS || fg.is_null() {
         tracing::warn!("XeSS frame generation: not supported on this device; presenting without it");
+        destroy(api, null_mut(), xell);
         return None;
     }
     let flags = INIT_INVERTED_DEPTH;
@@ -445,6 +516,7 @@ pub(crate) fn swap_chain(
     };
     if code != SUCCESS || chain.is_null() {
         tracing::warn!(code, "XeSS frame generation: its swap chain could not be made; presenting without it");
+        destroy(api, fg, xell);
         return None;
     }
     let mut props = Properties::default();
@@ -474,6 +546,7 @@ pub(crate) fn swap_chain(
         Ok(sc) => sc,
         Err(e) => {
             tracing::warn!(error = %e, "XeSS frame generation: swap chain did not cast to IDXGISwapChain3; presenting without it");
+            destroy(api, fg, xell);
             return None;
         }
     };
@@ -669,5 +742,20 @@ mod tests {
     #[test]
     fn the_settings_multiplier_stays_within_intels() {
         assert_eq!([0, 1, 2, 3, 5].map(super::multiplier), [2, 2, 3, 4, 4]);
+    }
+
+    /// Choosing it or leaving it in the menu makes the swap chain again once; one that could not be made is not tried
+    /// at every present.
+    #[test]
+    fn the_swap_chain_is_made_again_when_the_choice_changes_and_only_then() {
+        for (asked, refused, presents, again) in [
+            (false, false, false, false),
+            (true, false, false, true),
+            (true, false, true, false),
+            (false, false, true, true),
+            (true, true, false, false),
+        ] {
+            assert_eq!(super::remake(asked, refused, presents), again, "{asked} {refused} {presents}");
+        }
     }
 }

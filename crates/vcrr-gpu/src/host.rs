@@ -2516,7 +2516,9 @@ fn create() -> windows::core::Result<Host> {
         }
         // Streamline, only on explicit opt-in (`VCRR_FG_BACKEND=streamline`):
         // loaded before the device. Unset, nothing of it is loaded or run.
-        if !crate::xefg::on() {
+        // With XeSS chosen in the settings it is loaded all the same: the menu
+        // can change the generator in the run.
+        if !crate::xefg::forced() {
             if crate::slproxy::wanted() {
                 crate::slproxy::init();
             } else if crate::slfg::backend_streamline() {
@@ -18428,7 +18430,7 @@ fn native_buffer_count(frame_generation: bool, frame_warp: bool, asked: u32) -> 
 fn buffers() -> u32 {
     if crate::slproxy::reflex_ready() {
         crate::dlssfg::SLPROXY_BUFFERS
-    } else if crate::slfg::ready() {
+    } else if crate::slfg::ready() && !crate::xefg::on() {
         crate::slfg::buffers()
     } else {
         native_buffer_count(!frame_generation_off(), crate::framewarp::wanted(), asked_buffers())
@@ -20866,6 +20868,23 @@ impl Host {
             // for another, the helpers that read it find none.
             SHOWN_IN.store(0, Ordering::Release);
             *presenter = None;
+            crate::slfg::swap_chain_gone();
+            crate::xefg::gone();
+        }
+        // Intel's frame generation was chosen or left in the menu: its swap
+        // chain takes the place of the one in use, or gives it back.
+        if let Some(p) = presenter.as_ref()
+            && crate::xefg::changed()
+        {
+            settle_now(WHY_SYNC);
+            if !drained(crate::dlssfg::before_resize(self, p.present_queue.as_deref(), true), frame, None) {
+                return None;
+            }
+            crate::slfg::resizing();
+            *presenter = None;
+            crate::dlssfg::swap_chain_gone();
+            crate::slfg::swap_chain_gone();
+            crate::xefg::gone();
         }
         if presenter.is_none() {
             *presenter = match self.presenter(width, height, format) {
@@ -21272,7 +21291,7 @@ impl Host {
             if let Err(e) = associated {
                 tracing::warn!(error = %e, "window: DXGI still handles Alt+Enter (its full-screen state shows nothing)");
             }
-            SHOWN_IN.store(hwnd.0 as usize, Ordering::Release);
+            let same_window = SHOWN_IN.swap(hwnd.0 as usize, Ordering::AcqRel) == hwnd.0 as usize;
             let fg = GetForegroundWindow();
             let initially_focused = fg.0.is_null() || fg == hwnd;
             crate::frame::set_window_focused(initially_focused);
@@ -21284,6 +21303,8 @@ impl Host {
                 .trim()
                 .to_ascii_lowercase();
             match display_mode.as_str() {
+                // Another swap chain for the same window leaves it as the player has it.
+                _ if same_window => {}
                 "borderless" | "borderless-fullscreen" | "borderless_fullscreen" | "fullscreen" | "exclusive" => {
                     let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
                         Some(hwnd),

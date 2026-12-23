@@ -14,7 +14,7 @@ vcrr ships none of these third-party files, and their licences do not let us: NV
 | RTX 40 | DLSS | 2x; 3x–6x with F10 → Frames → **MFG Unlocker** on (under *Compatibility mods*) (built in, no extra file; needs DLSS-G 310.1 or newer) |
 | RTX 20/30, GTX | FSR, or MVFG | FSR 2x; MVFG up to 6x |
 | AMD, Intel | FSR, or MVFG | FSR 2x; MVFG up to 6x |
-| Any card | Intel XeSS (`frame_generator = xess`, from the next start) | 2x; 3x and 4x on Intel Arc |
+| Any card | Intel XeSS (`frame_generator = xess`) | 2x; 3x and 4x on Intel Arc |
 
 DLSS frame generation does not start on RTX 20/30 cards: NVIDIA's DLSS-G needs an RTX 40 or newer. With no generator named, vcrr uses FSR there.
 

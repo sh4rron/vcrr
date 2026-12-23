@@ -567,7 +567,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generator",
         page: Page::Picture,
         label: "Frame generator",
-        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation, AMD FSR's, MVFG, the layer's own (any card, up to 6x), DittoSR's (its ini's frame_gen=1), Slproxy (NVIDIA Streamline swap chain; takes effect on next start), or Intel XeSS (any card, 2x; 3x and 4x on Intel Arc; takes effect on next start). Each works with each upscaler.",
+        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation, AMD FSR's, MVFG, the layer's own (any card, up to 6x), DittoSR's (its ini's frame_gen=1), Slproxy (NVIDIA Streamline swap chain; takes effect on next start), or Intel XeSS (any card, 2x; 3x and 4x on Intel Arc). Each works with each upscaler.",
         target: Target::FrameGenerator,
         choices: &[c("dlss", 1.0), c("fsr", 2.0), c("mvfg", 3.0), c("ditto", 4.0), c("slproxy", 5.0), c("xess", 6.0)],
         when: When::Now,

@@ -1098,6 +1098,14 @@ pub(crate) fn swap_chain_made(proxied: bool, error: Option<&windows::core::Error
     crate::hudless::update_wanted();
 }
 
+/// The presenter let go of its swap chain: until the next one is made, it is
+/// not Streamline's.
+pub(crate) fn swap_chain_gone() {
+    if SWAP_CHAIN_PROXIED.swap(false, AcqRel) {
+        crate::hudless::update_wanted();
+    }
+}
+
 fn frame_token(sl: &Sl, index: u32) -> Option<*mut abi::FrameToken> {
     let mut token = std::ptr::null_mut();
     // SAFETY: an out pointer and an index.

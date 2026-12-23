@@ -280,8 +280,9 @@ pub fn ask_generator(which: Option<u32>) {
 
 const XESS: u32 = 6;
 
-/// Intel's generator owns the swap chain too: it runs when this was so as the
-/// device was made. In a run it could not start in, the default generates.
+/// Intel's generator owns the swap chain too: the presenter is made again when
+/// this changes (`crate::xefg::changed`). Where Intel's cannot be made, the
+/// default generates.
 pub(crate) fn xess_asked() -> bool {
     ASKED_GENERATOR.load(Relaxed) == XESS && !framewarp::wanted()
 }
@@ -302,6 +303,7 @@ pub fn status() -> String {
         }
         return match crate::xefg::status() {
             Some((version, shown)) if crate::xefg::from_settings() => format!("Intel XeSS {version} {shown}x generates."),
+            None if crate::xefg::from_settings() => "Intel XeSS frame generation is on, waiting for the upscaler's frames.".to_owned(),
             Some((version, shown)) => {
                 format!("Intel XeSS {version} {shown}x generates (chosen at startup); these entries count in a run without it.")
             }
@@ -311,6 +313,9 @@ pub fn status() -> String {
     let asked = asked();
     if asked == 0 {
         return String::new();
+    }
+    if crate::xefg::refused() {
+        return "Intel XeSS frame generation could not start here (its files are missing or the card refused it); the default generates.".to_owned();
     }
     if let Some(said) = crate::slfg::status() {
         return said;
@@ -3915,6 +3920,14 @@ pub(crate) fn before_resize(
         overall = overall.combine(own.idle());
     }
     overall
+}
+
+/// The swap chain is let go for one another generator brings: nothing is
+/// generated until the next present takes up what is asked for.
+pub(crate) fn swap_chain_gone() {
+    forget_inputs();
+    set_generated_each(0);
+    RUNNING.store(0, Relaxed);
 }
 
 /// Whether the steps between shown pictures start when the card has made

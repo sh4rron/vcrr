@@ -762,9 +762,9 @@ pub fn restarts_title(s: &Setting) -> bool {
     TESSELLATION.contains(&s.key) || s.choices.iter().any(|c| c.text == "slproxy")
 }
 
-/// A frame generator that presents through a swap chain of its own.
+/// A frame generator that hooks the host device as it is made.
 fn is_start_pick(def: &Setting, pick: Pick) -> bool {
-    pick.is_some_and(|i| def.choices.get(i).is_some_and(|c| matches!(c.text, "slproxy" | "xess")))
+    pick.is_some_and(|i| def.choices.get(i).is_some_and(|c| c.text == "slproxy"))
 }
 
 /// Startup application phase for layer options: options that decide how the host
@@ -2219,9 +2219,9 @@ mod tests {
         let xess = parse(fg_def, "xess").expect("F10 offers Intel's generator");
         assert_eq!(opt.display_text(xess), "Intel XeSS");
         assert_eq!(parse(fg_def, "6"), Some(xess));
-        for (running, wanted) in [(dlss, xess), (xess, dlss)] {
+        for (running, wanted, live) in [(dlss, xess, true), (xess, dlss, true), (slproxy, xess, false), (xess, slproxy, false)] {
             (opt.running, opt.wanted) = (running, wanted);
-            assert!(matches!(opt.when(true), When::Start(_)));
+            assert_eq!(opt.when(true) == When::Now, live);
         }
     }
 
