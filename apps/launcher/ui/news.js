@@ -3,8 +3,8 @@
 const NEWS = [
   {
     v: 'v0.5.0',
-    added: ['wn.050.rrguides', 'wn.050.xessfg', 'wn.050.toggles'],
-    fixed: ['wn.050.vram', 'wn.050.amd', 'wn.050.preset'],
+    added: ['wn.050.preset', 'wn.050.rrguides', 'wn.050.xessfg', 'wn.050.toggles'],
+    fixed: ['wn.050.vram', 'wn.050.amd'],
   },
   {
     v: 'v0.4.3',

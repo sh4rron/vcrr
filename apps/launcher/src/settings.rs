@@ -22,6 +22,10 @@ pub struct Settings {
     /// The preset's lines are not in the title's `settings.ini` yet (its folder was not known
     /// when it was picked): written at the next chance.
     pub preset_pending: bool,
+    /// The upscaler mode (`presets::MODES`) and frame generation picked before the title had a
+    /// `settings.ini`: written with the pending preset. Empty and `None` once they are there.
+    pub pending_mode: String,
+    pub pending_framegen: Option<bool>,
     /// The console the game sees: "series-s" or "series-x" (as `series-s.cmd` / `series-x.cmd`).
     pub console: String,
     /// Display mode passed to `VCRR_DISPLAY_MODE`: "borderless" (default) or "windowed".
@@ -70,6 +74,8 @@ impl Default for Settings {
             theme: String::new(),
             preset: String::new(),
             preset_pending: false,
+            pending_mode: String::new(),
+            pending_framegen: None,
             console: String::new(),
             display_mode: String::new(),
             intro: false,
@@ -96,6 +102,8 @@ impl Settings {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
+        // The names of before 0.5.0 (a preset held the output size too).
+        s.preset = crate::presets::by_id(&s.preset).map(|p| p.id.to_owned()).unwrap_or_default();
         if s.console != "series-x" {
             s.console = "series-s".into();
         }
@@ -212,6 +220,8 @@ mod tests {
         let loaded = Settings::load(dir.path());
         assert_eq!(loaded.language, "id");
         assert_eq!(loaded.console_arg(), "series-x");
+        // The preset of an older launcher is the level it had, with nothing waiting to be written.
+        assert_eq!((loaded.preset.as_str(), loaded.pending_mode.as_str(), loaded.pending_framegen), ("series-s", "", None));
         assert_eq!(loaded.display_mode_arg(), "borderless");
         // The close button closes the launcher unless the tray is asked for, also after 0.4.3.
         assert!(!loaded.hide_on_close);

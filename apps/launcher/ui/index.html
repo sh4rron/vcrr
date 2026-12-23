@@ -108,7 +108,11 @@
       <p class="lede" data-i="p.n"></p>
       <div class="chips" id="hw-chips"></div>
       <div class="presets" id="preset-cards"></div>
-      <p class="fine" id="preset-note"></p>
+      <div class="card group picks">
+        <div class="row"><div class="grow"><b data-i="st.res"></b><span class="sub" data-i="p.res.d"></span></div><div class="seg" id="w-res"></div></div>
+        <div class="row"><div class="grow"><b id="w-mode-l"></b><span class="sub" data-i="p.mode.d"></span></div><div class="seg" id="w-mode"></div></div>
+        <div class="row"><div class="grow"><b data-i="q.fg"></b><span class="sub" id="w-fg-d"></span></div><div class="seg" id="w-fg"></div></div>
+      </div>
       <div class="actions">
         <button class="btn plain" data-go="parts" data-i="back"></button>
         <span class="spacer"></span>
@@ -190,6 +194,8 @@
         <div class="card quick hidden" id="quick">
           <div class="card-head"><h3 data-i="q.t"></h3><span class="sub" data-i="q.s"></span><button class="btn small q-auto" id="q-auto"><svg class="ic sm"><use href="#i-sparkles"/></svg><span data-i="q.auto"></span></button></div>
           <div class="q-row"><span class="q-l" data-i="q.preset"></span><div class="seg" id="q-preset"></div></div>
+          <div class="q-row"><span class="q-l" data-i="st.res"></span><div class="seg" id="q-res"></div></div>
+          <div class="q-row"><span class="q-l" id="q-mode-l"></span><div class="seg" id="q-mode"></div></div>
           <div class="q-row hidden" id="q-fg-row"><span class="q-l" data-i="q.fg"></span><div class="seg" id="q-fg"></div></div>
           <div class="q-row hidden" id="q-be-row"><span class="q-l" data-i="q.be"></span><div class="seg" id="q-be"></div></div>
           <div class="q-row hidden" id="q-r2-row"><span class="q-l" data-i="q.r2"></span><div class="seg" id="q-r2"></div><button class="btn ghost small" id="q-r2-add" data-i="q.r2.download"></button></div>

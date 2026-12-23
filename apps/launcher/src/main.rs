@@ -242,7 +242,7 @@ impl App {
         let Some(ini) = self.title_ini() else { return false };
         let preset = presets::by_id(&s.preset);
         let mut lines = preset
-            .map(|p| presets::title_lines(&presets::for_display(p, self.hw.display, self.hw.vram_gb), self.hw.nvidia, self.hw.framegen))
+            .map(|p| presets::title_lines(p, self.hw.nvidia, self.hw.framegen, presets::mode(&s.pending_mode), s.pending_framegen))
             .unwrap_or_default();
         if let Some(p) = preset
             && title::set(&ini, "untested", &presets::untested_lines(p, self.hw.vram_gb)).is_err()
@@ -264,6 +264,8 @@ impl App {
         }
         let mut s = s;
         s.preset_pending = false;
+        s.pending_mode.clear();
+        s.pending_framegen = None;
         self.store(s).is_ok()
     }
 
@@ -358,8 +360,11 @@ struct Init {
     options: options::Options,
     option_problems: Vec<String>,
     hw: hw::Hardware,
-    recommended: &'static str,
-    presets: Vec<presets::Preset>,
+    /// What the first setup fills in for this PC.
+    recommended: presets::Pick,
+    presets: &'static [presets::Preset],
+    /// The output sizes the first setup offers.
+    sizes: Vec<&'static str>,
     resolutions: &'static [&'static str],
     vcrr_found: bool,
     source_tree: bool,
@@ -383,8 +388,9 @@ fn init(app: State<'_, Arc<App>>) -> Init {
         options,
         option_problems,
         hw: app.hw.clone(),
-        recommended: presets::recommended(app.hw.vram_gb),
-        presets: presets::all_for_display(app.hw.display, app.hw.vram_gb),
+        recommended: presets::recommended(app.hw.display, app.hw.vram_gb, app.hw.framegen),
+        presets: &presets::PRESETS,
+        sizes: presets::sizes(app.hw.display),
         resolutions: &options::RESOLUTIONS,
         vcrr_found: app.places.vcrr.is_some(),
         source_tree: app.places.source_tree.is_some(),
@@ -497,18 +503,44 @@ async fn check_game(app: State<'_, Arc<App>>, dir: Option<PathBuf>) -> Res<Optio
     Ok(Some(checked))
 }
 
-/// Picks a preset: the console, `options.ini`'s output size and the title's upscaler lines.
+/// Picks a preset (the console and the title's graphics lines) and, where given, the output size
+/// (`options.ini`), the upscaler's mode and frame generation. What is not given stays as it is.
 #[tauri::command]
-fn apply_preset(app: State<'_, Arc<App>>, id: String) -> Res<Settings> {
-    let p = presets::for_display(presets::by_id(&id).ok_or("bad-preset")?, app.hw.display, app.hw.vram_gb);
-    options::set(&app.places.options_ini(), "resolution", p.resolution).map_err(err)?;
+fn apply_preset(app: State<'_, Arc<App>>, id: String, resolution: Option<String>, mode: Option<String>, framegen: Option<bool>) -> Res<Settings> {
+    let p = presets::by_id(&id).ok_or("bad-preset")?;
+    let mode = mode.map(|m| presets::mode(&m).ok_or("bad-option")).transpose()?;
+    if let Some(r) = resolution {
+        if !options::RESOLUTIONS.contains(&r.as_str()) {
+            return Err("bad-option".into());
+        }
+        options::set(&app.places.options_ini(), "resolution", &r).map_err(err)?;
+    }
     let mut s = app.settings();
     s.preset = p.id.into();
     s.console = p.console.into();
     s.safer = false;
     s.preset_pending = true;
+    if let Some(m) = mode {
+        s.pending_mode = m.into();
+    }
+    s.pending_framegen = framegen.or(s.pending_framegen);
     app.store(s)?;
     app.apply_title_lines();
+    Ok(app.settings())
+}
+
+/// The upscaler's mode alone, the preset's lines left as they are: into the title's
+/// `settings.ini`, or with the pending preset where there is none yet.
+#[tauri::command]
+fn set_upscaler_mode(app: State<'_, Arc<App>>, mode: String) -> Res<Settings> {
+    let mode = presets::mode(&mode).ok_or("bad-option")?;
+    if let Some(ini) = app.title_ini() {
+        title::set(&ini, "picture", &[("upscaler_mode", mode)]).map_err(err)?;
+    } else {
+        let mut s = app.settings();
+        s.pending_mode = mode.into();
+        app.store(s)?;
+    }
     Ok(app.settings())
 }
 
@@ -1606,6 +1638,7 @@ fn main() {
             pick_folder,
             check_game,
             apply_preset,
+            set_upscaler_mode,
             set_console,
             set_safer,
             libs_status,

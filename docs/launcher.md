@@ -16,10 +16,10 @@ without it.
   card, Play is refused while `bin\dlss` is missing unless the player chooses to go on.
 - **Shader heap:** runs `vcrr.exe nv-profile --mb 1024` elevated, after explaining the Windows
   administrator prompt and what "The operation was canceled by the user" means if they say No.
-- **Settings for this PC:** four presets (Laptop, Balanced, Quality, 4K) chosen from video
-  memory and laptop detection. Each writes `options.ini` (`resolution`) and the title's
-  `data\<title id>\settings.ini` (`[picture]` upscaler, mode, frame generation, texture detail)
-  and picks the console profile (`--console series-s` or Series X).
+- **Settings for this PC:** Medium (Series S), High (Series X) or Ultra (PS5 Pro), and next to it
+  the resolution, the DLSS or FSR mode and frame generation, each picked on its own. All four are
+  filled in from the card, its video memory and the display (marked with a star), and every choice
+  is open on every card. The same choices are on Home and in Settings.
 - **Graphics preparation:** runs the game once with the existing `VCRR_PRELOAD=1`, shows
   progress from the log, and remembers which VCRR build, driver and cache it prepared for, so it
   asks again only after an update, a new driver or a cleared cache.

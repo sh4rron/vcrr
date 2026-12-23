@@ -275,17 +275,34 @@ async function setHeap() {
 }
 $('parts-next').onclick = () => go('preset');
 
-// Step 3: the settings for this PC.
-function presetSpec(p) {
-  const hw = S.init.hw;
-  const up = hw.nvidia ? 'DLSS' : 'FSR';
-  const mode = t('mode.' + p.upscaler_mode);
-  const res = p.resolution === '3840x2160' ? '4K' : p.resolution.split('x')[1] + 'p';
-  const fg = p.framegen && hw.framegen ? ' · ' + t('p.fg') : '';
-  return `${p.console === 'series-x' ? 'Series X' : 'Series S'} · ${res} · ${up} ${mode}${fg}`;
+// Step 3: the settings for this PC: the graphics level, the output size, the upscaler's mode and
+// frame generation, each picked apart, all filled in for this PC (★) to start from.
+const LEVELS = { 'series-s': 'Xbox Series S', 'series-x': 'Xbox Series X', 'ps5-pro': 'PS5 Pro' };
+const MODES = ['performance', 'balanced', 'quality'];
+const star = (label, best) => label + (best ? ' ★' : '');
+const sizeName = r => ({ '1920x1080': '1080p', '2560x1440': '1440p', '3840x2160': '4K' })[r] || r.replace('x', ' × ');
+const upscalerName = () => S.init.hw.nvidia ? 'DLSS' : 'FSR';
+// The mode the game starts with, '' where it is not one of the three.
+function modeNow() {
+  const m = S.settings.pending_mode || (S.init.title && S.init.title.upscaler_mode) || '';
+  return MODES.includes(m) ? m : '';
+}
+function firstPick() {
+  const best = S.init.recommended;
+  const pick = { ...best };
+  // The setup run again: what is picked already, not the first advice.
+  if (S.settings.wizard_done && S.settings.preset) {
+    pick.preset = S.settings.preset;
+    if (S.init.sizes.includes((S.options || {}).resolution)) pick.resolution = S.options.resolution;
+    pick.mode = modeNow() || best.mode;
+    const fg = S.init.title && S.init.title.frame_generation;
+    if (fg) pick.framegen = fg !== 'off' && fg !== 'default';
+  }
+  return pick;
 }
 function showPresets() {
-  const hw = S.init.hw;
+  const hw = S.init.hw, best = S.init.recommended;
+  const pick = S.pick = S.pick || firstPick();
   const chips = $('hw-chips');
   chips.innerHTML = '';
   const chip = (ic, text) => chips.append(Object.assign(el('span', 'chip'), { innerHTML: icon(ic) + text }));
@@ -295,24 +312,31 @@ function showPresets() {
   if (hw.laptop) chip('i-laptop', `<b>${esc(t('hw.laptop'))}</b>`);
   const box = $('preset-cards');
   box.innerHTML = '';
-  const cur = S.settings.preset || S.init.recommended;
+  const set = (key, value) => { pick[key] = value; showPresets(); };
   S.init.presets.forEach(p => {
-    const best = p.id === S.init.recommended;
-    // Advice only: every preset can be picked on every card.
-    const lighter = !best && hw.vram_gb && hw.vram_gb + 0.6 < p.recommended_vram_gb;
-    const b = el('button', 'preset' + (p.id === cur ? ' on' : ''));
+    const b = el('button', 'preset' + (p.id === pick.preset ? ' on' : ''));
     b.innerHTML = `<span class="tick">${icon('i-check')}</span>
-      <span class="name">${esc(t('p.' + p.id))}</span>
-      <span class="spec">${esc(presetSpec(p))}</span>
-      <span class="spec">${esc(t('p.' + p.id + '.d'))}</span>
-      <span class="tags">${best ? `<span class="badge accent">${esc(t('p.best'))}</span>` : ''}${lighter ? `<span class="badge">${esc(t('p.rec', p.recommended_vram_gb))}</span>` : ''}</span>`;
-    b.onclick = () => { S.settings.preset = p.id; showPresets(); };
+      <span class="name">${esc(star(t('p.' + p.id), p.id === best.preset))}<small>${esc(LEVELS[p.id])}</small></span>
+      <span class="spec">${esc(t('p.' + p.id + '.d'))}</span>`;
+    b.onclick = () => set('preset', p.id);
     box.append(b);
   });
-  $('preset-note').textContent = hw.nvidia && !hw.framegen ? t('p.nofg') : '';
+  seg($('w-res'), S.init.sizes.map(r => [r, star(sizeName(r), r === best.resolution)]), pick.resolution, r => set('resolution', r));
+  $('w-mode-l').textContent = upscalerName();
+  seg($('w-mode'), MODES.map(m => [m, star(t('mode.' + m), m === best.mode)]), pick.mode, m => set('mode', m));
+  seg($('w-fg'), [[false, star(t('q.off'), !best.framegen)], [true, star('2x', best.framegen), !hw.framegen]], pick.framegen, on => set('framegen', on));
+  $('w-fg-d').textContent = t(hw.nvidia && !hw.framegen ? 'p.nofg' : 'p.fg.d');
 }
+// Picks the level alone, or with everything else given; what the game starts with is read again.
+async function applyPreset(pick) {
+  S.settings = await invoke('apply_preset', pick);
+  const fresh = await invoke('init');
+  S.options = fresh.options;
+  S.init.title = fresh.title;
+}
+const wholePick = p => ({ id: p.preset, resolution: p.resolution, mode: p.mode, framegen: p.framegen });
 $('preset-next').onclick = async () => {
-  try { S.settings = await invoke('apply_preset', { id: S.settings.preset || S.init.recommended }); } catch (e) { toast(errText(e)); return; }
+  try { await applyPreset(wholePick(S.pick || firstPick())); } catch (e) { toast(errText(e)); return; }
   go('prepare');
 };
 
@@ -428,7 +452,7 @@ $$('[data-page-go]').forEach(n => n.addEventListener('click', () => nav(n.datase
 
 function presetName() {
   const p = S.init.presets.find(x => x.id === S.settings.preset);
-  return p ? t('p.' + p.id) : t('p.none');
+  return p ? `${t('p.' + p.id)} (${LEVELS[p.id].replace('Xbox ', '')})` : t('p.none');
 }
 function renderHome() {
   if (!S.init) return;
@@ -493,7 +517,7 @@ function renderFacts() {
     [t('f.console'), (S.settings.safer || S.settings.console === 'series-s') ? 'Xbox Series S' : 'Xbox Series X'],
     [t('f.res'), res],
     [t('f.fps'), fps === 'unlimited' ? t('st.fps.unlimited') : t('fps', fps)],
-    [t('f.up'), hw.nvidia ? 'NVIDIA DLSS' : 'AMD FSR'],
+    [t('f.up'), (hw.nvidia ? 'NVIDIA DLSS' : 'AMD FSR') + (modeNow() ? ' ' + t('mode.' + modeNow()) : '')],
     [t('f.fg'), fgLabel()],
   ];
   if (hw.nvidia) {
@@ -678,21 +702,24 @@ async function renderQuick() {
   const box = $('quick');
   if (S.running || S.preparing || !S.settings.wizard_done) { box.classList.add('hidden'); return; }
   box.classList.remove('hidden');
-  const pickPreset = async (id, said) => {
-    try {
-      S.settings = await invoke('apply_preset', { id });
-      const fresh = await invoke('init');
-      S.options = fresh.options;
-      S.init.title = fresh.title;
-    } catch (e) { toast(errText(e)); return; }
+  const change = async (what, said) => {
+    try { await what(); } catch (e) { toast(errText(e)); return; }
     renderHome(); toast(said || t('saved'));
   };
-  seg($('q-preset'), S.init.presets.map(p => [p.id, t('p.' + p.id + '.short') + (p.id === S.init.recommended ? ' ★' : '')]), S.settings.preset, id => pickPreset(id));
-  // One click: the preset this PC's card, memory and display call for (the ★ one).
+  const best = S.init.recommended;
+  seg($('q-preset'), S.init.presets.map(p => [p.id, star(t('p.' + p.id), p.id === best.preset)]), S.settings.preset, id => change(() => applyPreset({ id })));
+  seg($('q-res'), S.init.sizes.map(r => [r, star(sizeName(r), r === best.resolution)]), (S.options || {}).resolution,
+    r => change(async () => { S.options = await invoke('set_option', { key: 'resolution', value: r }); }));
+  $('q-mode-l').textContent = upscalerName();
+  seg($('q-mode'), MODES.map(m => [m, star(t('mode.' + m), m === best.mode)]), modeNow(), m => change(async () => {
+    S.settings = await invoke('set_upscaler_mode', { mode: m });
+    S.init.title = (await invoke('init')).title;
+  }));
+  // One click: everything this PC's card, memory and display call for (the ★ ones).
   $('q-auto').onclick = () => {
-    const hw = S.init.hw, id = S.init.recommended;
+    const hw = S.init.hw;
     const why = [hw.gpu, hw.vram_gb ? Math.round(hw.vram_gb) + ' GB' : '', hw.laptop ? t('hw.laptop') : ''].filter(Boolean).join(', ');
-    pickPreset(id, t('q.auto.done', t('p.' + id), why));
+    change(() => applyPreset(wholePick(best)), t('q.auto.done', `${t('p.' + best.preset)}, ${sizeName(best.resolution)}, ${upscalerName()} ${t('mode.' + best.mode)}`, why));
   };
   let f = null;
   try { f = await invoke('get_fg'); } catch (e) { f = null; }
@@ -814,13 +841,8 @@ async function renderQuick() {
 }
 function renderSettings() {
   const o = S.options, s = S.settings;
-  seg($('seg-preset'), S.init.presets.map(p => [p.id, t('p.' + p.id + '.short')]), s.preset, async id => {
-    try {
-      S.settings = await invoke('apply_preset', { id });
-      const fresh = await invoke('init');
-      S.options = fresh.options;
-      S.init.title = fresh.title;
-    } catch (e) { toast(errText(e)); }
+  seg($('seg-preset'), S.init.presets.map(p => [p.id, t('p.' + p.id)]), s.preset, async id => {
+    try { await applyPreset({ id }); } catch (e) { toast(errText(e)); }
     renderSettings(); renderHome(); toast(t('saved'));
   });
   seg($('seg-console'), [['series-s', 'Series S'], ['series-x', 'Series X']], s.console, async c => {
@@ -873,6 +895,7 @@ function renderSettings() {
 async function setGamePref(key, value) {
   try {
     S.gamePrefs = await invoke('set_game_pref', { key, value });
+    if (key === 'upscaler_mode' && S.gamePrefs) { S.init.title = Object.assign({}, S.init.title, { upscaler_mode: S.gamePrefs.upscaler_mode }); renderHome(); }
     toast(t('saved'));
   } catch (e) { toast(t(e === 'no-game' ? 'error.no-game' : 'error.bad-option')); }
   renderGamePrefs(S.gamePrefs);
