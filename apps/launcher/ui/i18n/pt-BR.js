@@ -52,7 +52,7 @@ STRINGS['pt-BR'] = {
   'p.laptop.short': 'Desempenho', 'p.series-s.short': 'Equilibrado', 'p.series-x.short': 'Qualidade', 'p.series-x-4k.short': 'Series X 4K',
   'p.laptop.d': 'Frio e estável para notebooks e placas de 8 GB.',
   'p.series-s': 'Equilibrado', 'p.series-s.d': 'O perfil de console mais leve. Ideal para placas de 8 a 12 GB.',
-  'p.series-x': 'Qualidade', 'p.series-x.d': 'O perfil de console completo. Para placas de 12 GB ou mais.',
+  'p.series-x': 'Qualidade', 'p.series-x.d': 'O perfil de console completo. Para placas de 8 GB ou mais.',
   'p.series-x-4k': 'Series X 4K', 'p.series-x-4k.d': 'Perfil completo em 4K, com DLSS ou FSR fazendo o trabalho pesado.',
   'g.t': 'Preparar os gráficos',
   'g.s': 'O VCRR monta os programas gráficos do jogo uma vez, antes de você jogar, para o jogo não travar enquanto os monta.',

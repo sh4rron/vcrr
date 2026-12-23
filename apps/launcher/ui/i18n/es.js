@@ -59,7 +59,7 @@ STRINGS.es = {
   'p.laptop.short': 'Rendimiento', 'p.series-s.short': 'Equilibrado', 'p.series-x.short': 'Calidad', 'p.series-x-4k.short': 'Series X 4K',
   'p.laptop.d': 'Fresco y estable para portátiles y tarjetas de 8 GB.',
   'p.series-s': 'Equilibrado', 'p.series-s.d': 'El perfil de consola más ligero. Ideal para tarjetas de 8 a 12 GB.',
-  'p.series-x': 'Calidad', 'p.series-x.d': 'El perfil de consola completo. Para tarjetas de 12 GB o más.',
+  'p.series-x': 'Calidad', 'p.series-x.d': 'El perfil de consola completo. Para tarjetas de 8 GB o más.',
   'p.series-x-4k': 'Series X 4K', 'p.series-x-4k.d': 'Perfil completo en 4K, con DLSS o FSR haciendo el trabajo pesado.',
   'g.t': 'Preparar los gráficos',
   'g.s': 'VCRR crea los programas gráficos del juego una sola vez, antes de jugar, para que no haya tirones mientras se crean.',

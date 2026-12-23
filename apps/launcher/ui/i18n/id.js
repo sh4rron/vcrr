@@ -88,7 +88,7 @@ STRINGS.id = {
   'p.series-s': 'Seimbang',
   'p.series-s.d': 'Profil konsol yang lebih ringan. Terbaik untuk kartu 8 sampai 12 GB.',
   'p.series-x': 'Kualitas',
-  'p.series-x.d': 'Profil konsol penuh. Untuk kartu 12 GB ke atas.',
+  'p.series-x.d': 'Profil konsol penuh. Untuk kartu 8 GB ke atas.',
   'p.series-x-4k': 'Series X 4K',
   'p.series-x-4k.d': 'Profil penuh di 4K, dengan DLSS atau FSR yang bekerja keras.',
   'mode.native': 'Native', 'mode.ultra quality': 'Ultra Quality', 'mode.quality': 'Quality',

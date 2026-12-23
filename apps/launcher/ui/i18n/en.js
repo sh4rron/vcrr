@@ -96,7 +96,7 @@ STRINGS.en = {
   'p.series-s': 'Balanced',
   'p.series-s.d': 'The lighter console profile. Best for 8 to 12 GB cards.',
   'p.series-x': 'Quality',
-  'p.series-x.d': 'The full console profile. For 12 GB cards and up.',
+  'p.series-x.d': 'The full console profile. For 8 GB cards and up.',
   'p.series-x-4k': 'Series X 4K',
   'p.series-x-4k.d': 'Full profile at 4K with DLSS or FSR doing the heavy lifting.',
   'mode.native': 'Native', 'mode.ultra quality': 'Ultra Quality', 'mode.quality': 'Quality',

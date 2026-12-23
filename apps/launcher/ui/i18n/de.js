@@ -52,7 +52,7 @@ STRINGS.de = {
   'p.laptop.short': 'Leistung', 'p.series-s.short': 'Ausgewogen', 'p.series-x.short': 'Qualit\u00e4t', 'p.series-x-4k.short': 'Series X 4K',
   'p.laptop.d': 'Kühl und stabil für Laptops und 8-GB-Karten.',
   'p.series-s': 'Ausgewogen', 'p.series-s.d': 'Das leichtere Konsolenprofil. Ideal für Karten mit 8 bis 12 GB.',
-  'p.series-x': 'Qualität', 'p.series-x.d': 'Das volle Konsolenprofil. Für Karten ab 12 GB.',
+  'p.series-x': 'Qualität', 'p.series-x.d': 'Das volle Konsolenprofil. Für Karten ab 8 GB.',
   'p.series-x-4k': 'Series X 4K', 'p.series-x-4k.d': 'Volles Profil in 4K, DLSS oder FSR \u00fcbernehmen die schwere Arbeit.',
   'g.t': 'Grafik vorbereiten',
   'g.s': 'VCRR baut die Grafikprogramme des Spiels einmal vor dem Spielen, damit es beim Bauen nicht ruckelt.',

@@ -42,7 +42,7 @@ STRINGS.ja = {
   'p.laptop.short': "パフォーマンス", 'p.series-s.short': 'バランス', 'p.series-x.short': '高画質', 'p.series-x-4k.short': 'Series X 4K',
   'p.laptop.d': 'ノート PC や 8 GB のカード向け。静かで安定。',
   'p.series-s': 'バランス', 'p.series-s.d': '軽めのコンソールプロファイル。8 から 12 GB のカードに最適です。',
-  'p.series-x': '高画質', 'p.series-x.d': 'フルのコンソールプロファイル。12 GB 以上のカード向け。',
+  'p.series-x': '高画質', 'p.series-x.d': 'フルのコンソールプロファイル。8 GB 以上のカード向け。',
   'p.series-x-4k': 'Series X 4K', 'p.series-x-4k.d': '4K でフルプロファイル。DLSS か FSR が負荷を引き受けます。',
   'g.t': 'グラフィックを準備する', 'g.s': 'VCRR はプレイ前にゲームのグラフィックプログラムを一度だけ作っておくので、プレイ中に作ってカクつくことがありません。',
   'g.n': '初回は数分かかります。以降はアップデートやドライバー更新のあとだけ行います。',

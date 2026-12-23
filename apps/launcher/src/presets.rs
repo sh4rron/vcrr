@@ -28,8 +28,8 @@ pub struct Preset {
 pub const PRESETS: [Preset; 5] = [
     Preset { id: "laptop", console: "series-s", resolution: "1920x1080", upscaler_mode: "quality", framegen: false, min_vram_gb: 4, recommended_vram_gb: 4 },
     Preset { id: "series-s", console: "series-s", resolution: "2560x1440", upscaler_mode: "quality", framegen: false, min_vram_gb: 8, recommended_vram_gb: 8 },
-    Preset { id: "series-x", console: "series-x", resolution: "2560x1440", upscaler_mode: "quality", framegen: true, min_vram_gb: 12, recommended_vram_gb: 12 },
-    Preset { id: "series-x-4k", console: "series-x", resolution: "3840x2160", upscaler_mode: "performance", framegen: true, min_vram_gb: 16, recommended_vram_gb: 16 },
+    Preset { id: "series-x", console: "series-x", resolution: "2560x1440", upscaler_mode: "quality", framegen: true, min_vram_gb: 8, recommended_vram_gb: 8 },
+    Preset { id: "series-x-4k", console: "series-x", resolution: "3840x2160", upscaler_mode: "performance", framegen: true, min_vram_gb: 12, recommended_vram_gb: 12 },
     // The display's own size ([`for_display`]), DLSS Balanced and the title's settings raised
     // past the Series X ones ([`PS5_PRO_GRAPHICS`]).
     Preset { id: "ps5-pro", console: "series-x", resolution: "2560x1440", upscaler_mode: "balanced", framegen: true, min_vram_gb: 8, recommended_vram_gb: 12 },
@@ -204,7 +204,7 @@ mod tests {
         assert_eq!(PRESETS.each_ref().map(|p| p.id), ["laptop", "series-s", "series-x", "series-x-4k", "ps5-pro"]);
         let asks = |id| by_id(id).unwrap().recommended_vram_gb;
         assert!(asks("series-s") <= by_id("ps5-pro").unwrap().min_vram_gb, "a lighter preset asks for no more than PS5 Pro runs on");
-        assert!(asks("series-x") <= asks("ps5-pro"));
+        assert!(asks("series-x") <= asks("series-x-4k") && asks("series-x-4k") <= asks("ps5-pro"));
     }
 
     #[test]

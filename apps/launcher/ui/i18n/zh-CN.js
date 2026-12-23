@@ -41,7 +41,7 @@ STRINGS['zh-CN'] = {
   'p.laptop.short': "性能", 'p.series-s.short': '均衡', 'p.series-x.short': '画质', 'p.series-x-4k.short': 'Series X 4K',
   'p.laptop.d': '适合笔记本和 8 GB 显卡，凉爽稳定。',
   'p.series-s': '均衡', 'p.series-s.d': '较轻量的主机配置。最适合 8 到 12 GB 显卡。',
-  'p.series-x': '画质', 'p.series-x.d': '完整的主机配置。适合 12 GB 及以上显卡。',
+  'p.series-x': '画质', 'p.series-x.d': '完整的主机配置。适合 8 GB 及以上显卡。',
   'p.series-x-4k': 'Series X 4K', 'p.series-x-4k.d': '4K 下的完整配置，由 DLSS 或 FSR 承担主要负载。',
   'g.t': '准备图形', 'g.s': 'VCRR 会在你游玩前一次性构建游戏的图形程序，避免游戏边玩边构建造成卡顿。',
   'g.n': '第一次需要几分钟。之后只有在更新或更换驱动后才会重新进行。',
