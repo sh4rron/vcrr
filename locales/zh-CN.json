@@ -284,7 +284,7 @@
     "setting.hair_gpu_memory_budget.label": "毛发显存预算",
     "setting.hair_simulation_quality.about": "毛发物理模拟品质。",
     "setting.hair_simulation_quality.label": "毛发模拟品质",
-    "setting.hud_placement.about": "原生超宽屏输出时的实验性雷达位置。",
+    "setting.hud_placement.about": "HUD 在宽于 16:9 的屏幕上的位置：屏幕边缘，或中间的 16:9 区域。菜单和地图保持在中间。",
     "setting.hud_placement.label": "HUD 位置",
     "setting.hud_scale.about": "锚定在左下角的实验性雷达尺寸。",
     "setting.hud_scale.label": "HUD 缩放",

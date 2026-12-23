@@ -360,7 +360,7 @@
     "setting.hdr_paper_white.label": "Bianco carta HDR (nit)",
     "setting.hdr_peak_nits.about": "La luminosità di picco dello schermo come viene comunicata al gioco, a cui punta la sua mappatura dei toni HDR. Il valore predefinito è quello dichiarato dallo schermo.",
     "setting.hdr_peak_nits.label": "Luminosità di picco HDR (nit)",
-    "setting.hud_placement.about": "Posizionamento sperimentale del radar su uscita nativa ultrawide.",
+    "setting.hud_placement.about": "Dove sta l'HUD su uno schermo più largo di 16:9: ai bordi dello schermo o nel centro 16:9. I menu e la mappa restano al centro.",
     "setting.hud_placement.label": "Posizione dell'HUD",
     "setting.hud_scale.about": "Dimensione sperimentale del radar, ancorato in basso a sinistra.",
     "setting.hud_scale.label": "Scala dell'HUD",

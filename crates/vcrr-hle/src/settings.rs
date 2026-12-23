@@ -858,7 +858,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::RrPreset => vcrr_gpu::dlss::ask_rr_preset(value.map(|v| v.round() as u32)),
         Target::Sharpening => vcrr_gpu::sharpen::ask(value.unwrap_or(0.0)),
         Target::Exposure => vcrr_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
-        Target::HudPlacement => vcrr_gpu::hud_layout::ask_placement(value.unwrap_or(0.0)),
+        Target::HudPlacement => vcrr_gpu::hud_layout::ask_placement(value.unwrap_or(1.0)),
         Target::HudScale => vcrr_gpu::hud_layout::ask_scale(value.unwrap_or(1.0)),
         Target::FrameGenerator => vcrr_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => vcrr_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),

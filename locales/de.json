@@ -284,7 +284,7 @@
     "setting.hair_gpu_memory_budget.label": "Haar-Speicherbudget",
     "setting.hair_simulation_quality.about": "Qualität der Haarsimulation.",
     "setting.hair_simulation_quality.label": "Haarsimulation",
-    "setting.hud_placement.about": "Experimentelle Radarpositionierung bei nativer Ultra-Wide-Ausgabe.",
+    "setting.hud_placement.about": "Wo das HUD auf einem Bildschirm breiter als 16:9 sitzt: an den Bildschirmrändern oder in der 16:9-Mitte. Menüs und Karte bleiben in der Mitte.",
     "setting.hud_placement.label": "HUD-Position",
     "setting.hud_scale.about": "Experimentelle Radarskalierung, unten links verankert.",
     "setting.hud_scale.label": "HUD-Skalierung",

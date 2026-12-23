@@ -283,7 +283,7 @@
     "setting.hair_gpu_memory_budget.label": "Память под волосы",
     "setting.hair_simulation_quality.about": "Качество физики волос.",
     "setting.hair_simulation_quality.label": "Симуляция волос",
-    "setting.hud_placement.about": "Экспериментальное расположение радара на нативном ультравайд-выводе.",
+    "setting.hud_placement.about": "Где находится HUD на экране шире 16:9: у краёв экрана или в центре 16:9. Меню и карта остаются в центре.",
     "setting.hud_placement.label": "Позиция HUD",
     "setting.hud_scale.about": "Экспериментальный размер радара (привязан к левому нижнему углу).",
     "setting.hud_scale.label": "Масштаб HUD",

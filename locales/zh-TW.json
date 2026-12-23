@@ -283,7 +283,7 @@
     "setting.hair_gpu_memory_budget.label": "毛髮記憶體預算",
     "setting.hair_simulation_quality.about": "毛髮物理模擬品質。",
     "setting.hair_simulation_quality.label": "毛髮模擬品質",
-    "setting.hud_placement.about": "原生超寬螢幕輸出時的實驗性雷達位置。",
+    "setting.hud_placement.about": "HUD 在寬於 16:9 的螢幕上的位置：螢幕邊緣，或中間的 16:9 區域。選單和地圖保持在中間。",
     "setting.hud_placement.label": "HUD 位置",
     "setting.hud_scale.about": "錨定於左下角的實驗性雷達尺寸。",
     "setting.hud_scale.label": "HUD 縮放",

@@ -45,9 +45,45 @@ cbuffer Params : register(b0) {
 struct Corner {
     float4 at : SV_Position;
     float2 uv : TEXCOORD0;
+    // The columns of a 16:9 HUD left of which it goes to the output's left edge, and right of which to the right one;
+    // negative: that side stays in the middle.
+    nointerpolation float2 cut : CUT;
 };
+// Column `x` of the interface holds nothing but one shade of a fade, top to bottom (each fetch covers two rows).
+bool plain(float x, float height) {
+    float shade = plane.SampleLevel(stretch, float2(x, 1.0 / height), 0.0).a;
+    for (float row = 1.0; row < height; row += 2.0) {
+        float4 t = plane.SampleLevel(stretch, float2(x, row / height), 0.0);
+        if (max(t.r, max(t.g, t.b)) > 0.008 || abs(t.a - shade) > 0.008) {
+            return false;
+        }
+    }
+    return true;
+}
+// The plain column nearest a quarter in from the left (`left`) or the right edge, so that nothing is cut in two: the
+// map, the bars and the hints are left of it, the money and the phone right, the subtitles between. None in a menu,
+// the map or a full-screen picture.
+float cut(bool left) {
+    float w, h;
+    plane.GetDimensions(w, h);
+    for (int i = 0; i < 44; ++i) {
+        float x = 0.25 + ((i & 1) != 0 ? (i + 1) / 2 : -(i / 2)) / 128.0;
+        if (x < 0.19) {
+            continue;
+        }
+        x = round((left ? x : 1.0 - x) * w) / w;
+        if (plain(x, h)) {
+            return x;
+        }
+    }
+    return -1.0;
+}
 Corner corner(uint i : SV_VertexID) {
     Corner c;
+    c.cut = -1.0;
+    [branch] if ((flags & 4u) != 0u && stage < 1.0) {
+        c.cut = float2(cut(true), cut(false));
+    }
     c.uv = float2(float(i & 1), float(i >> 1)) * 2.0;
     c.at = float4(c.uv.x * 2.0 - 1.0, 1.0 - c.uv.y * 2.0, 0.0, 1.0);
     return c;
@@ -65,11 +101,11 @@ float3 linear_to_pq(float3 nits) {
 }
 // Area-filter fetch: bilinear when upscaling/1:1, exact texel-coverage box
 // integral when downscaling (e.g. 3840x2160 HUD plane over 1440p/1080p) so thin UI text never shimmers.
-float4 fetch(Texture2D<float4> t, float2 uv) {
+float4 fetch(Texture2D<float4> t, float2 uv, float2 step) {
     uint w, h;
     t.GetDimensions(w, h);
     float2 size = float2(w, h);
-    float2 step = float2(abs(ddx(uv.x)), abs(ddy(uv.y))) * size;
+    step *= size;
     [branch] if (step.x <= 1.01 && step.y <= 1.01) {
         return t.SampleLevel(stretch, uv, 0.0);
     }
@@ -102,7 +138,15 @@ float4 beside(float x) {
 }
 float4 texel(Corner c) : SV_Target {
     float2 uv = float2((c.uv.x - 0.5) / stage + 0.5, c.uv.y);
-    float4 col = fetch(plane, uv);
+    if (c.cut.x > 0.0) {
+        float at = c.uv.x / stage;
+        uv.x = at < c.cut.x ? at : max(uv.x, c.cut.x);
+    }
+    if (c.cut.y > 0.0) {
+        float at = 1.0 - (1.0 - c.uv.x) / stage;
+        uv.x = at > c.cut.y ? at : min(uv.x, c.cut.y);
+    }
+    float4 col = fetch(plane, uv, float2(abs(ddx(c.uv.x)) / stage, abs(ddy(c.uv.y))));
     if (uv.x < 0.0 || uv.x > 1.0) {
         return beside(uv.x);
     }
@@ -163,6 +207,9 @@ pub fn exposure_status() -> String {
     }
 }
 
+/// A flag of the pass: the HUD of an output wider than 16:9 goes to its edges (`cut` in [`SOURCE`]).
+const EDGES: u32 = 4;
+
 /// Views of planes, in a heap of ours used as a ring: a view lasts until
 /// its list has run, and a present records one for each plane it draws.
 const VIEWS: u32 = 64;
@@ -213,7 +260,7 @@ impl Pass {
                 Anonymous: D3D12_ROOT_PARAMETER_0 {
                     DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE { NumDescriptorRanges: 1, pDescriptorRanges: &range },
                 },
-                ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
             },
             D3D12_ROOT_PARAMETER {
                 ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
@@ -224,7 +271,7 @@ impl Pass {
                         Num32BitValues: 4,
                     },
                 },
-                ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
             },
         ];
         let sampler = D3D12_STATIC_SAMPLER_DESC {
@@ -236,7 +283,7 @@ impl Pass {
             MaxLOD: f32::MAX,
             ShaderRegister: 0,
             RegisterSpace: 0,
-            ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
             ..Default::default()
         };
         let desc = D3D12_ROOT_SIGNATURE_DESC {
@@ -388,7 +435,7 @@ pub(crate) fn aspect_viewport(buf: [u32; 2]) -> Option<D3D12_VIEWPORT> {
 /// The part of the output's width that an interface plane covers: a 16:9 one keeps its shape on a wider output.
 fn interface_part(size: [u32; 2], plane: &D3D12_RESOURCE_DESC) -> f32 {
     let native = vcrr_core::NATIVE_OUTPUT.get() == Some(&(size[0], size[1]));
-    if native && !crate::hud_layout::active() && plane.Height > 0 && plane.Width * 9 == u64::from(plane.Height) * 16 {
+    if native && plane.Height > 0 && plane.Width * 9 == u64::from(plane.Height) * 16 {
         crate::hud_layout::stage_part(size[0] as f32, size[1] as f32)
     } else {
         1.0
@@ -438,7 +485,7 @@ pub(crate) fn record(
             1
         } else {
             0
-        };
+        } | if blend && crate::hud_layout::selected_edges() { EDGES } else { 0 };
         let stage = if blend { interface_part(size, &plane.GetDesc()) } else { 1.0 };
         let constants = [exposure_mul.to_bits(), paper_white.to_bits(), flags, stage.to_bits()];
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
@@ -472,6 +519,174 @@ mod tests {
         use windows::core::s;
         crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1")).expect("corner");
         crate::host::compile(SOURCE, s!("texel"), s!("ps_5_1")).expect("texel");
+    }
+
+    const OUT: [usize; 2] = [344, 144];
+
+    /// One row of a 344x144 output after a 640x360 interface of `texel`s (premultiplied) is laid over a white picture.
+    fn laid(row: usize, flags: u32, texel: impl Fn(f32, f32) -> [u8; 4]) -> Vec<[u8; 4]> {
+        use windows::core::Interface;
+        const PLANE: [usize; 2] = [640, 360];
+        const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM;
+        let whole = |r: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
+            // SAFETY: a borrowed pointer, used while `r` lives.
+            pResource: unsafe { std::mem::transmute_copy(r) },
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+        };
+        let rows = |r: &ID3D12Resource, size: [usize; 2]| D3D12_TEXTURE_COPY_LOCATION {
+            // SAFETY: as above.
+            pResource: unsafe { std::mem::transmute_copy(r) },
+            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                    Offset: 0,
+                    Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: FORMAT, Width: size[0] as u32, Height: size[1] as u32, Depth: 1, RowPitch: 4096 },
+                },
+            },
+        };
+        let turn = |r: &ID3D12Resource, before, after| D3D12_RESOURCE_BARRIER {
+            Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+            Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                Transition: std::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                    // SAFETY: as above.
+                    pResource: unsafe { std::mem::transmute_copy(r) },
+                    Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                    StateBefore: before,
+                    StateAfter: after,
+                }),
+            },
+            ..Default::default()
+        };
+        // SAFETY: plain use of a device of the test's own; everything lives until the fence has passed.
+        unsafe {
+            let mut device: Option<ID3D12Device> = None;
+            D3D12CreateDevice(None, windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0, &mut device).unwrap();
+            let device = device.unwrap();
+            let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default()).unwrap();
+            let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+            let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).unwrap();
+            let made = |kind, size: [usize; 2], buffer: bool, flags, state| {
+                let mut made: Option<ID3D12Resource> = None;
+                let desc = D3D12_RESOURCE_DESC {
+                    Dimension: if buffer { D3D12_RESOURCE_DIMENSION_BUFFER } else { D3D12_RESOURCE_DIMENSION_TEXTURE2D },
+                    Width: size[0] as u64,
+                    Height: size[1] as u32,
+                    DepthOrArraySize: 1,
+                    MipLevels: 1,
+                    Format: if buffer { DXGI_FORMAT_UNKNOWN } else { FORMAT },
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Layout: if buffer { D3D12_TEXTURE_LAYOUT_ROW_MAJOR } else { D3D12_TEXTURE_LAYOUT_UNKNOWN },
+                    Flags: flags,
+                    ..Default::default()
+                };
+                let heap = D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() };
+                device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut made).unwrap();
+                made.unwrap()
+            };
+            let none = D3D12_RESOURCE_FLAG_NONE;
+            let up = made(D3D12_HEAP_TYPE_UPLOAD, [4096 * PLANE[1], 1], true, none, D3D12_RESOURCE_STATE_GENERIC_READ);
+            let mut at = std::ptr::null_mut();
+            up.Map(0, None, Some(&mut at)).unwrap();
+            for y in 0..PLANE[1] {
+                for x in 0..PLANE[0] {
+                    let t = texel((x as f32 + 0.5) / PLANE[0] as f32, (y as f32 + 0.5) / PLANE[1] as f32);
+                    at.cast::<u8>().add(y * 4096 + x * 4).cast::<[u8; 4]>().write(t);
+                }
+            }
+            up.Unmap(0, None);
+            let plane = made(D3D12_HEAP_TYPE_DEFAULT, PLANE, false, none, D3D12_RESOURCE_STATE_COPY_DEST);
+            list.CopyTextureRegion(&whole(&plane), 0, 0, 0, &rows(&up, PLANE), None);
+            list.ResourceBarrier(&[turn(&plane, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE)]);
+            let out = made(D3D12_HEAP_TYPE_DEFAULT, OUT, false, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            let targets: ID3D12DescriptorHeap = device
+                .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV, NumDescriptors: 1, ..Default::default() })
+                .unwrap();
+            let target = targets.GetCPUDescriptorHandleForHeapStart();
+            device.CreateRenderTargetView(&out, None, target);
+            let pass = Pass::new(&device).unwrap();
+            let pipeline = pass.pipeline(&device, FORMAT, true).unwrap();
+            device.CreateShaderResourceView(&plane, None, D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu });
+            list.ClearRenderTargetView(target, &[1.0; 4], None);
+            list.SetDescriptorHeaps(&[Some(pass.views.clone())]);
+            list.SetGraphicsRootSignature(&pass.root);
+            list.SetPipelineState(&pipeline);
+            list.SetGraphicsRootDescriptorTable(0, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: pass.gpu });
+            let stage = crate::hud_layout::stage_part(OUT[0] as f32, OUT[1] as f32);
+            let constants = [1f32.to_bits(), 0, flags, stage.to_bits()];
+            list.SetGraphicsRoot32BitConstants(1, 4, constants.as_ptr().cast(), 0);
+            list.OMSetRenderTargets(1, Some(&target), false, None);
+            list.RSSetViewports(&[D3D12_VIEWPORT { Width: OUT[0] as f32, Height: OUT[1] as f32, MaxDepth: 1.0, ..Default::default() }]);
+            list.RSSetScissorRects(&[RECT { left: 0, top: 0, right: OUT[0] as i32, bottom: OUT[1] as i32 }]);
+            list.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY(4));
+            list.DrawInstanced(3, 1, 0, 0);
+            list.ResourceBarrier(&[turn(&out, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+            let back = made(D3D12_HEAP_TYPE_READBACK, [4096 * OUT[1], 1], true, none, D3D12_RESOURCE_STATE_COPY_DEST);
+            list.CopyTextureRegion(&rows(&back, OUT), 0, 0, 0, &whole(&out), None);
+            list.Close().unwrap();
+            queue.ExecuteCommandLists(&[Some(list.cast().unwrap())]);
+            let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+            queue.Signal(&fence, 1).unwrap();
+            // No event: returns once the fence is there.
+            fence.SetEventOnCompletion(1, windows::Win32::Foundation::HANDLE::default()).unwrap();
+            let mut at = std::ptr::null_mut();
+            back.Map(0, None, Some(&mut at)).unwrap();
+            let line = std::slice::from_raw_parts(at.cast::<u8>().add(row * 4096).cast::<[u8; 4]>(), OUT[0]).to_vec();
+            back.Unmap(0, None);
+            line
+        }
+    }
+
+    /// Where the pixels of one colour begin and end in a row.
+    fn span(line: &[[u8; 4]], colour: [u8; 4]) -> Option<(usize, usize)> {
+        let near = |t: &[u8; 4]| t.iter().zip(colour).all(|(a, b)| a.abs_diff(b) < 40);
+        Some((line.iter().position(near)?, line.iter().rposition(near)? + 1))
+    }
+
+    const MAP: [u8; 4] = [255, 0, 0, 255];
+    const MONEY: [u8; 4] = [0, 255, 0, 255];
+    const WORDS: [u8; 4] = [0, 0, 255, 255];
+
+    /// A map at the left, words in the middle, money at the right; `shade` over the rest, as a fade is.
+    fn hud(shade: u8) -> impl Fn(f32, f32) -> [u8; 4] {
+        move |x, y| match x {
+            _ if y < 0.3 => [0, 0, 0, shade],
+            0.02..0.18 => MAP,
+            0.30..0.70 => WORDS,
+            0.92..0.99 => MONEY,
+            _ => [0, 0, 0, shade],
+        }
+    }
+
+    #[test]
+    fn on_a_wider_screen_the_huds_sides_go_to_its_edges_and_the_words_stay_in_the_middle() {
+        let line = laid(100, EDGES, hud(0));
+        // 256 of the 344 columns are the 16:9 interface, 44 on each side of it.
+        let near = |found: Option<(usize, usize)>, from: usize, to: usize| {
+            let (a, b) = found.unwrap();
+            assert!(a.abs_diff(from) <= 1 && b.abs_diff(to) <= 1, "{a}..{b}, not {from}..{to}");
+        };
+        near(span(&line, MAP), 5, 46);
+        near(span(&line, WORDS), 44 + 77, 44 + 179);
+        near(span(&line, MONEY), 88 + 236, 88 + 253);
+        assert_eq!(line[70], [255; 4], "the world shows between them");
+        // In a fade they stay where they are, and the fade has no seam.
+        let line = laid(100, EDGES, hud(128));
+        near(span(&line, MAP), 5, 46);
+        for x in [1, 60, 100, 240, 300, 342] {
+            assert!(line[x][0].abs_diff(127) <= 1, "{x}: {:?}", line[x]);
+        }
+    }
+
+    #[test]
+    fn a_menu_and_the_centred_choice_keep_the_interface_whole() {
+        let line = laid(100, 0, hud(0));
+        assert!(span(&line, MAP).unwrap().0.abs_diff(44 + 5) <= 1);
+        // A menu: something in every column.
+        let menu = |x: f32, y: f32| if y < 0.1 { [90, 90, 90, 255] } else { hud(200)(x, y) };
+        let line = laid(100, EDGES, menu);
+        assert!(span(&line, MAP).unwrap().0.abs_diff(44 + 5) <= 1);
+        assert!(line[1][0].abs_diff(55) <= 1, "{:?}", line[1]);
     }
 
     #[test]

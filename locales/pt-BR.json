@@ -280,7 +280,7 @@
     "setting.hair_gpu_memory_budget.label": "Limite de memória de cabelo",
     "setting.hair_simulation_quality.about": "Qualidade da simulação de cabelo.",
     "setting.hair_simulation_quality.label": "Qualidade de cabelo simulado",
-    "setting.hud_placement.about": "Posicionamento experimental do radar na saída ultrawide nativa.",
+    "setting.hud_placement.about": "Onde fica o HUD em uma tela mais larga que 16:9: nas bordas da tela ou no centro 16:9. Os menus e o mapa ficam no centro.",
     "setting.hud_placement.label": "Posição do HUD",
     "setting.hud_scale.about": "Tamanho experimental do radar, ancorado no canto inferior esquerdo.",
     "setting.hud_scale.label": "Escala do HUD",

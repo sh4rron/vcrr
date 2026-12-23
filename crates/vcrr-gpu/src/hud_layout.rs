@@ -1,7 +1,8 @@
-//! Experimental minimap placement and scale, applied before HUD composition.
+//! Where the HUD of an output wider than 16:9 goes, read when the interface is laid over the picture
+//! (`crate::planes`), and the experimental size of the minimap, applied to its draws.
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-static EDGES: AtomicBool = AtomicBool::new(false);
+static EDGES: AtomicBool = AtomicBool::new(true);
 static SCALE: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static LIVE: AtomicBool = AtomicBool::new(false);
 static ACTIVE_STAGE: AtomicU64 = AtomicU64::new(0);
@@ -50,7 +51,7 @@ fn virtual_hud_said(value: Option<&str>) -> bool {
 pub(crate) fn active() -> bool {
     !virtual_hud()
         && vcrr_core::NATIVE_OUTPUT.get().is_some()
-        && (EDGES.load(Ordering::Relaxed) || f32::from_bits(SCALE.load(Ordering::Relaxed)) != 1.0)
+        && f32::from_bits(SCALE.load(Ordering::Relaxed)) != 1.0
 }
 
 /// Virtual dimensions used for layout. A larger virtual surface makes the
@@ -95,21 +96,18 @@ pub(crate) fn stage_part(width: f32, height: f32) -> f32 {
     (height * 16.0 / 9.0 / width).min(1.0)
 }
 
+/// The minimap's draws at the size asked for, from the bottom left of the interface's own 3840x2160 target. Every
+/// other draw stays as the title has it.
 pub(crate) fn viewport(
     original: windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT,
     minimap: bool,
 ) -> Option<windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT> {
-    if !active() { return None; }
-    let &(width, height) = vcrr_core::NATIVE_OUTPUT.get()?;
-    let ratio = stage_part(width as f32, height as f32);
-    let scale = if minimap { f32::from_bits(SCALE.load(Ordering::Relaxed)) } else { 1.0 };
-    let edges = minimap && EDGES.load(Ordering::Relaxed);
-    virtual_size((width, height), edges, scale)?;
-    let left = if edges { 0.0 } else { 1920.0 * (1.0 - ratio) };
+    if !active() || !minimap { return None; }
+    let scale = f32::from_bits(SCALE.load(Ordering::Relaxed));
     Some(windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT {
-        TopLeftX: left,
+        TopLeftX: 0.0,
         TopLeftY: 2160.0 * (1.0 - scale),
-        Width: 3840.0 * ratio * scale,
+        Width: 3840.0 * scale,
         Height: 2160.0 * scale,
         ..original
     })
