@@ -1821,10 +1821,51 @@ extern "system" fn global_table_bound_compute(context: u64, block: u64) -> u64 {
     global_table_bound::<1>(context, block)
 }
 
+/// The function that puts the global constants into a table as it was, and
+/// where the cursors of the frame heap it takes memory from are.
+static TABLE_CONSTANTS: AtomicUsize = AtomicUsize::new(0);
+static TABLE_CONSTANTS_HEAP: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether the title would take memory for its global constants from a
+/// frame heap it has not laid out yet: a table, no buffer of the caller's,
+/// and a heap whose cursors are both zero.
+fn constants_without_heap(table: u64, buffer: u64, cursors: u64) -> bool {
+    table != 0 && buffer == 0 && cursors == 0
+}
+
+/// In place of `fn(context, table, buffer)` that puts the global constants
+/// into a table being rewritten: the function, unless its frame heap is not
+/// laid out yet.
+///
+/// The title's loading picture writes a global table once, seconds before
+/// the frame heaps are laid out. That goes well as long as no global
+/// constant has changed since the last draw, for then there is nothing to
+/// put into the table. Now and then a start changes one just before that
+/// write: the title then asked a heap of no bytes for memory and stopped
+/// itself (`int3`). Passed over, the table is as in every other start, and
+/// the constants go to the card with the next draw that uses them, since
+/// they are still marked as changed.
+extern "system" fn constants_into_table(context: u64, table: u64, buffer: u64) -> u64 {
+    // SAFETY: the title's eight bytes of cursors, in its image.
+    let cursors = unsafe { (TABLE_CONSTANTS_HEAP.load(Ordering::Relaxed) as *const u64).read_volatile() };
+    if constants_without_heap(table, buffer, cursors) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::info!("global tables: constants asked for before the title's frame heaps are laid out: passed over");
+        });
+        return 0;
+    }
+    // SAFETY: the function as it was, three integer arguments.
+    let original: extern "system" fn(u64, u64, u64) -> u64 =
+        unsafe { std::mem::transmute(TABLE_CONSTANTS.load(Ordering::Acquire)) };
+    original(context, table, buffer)
+}
+
 /// Detours the two functions that bind a global block's shared table in
 /// the image at `base`, if it is a build we have them for, so that one
 /// thread rewrites a block's table in a frame and no other thread records
-/// from it meanwhile. Call before the title runs.
+/// from it meanwhile, and the one that puts the global constants into such
+/// a table (`constants_into_table`). Call before the title runs.
 pub fn global_tables(blake3_hex: &str, base: usize) {
     const WITHOUT: &str = "threads that record may rewrite a shared table of views while another reads it";
     let Some(tables) = vcrr_game::hooks::hooks(blake3_hex).and_then(|h| h.global_tables) else {
@@ -1844,6 +1885,14 @@ pub fn global_tables(blake3_hex: &str, base: usize) {
             Ok(()) => tracing::debug!("hook: {name} at title+{:#x} (global tables)", f.rva),
             Err(e) => tracing::warn!("hook: {name} at title+{:#x} not placed: {e}; {WITHOUT} (global tables)", f.rva),
         }
+    }
+    TABLE_CONSTANTS_HEAP.store(base + tables.constants_heap, Ordering::Relaxed);
+    let f = &tables.constants;
+    // SAFETY: as above.
+    if let Err(e) = unsafe {
+        vcrr_loader::detour(base + f.rva, f.entry, f.rip_relative, constants_into_table as *const () as usize, &TABLE_CONSTANTS)
+    } {
+        tracing::warn!("hook: global constants at title+{:#x} not placed: {e}; the title may stop itself while it loads", f.rva);
     }
 }
 
@@ -4058,6 +4107,26 @@ mod lc2_plus_ours_tests {
         assert_eq!(off, 0x100);
         assert_eq!(slot.load(Ordering::Relaxed) as u32, 0x140);
         assert_eq!(frameheap_bump_cas(&slot, 8192, false, 0, 0x100), None);
+    }
+
+    #[test]
+    fn global_constants_wait_for_the_frame_heaps() {
+        extern "system" fn puts(_context: u64, table: u64, _buffer: u64) -> u64 {
+            table
+        }
+        let cursors = Box::leak(Box::new(AtomicU64::new(0)));
+        TABLE_CONSTANTS.store(puts as *const () as usize, Ordering::Release);
+        TABLE_CONSTANTS_HEAP.store(std::ptr::from_ref(cursors) as usize, Ordering::Relaxed);
+        // The loading picture's table, before the heaps are laid out.
+        assert_eq!(constants_into_table(1, 7, 0), 0);
+        // Constants sent by themselves, or into the caller's own buffer, take nothing from the heap.
+        assert!(!constants_without_heap(0, 0, 0));
+        assert_eq!(constants_into_table(1, 7, 5), 7);
+        // Laid out, also when its bottom cursor stands at the start or its top one is all used.
+        cursors.store(0x8000 << 32, Ordering::Relaxed);
+        assert_eq!(constants_into_table(1, 7, 0), 7);
+        cursors.store(0x7fc, Ordering::Relaxed);
+        assert_eq!(constants_into_table(1, 7, 0), 7);
     }
 
     #[test]

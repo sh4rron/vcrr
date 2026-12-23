@@ -795,6 +795,15 @@ pub struct GlobalTables {
     /// block (bit 0: written this frame), and the number of blocks.
     pub written: usize,
     pub blocks: usize,
+    /// `fn(context, table, buffer)`, called as a table is rewritten: with a
+    /// table and no buffer it puts this thread's global constants into the
+    /// table, if they have changed since they were last sent, as a copy in
+    /// memory from frame heap 1.
+    pub constants: Function,
+    /// Offset in the image of frame heap 1's cursors, eight bytes
+    /// (`g_frameheap_state[1]`): zero until the title lays its frame heaps
+    /// out.
+    pub constants_heap: usize,
 }
 
 /// What describes the title's descriptor tables to the layer
@@ -1629,6 +1638,9 @@ const HOOKS: &[Hooks] = &[Hooks {
         ],
         written: 0x765_1190,
         blocks: 62,
+        // `push r14, rsi, rdi, rbp, rbx`.
+        constants: Function { rva: 0x4E3_10F0, entry: &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53], rip_relative: &[] },
+        constants_heap: 0x77A_E348,
     }),
     descriptor_tables: Some(DescriptorTables {
         // Each begins with eight pushes and the frame's allocation; the
