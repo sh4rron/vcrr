@@ -1884,6 +1884,9 @@ mod tests {
 
         assert_eq!(res.env, Some("VCRR_RESOLUTION"));
         assert_eq!(super::env_value(res, "5120x2160").map(size_of), Some((5120, 2160)));
+        for (text, size) in [("3840x1200", (3840, 1200)), ("2560x1600", (2560, 1600)), ("1920x1200", (1920, 1200))] {
+            assert_eq!(super::env_value(res, text).map(size_of), Some(size), "{text}");
+        }
     }
 
     #[test]

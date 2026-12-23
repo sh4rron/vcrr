@@ -45,8 +45,9 @@ pub(crate) unsafe fn install_spin_and_recomp(hash: &str, base: usize, size: usiz
     unsafe { vcrr_recomp::apply_asked(base, size, 0, 256, vcrr_recomp::mem::Callbacks::default()) };
 }
 
+/// Sizes that are not 16:9, wider or taller: the title gets them as its display mode.
 fn is_native_ultrawide(res: (u32, u32)) -> bool {
-    matches!(res, (3440, 1440) | (5120, 1440) | (5120, 2160))
+    matches!(res, (3440, 1440) | (5120, 1440) | (5120, 2160) | (3840, 1200) | (2560, 1600) | (1920, 1200))
 }
 
 pub fn run(
@@ -1041,7 +1042,7 @@ mod output_tests {
 
     #[test]
     fn native_ultrawide_output_routing() {
-        for size in [(3440, 1440), (5120, 1440), (5120, 2160)] {
+        for size in [(3440, 1440), (5120, 1440), (5120, 2160), (3840, 1200), (2560, 1600), (1920, 1200)] {
             assert!(is_native_ultrawide(size), "{size:?}");
         }
         for size in [(3840, 2160), (2560, 1440)] {

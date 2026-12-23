@@ -88,14 +88,20 @@ pub fn selected_virtual_size(output: (u32, u32)) -> Option<(u32, u32)> {
     )
 }
 
+/// The part of a `width` x `height` output's width that a 16:9 HUD layer covers. A wider output has it
+/// in the middle; a taller one (16:10) has it over the whole picture, where 16:9 would be wider than the
+/// output and lose the HUD's left and right edges.
+pub(crate) fn stage_part(width: f32, height: f32) -> f32 {
+    (height * 16.0 / 9.0 / width).min(1.0)
+}
+
 pub(crate) fn viewport(
     original: windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT,
     minimap: bool,
 ) -> Option<windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT> {
     if !active() { return None; }
     let &(width, height) = vcrr_core::NATIVE_OUTPUT.get()?;
-    let (stage_width, stage_height) = virtual_size((width, height), false, 1.0)?;
-    let ratio = (height as f32 * stage_width as f32) / (width as f32 * stage_height as f32);
+    let ratio = stage_part(width as f32, height as f32);
     let scale = if minimap { f32::from_bits(SCALE.load(Ordering::Relaxed)) } else { 1.0 };
     let edges = minimap && EDGES.load(Ordering::Relaxed);
     virtual_size((width, height), edges, scale)?;
@@ -112,7 +118,16 @@ pub(crate) fn viewport(
 
 #[cfg(test)]
 mod tests {
-    use super::{virtual_hud_said, virtual_size};
+    use super::{stage_part, virtual_hud_said, virtual_size};
+
+    #[test]
+    fn a_16_9_hud_layer_is_never_wider_than_the_output() {
+        assert_eq!(stage_part(3440.0, 1440.0), 2560.0 / 3440.0);
+        assert_eq!(stage_part(2560.0, 1440.0), 1.0);
+        for (width, height) in [(2560.0, 1600.0), (1920.0, 1200.0)] {
+            assert_eq!(stage_part(width, height), 1.0, "{width}x{height}");
+        }
+    }
 
     /// cmd keeps the space in `set VCRR_EXPERIMENTAL_VIRTUAL_HUD=1 && vcrr ...`.
     #[test]

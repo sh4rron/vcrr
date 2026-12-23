@@ -216,6 +216,17 @@ mod tests {
     }
 
     #[test]
+    fn every_size_the_launcher_offers_is_one_the_game_takes() {
+        let taken = vcrr_game::settings::SETTINGS.iter().find(|s| s.key == "resolution").unwrap();
+        for size in crate::options::RESOLUTIONS {
+            assert!(taken.choices.iter().any(|c| c.text == size), "{size}: the game would run at its own 3840x2160");
+        }
+        let pro = by_id("ps5-pro").unwrap();
+        let fitted = for_display(pro, Some((2560, 1600)), 7.8);
+        assert_eq!((fitted.resolution, fitted.upscaler_mode), ("2560x1600", "performance"));
+    }
+
+    #[test]
     fn ps5_pro_runs_at_the_display_s_size_and_every_line_is_one_the_title_takes() {
         let pro = by_id("ps5-pro").unwrap();
         assert_eq!(for_display(pro, Some((3840, 2160)), 16.0).resolution, "3840x2160");
