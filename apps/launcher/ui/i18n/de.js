@@ -50,7 +50,7 @@ STRINGS.de = {
   'p.vram': '{0} Videospeicher', 'p.ram': '{0} Arbeitsspeicher', 'p.laptop': "Leistung", 'p.best': 'Empfohlen',
   'p.fg': 'Frame Generation', 'p.none': 'Eigene',
   'p.laptop.short': 'Leistung', 'p.series-s.short': 'Ausgewogen', 'p.series-x.short': 'Qualit\u00e4t', 'p.series-x-4k.short': 'Series X 4K',
-  'p.laptop.d': 'Kühl und stabil für Laptops und 8-GB-Karten.',
+  'p.laptop.d': 'Kühl und stabil für Laptops und Karten ab 6 GB.',
   'p.series-s': 'Ausgewogen', 'p.series-s.d': 'Das leichtere Konsolenprofil. Ideal für Karten mit 8 bis 12 GB.',
   'p.series-x': 'Qualität', 'p.series-x.d': 'Das volle Konsolenprofil. Für Karten ab 8 GB.',
   'p.series-x-4k': 'Series X 4K', 'p.series-x-4k.d': 'Volles Profil in 4K, DLSS oder FSR \u00fcbernehmen die schwere Arbeit.',

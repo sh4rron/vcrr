@@ -50,7 +50,7 @@ STRINGS.fr = {
   'p.vram': '{0} de mémoire vidéo', 'p.ram': '{0} de mémoire', 'p.laptop': "Performances", 'p.best': 'Recommandé',
   'p.fg': 'Génération d\'images', 'p.none': 'Personnalisé',
   'p.laptop.short': "Performances", 'p.series-s.short': 'Équilibré', 'p.series-x.short': 'Qualité', 'p.series-x-4k.short': 'Series X 4K',
-  'p.laptop.d': 'Frais et stable pour les portables et les cartes de 8 Go.',
+  'p.laptop.d': 'Frais et stable pour les portables et les cartes de 6 Go et plus.',
   'p.series-s': 'Équilibré', 'p.series-s.d': 'Le profil console le plus léger. Idéal pour les cartes de 8 à 12 Go.',
   'p.series-x': 'Qualité', 'p.series-x.d': 'Le profil console complet. Pour les cartes de 8 Go et plus.',
   'p.series-x-4k': 'Series X 4K', 'p.series-x-4k.d': 'Profil complet en 4K, DLSS ou FSR faisant le gros du travail.',

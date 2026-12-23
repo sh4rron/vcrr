@@ -92,7 +92,7 @@ STRINGS.en = {
   'p.fg': 'Frame generation',
   'p.none': 'Custom',
   'p.laptop.short': 'Performance', 'p.series-s.short': 'Balanced', 'p.series-x.short': 'Quality', 'p.series-x-4k.short': 'Series X 4K',
-  'p.laptop.d': 'Cool and steady for laptops and 8 GB cards.',
+  'p.laptop.d': 'Cool and steady for laptops and cards from 6 GB up.',
   'p.series-s': 'Balanced',
   'p.series-s.d': 'The lighter console profile. Best for 8 to 12 GB cards.',
   'p.series-x': 'Quality',

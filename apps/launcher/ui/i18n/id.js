@@ -84,7 +84,7 @@ STRINGS.id = {
   'p.fg': 'Frame generation',
   'p.none': 'Kustom',
   'p.laptop.short': 'Performa', 'p.series-s.short': 'Seimbang', 'p.series-x.short': 'Kualitas', 'p.series-x-4k.short': 'Series X 4K',
-  'p.laptop.d': 'Adem dan stabil untuk laptop dan kartu 8 GB.',
+  'p.laptop.d': 'Adem dan stabil untuk laptop dan kartu 6 GB ke atas.',
   'p.series-s': 'Seimbang',
   'p.series-s.d': 'Profil konsol yang lebih ringan. Terbaik untuk kartu 8 sampai 12 GB.',
   'p.series-x': 'Kualitas',

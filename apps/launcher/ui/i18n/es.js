@@ -57,7 +57,7 @@ STRINGS.es = {
   'p.vram': '{0} de memoria de vídeo', 'p.ram': '{0} de memoria', 'p.laptop': "Rendimiento", 'p.best': 'Recomendado',
   'p.fg': 'Generación de fotogramas', 'p.none': 'Personalizado',
   'p.laptop.short': 'Rendimiento', 'p.series-s.short': 'Equilibrado', 'p.series-x.short': 'Calidad', 'p.series-x-4k.short': 'Series X 4K',
-  'p.laptop.d': 'Fresco y estable para portátiles y tarjetas de 8 GB.',
+  'p.laptop.d': 'Fresco y estable para portátiles y tarjetas de 6 GB o más.',
   'p.series-s': 'Equilibrado', 'p.series-s.d': 'El perfil de consola más ligero. Ideal para tarjetas de 8 a 12 GB.',
   'p.series-x': 'Calidad', 'p.series-x.d': 'El perfil de consola completo. Para tarjetas de 8 GB o más.',
   'p.series-x-4k': 'Series X 4K', 'p.series-x-4k.d': 'Perfil completo en 4K, con DLSS o FSR haciendo el trabajo pesado.',

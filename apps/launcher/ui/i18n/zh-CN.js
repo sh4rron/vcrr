@@ -39,7 +39,7 @@ STRINGS['zh-CN'] = {
   'p.t': '适合这台电脑的设置', 'p.n': "这些只是起点。现在随便选一个，之后可以按自己的喜好更改每一项设置：在“设置”中，或在游戏里按 F10。", 'p.nofg': '帧生成需要 RTX 40 系列或更新的显卡，因此这里保持关闭。',
   'p.vram': '{0} 显存', 'p.ram': '{0} 内存', 'p.laptop': "性能", 'p.best': '推荐', 'p.fg': '帧生成', 'p.none': '自定义',
   'p.laptop.short': "性能", 'p.series-s.short': '均衡', 'p.series-x.short': '画质', 'p.series-x-4k.short': 'Series X 4K',
-  'p.laptop.d': '适合笔记本和 8 GB 显卡，凉爽稳定。',
+  'p.laptop.d': '适合笔记本和 6 GB 及以上显卡，凉爽稳定。',
   'p.series-s': '均衡', 'p.series-s.d': '较轻量的主机配置。最适合 8 到 12 GB 显卡。',
   'p.series-x': '画质', 'p.series-x.d': '完整的主机配置。适合 8 GB 及以上显卡。',
   'p.series-x-4k': 'Series X 4K', 'p.series-x-4k.d': '4K 下的完整配置，由 DLSS 或 FSR 承担主要负载。',

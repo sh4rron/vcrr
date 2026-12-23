@@ -40,7 +40,7 @@ STRINGS.ja = {
   'p.t': 'この PC に合わせた設定', 'p.n': "これらは出発点にすぎません。今はどれを選んでもかまいません。あとから「設定」やゲーム中の F10 で、すべての設定を自由に変えられます。", 'p.nofg': 'フレーム生成には RTX 40 シリーズ以降のカードが必要なため、ここではオフになります。',
   'p.vram': 'ビデオメモリ {0}', 'p.ram': 'メモリ {0}', 'p.laptop': "パフォーマンス", 'p.best': 'おすすめ', 'p.fg': 'フレーム生成', 'p.none': 'カスタム',
   'p.laptop.short': "パフォーマンス", 'p.series-s.short': 'バランス', 'p.series-x.short': '高画質', 'p.series-x-4k.short': 'Series X 4K',
-  'p.laptop.d': 'ノート PC や 8 GB のカード向け。静かで安定。',
+  'p.laptop.d': 'ノート PC や 6 GB 以上のカード向け。静かで安定。',
   'p.series-s': 'バランス', 'p.series-s.d': '軽めのコンソールプロファイル。8 から 12 GB のカードに最適です。',
   'p.series-x': '高画質', 'p.series-x.d': 'フルのコンソールプロファイル。8 GB 以上のカード向け。',
   'p.series-x-4k': 'Series X 4K', 'p.series-x-4k.d': '4K でフルプロファイル。DLSS か FSR が負荷を引き受けます。',
