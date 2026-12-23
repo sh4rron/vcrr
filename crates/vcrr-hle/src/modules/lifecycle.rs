@@ -332,15 +332,22 @@ fn detach_ime(hwnd: HWND) {
     }
 }
 
+/// Whether a message asks the window to close: the user (close button,
+/// Alt+F4, window or taskbar menu), or another program with a bare
+/// `WM_CLOSE` (Task Manager's End task). Left to the system, that one
+/// destroys the window and the title goes on without it, unseen.
+fn is_close(message: u32, wparam: WPARAM) -> bool {
+    message == wm::WM_CLOSE || message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_CLOSE as usize
+}
+
 extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    // A user close (close button, Alt+F4, window or taskbar menu); a
-    // console title never sees one, nor a WM_CLOSE from it.
-    if message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_CLOSE as usize {
+    // A console title never sees a close, nor a WM_CLOSE from it.
+    if is_close(message, wparam) {
         end_title("window closed", Box::new(|| {}));
         return 0;
     }
@@ -635,6 +642,16 @@ mod wndproc_tests {
         }
         // SAFETY: forwarding unhandled messages to the ANSI default procedure.
         unsafe { wm::DefWindowProcA(hwnd, message, wparam, lparam) }
+    }
+
+    #[test]
+    fn a_close_from_the_user_or_another_program_ends_the_title() {
+        assert!(is_close(wm::WM_CLOSE, 0));
+        // The system uses the low four bits of the command itself.
+        assert!(is_close(wm::WM_SYSCOMMAND, wm::SC_CLOSE as usize | 3));
+        assert!(!is_close(wm::WM_SYSCOMMAND, wm::SC_KEYMENU as usize));
+        assert!(!is_close(wm::WM_DESTROY, 0));
+        assert!(!is_close(wm::WM_NCDESTROY, 0));
     }
 
     #[test]
