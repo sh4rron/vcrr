@@ -213,7 +213,7 @@ mod tests {
     use vcrr_hle::modules::d3d12x::selected_virtual_size;
 
     #[test]
-    fn native_5k2k_output_uses_the_default_centered_hud_stage() {
-        assert_eq!(selected_virtual_size((5120, 2160)), Some((3840, 2160)));
+    fn native_5k2k_output_has_the_hud_at_the_screens_edges_by_default() {
+        assert_eq!(selected_virtual_size((5120, 2160)), Some((5120, 2160)));
     }
 }
