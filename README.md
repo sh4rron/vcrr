@@ -47,7 +47,7 @@ after numbers.
 
 ## Where it stands
 
-**v0.5.0: DLSS Ray Reconstruction rebuilt for cards from 8 GB up, PS5 Pro as the main preset, and long-session VRAM stability.** On an RTX 4060 Laptop (8 GB) the PS5 Pro preset renders about 25 fps at 1440p with Ray Reconstruction on and no frame generation. Highlights across v0.4.0 to v0.5.0:
+**v0.5.0: DLSS Ray Reconstruction rebuilt for cards from 8 GB up, PS5 Pro as the main preset, and long-session VRAM stability.** On an RTX 4060 Laptop (8 GB) the PS5 Pro preset renders about 26 fps at 1440p with Ray Reconstruction on and no frame generation. Highlights across v0.4.0 to v0.5.0:
 
 - **Ray Reconstruction rebuilt (v0.5.0):** the game's own reflection filters are switched off and Ray Reconstruction gets a real reflection ray for every pixel, with guides for water, glass, motion and hit distance.
 - **VRAM creep & heap reclamation overhaul (v0.5.0):** upgraded texture allocation to 5 size-segregated D3D12MA pools (tiny 4 KiB, medium, large, xlarge, RT/DS), enabled texture-heap compaction for all GPUs under 20 GB (including 12 GB and 16 GB cards), extended the WDDM spill guard to 4-16 GB GPUs with proactive trimming before WDDM spills or Streamline `out of VRAM` (code 39) warnings, and immediately release the idle DLSS SR instance when Ray Reconstruction activates (~150-300 MB saved).
