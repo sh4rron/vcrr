@@ -499,5 +499,6 @@ STRINGS.es = {
   'wn.050.toggles': 'Nuevos controles en Ajustes: Calima térmica (VCRR_HEAT_HAZE), Altavoz DualSense (VCRR_DS_SPEAKER), Núcleos CPU (VCRR_CORES), Guías RR y selector de carpeta de caché.',
   'wn.050.vram': 'Corregido el crecimiento de VRAM en sesiones largas en GPUs de 4 a 16 GB: 5 pools D3D12MA por tamaño, compactación de heaps para tarjetas de 12 y 16 GB y recorte proactivo antes de desbordes WDDM o avisos de Streamline.',
   'wn.050.amd': 'Estabilidad AMD Radeon: lista persistente por versión de controlador (faulted-pipelines.txt) para evitar recompilar shaders con fallos, más opción VCRR_ALIAS_TILED.',
+  'wn.051.rr': 'Tras actualizar desde una versión anterior, DLSS Ray Reconstruction ahora se activa solo en los ajustes que lo usan (NVIDIA). FSR, XeSS o desactivado se quedan como los elegiste.',
   'wn.050.preset': "Ajustes gráficos como en otros juegos: Bajo, Medio, Alto o Ultra (PS5 Pro), con la resolución, el modo DLSS o FSR y la generación de fotogramas por separado. También se corrigió que Crash Guard siguiera en Series S y texturas bajas tras elegir otro nivel.",
 };

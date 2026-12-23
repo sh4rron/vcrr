@@ -488,5 +488,6 @@ STRINGS.fr = {
   'wn.050.toggles': 'Nouveaux réglages : Brume de chaleur (VCRR_HEAT_HAZE), Haut-parleur DualSense (VCRR_DS_SPEAKER), Cœurs CPU (VCRR_CORES), Guides RR et choix du dossier de cache.',
   'wn.050.vram': 'Corrigé la hausse de VRAM lors des longues sessions sur GPU de 4 à 16 Go : 5 pools D3D12MA par taille, compactage des heaps pour les cartes 12 et 16 Go et réduction proactive avant débordement WDDM ou alertes Streamline.',
   'wn.050.amd': 'Stabilité AMD Radeon : liste persistante par version de pilote (faulted-pipelines.txt) pour ne plus recompiler les shaders fautifs, plus l’option VCRR_ALIAS_TILED.',
+  'wn.051.rr': 'Après une mise à jour depuis une ancienne version, DLSS Ray Reconstruction s’active maintenant tout seul pour les préréglages qui l’utilisent (NVIDIA). FSR, XeSS ou désactivé restent comme vous les avez choisis.',
   'wn.050.preset': "Des réglages graphiques comme dans les autres jeux : Bas, Moyen, Élevé ou Ultra (PS5 Pro), avec la résolution, le mode DLSS ou FSR et la génération d’images choisis à part. Crash Guard ne reste plus bloqué sur Series S et des textures réduites après un nouveau choix.",
 };

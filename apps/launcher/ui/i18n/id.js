@@ -671,5 +671,6 @@ STRINGS.id = {
   'wn.050.toggles': 'Menambahkan tombol Heat Haze (VCRR_HEAT_HAZE, tanpa rebuild shader di default), Speaker DualSense (VCRR_DS_SPEAKER), Penempatan Core CPU (VCRR_CORES), Panduan Ray Reconstruction, dan pilihan Folder Cache di Pengaturan Launcher.',
   'wn.050.vram': 'Perbaikan kebocoran/pembengkakan VRAM sesi panjang di GPU 4 hingga 16 GB: upgrade ke 5 pool tekstur D3D12MA terpisah per ukuran, aktifkan kompaksi heap tekstur untuk GPU 12 dan 16 GB, pemangkasan proaktif sebelum WDDM spill atau peringatan Streamline out-of-VRAM, dan segregasi heap 10 hingga 16 GB.',
   'wn.050.amd': 'Stabilitas AMD Radeon: daftar lewati shader fault permanen per versi driver (faulted-pipelines.txt) agar shader bermasalah tidak dikompilasi ulang, ditambah opsi alias pool bertingkat (VCRR_ALIAS_TILED).',
+  'wn.051.rr': 'Setelah update dari versi lama, DLSS Ray Reconstruction sekarang menyala sendiri untuk preset yang memakainya (NVIDIA). FSR, XeSS, atau mati tetap seperti pilihanmu.',
   'wn.050.preset': "Pengaturan grafis seperti game lain: Low, Medium, High, atau Ultra (PS5 Pro), dengan resolusi, mode DLSS atau FSR, dan frame generation dipilih terpisah. Juga memperbaiki Crash Guard yang masih menempel di Series S dan tekstur rendah setelah ganti pilihan.",
 };

@@ -488,5 +488,6 @@ STRINGS.de = {
   'wn.050.toggles': 'Neue Schalter in den Einstellungen: Hitzeflimmern (VCRR_HEAT_HAZE), DualSense-Lautsprecher (VCRR_DS_SPEAKER), CPU-Kernzuweisung (VCRR_CORES), RR-Hilfsdaten und eigener Cache-Ordner.',
   'wn.050.vram': 'Langzeit-VRAM-Anstieg auf 4- bis 16-GB-GPUs behoben: 5 gr\u00f6\u00dfengetrennte D3D12MA-Pools, Textur-Heap-Kompaktierung f\u00fcr 12- und 16-GB-Karten und proaktives Trimmen vor WDDM-Spill oder Streamline-VRAM-Warnungen.',
   'wn.050.amd': 'AMD-Radeon-Stabilit\u00e4t: dauerhafte treiberabh\u00e4ngige Ausschlussliste (faulted-pipelines.txt) f\u00fcr fehlerhafte Shader sowie optionales VCRR_ALIAS_TILED.',
+  'wn.051.rr': 'Nach einem Update von einer älteren Version schaltet sich DLSS Ray Reconstruction jetzt von selbst ein, wenn die Voreinstellung es nutzt (NVIDIA). FSR, XeSS oder Aus bleiben wie gewählt.',
   'wn.050.preset': "Grafikeinstellungen wie in anderen Spielen: Niedrig, Mittel, Hoch oder Ultra (PS5 Pro), dazu Auflösung, DLSS- oder FSR-Modus und Frame Generation einzeln wählbar. Außerdem bleibt Crash Guard nach einer neuen Auswahl nicht mehr auf Series S und reduzierten Texturen hängen.",
 };

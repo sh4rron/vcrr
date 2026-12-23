@@ -690,5 +690,6 @@ STRINGS.en = {
   'wn.050.toggles': 'Added Distant Heat Haze (VCRR_HEAT_HAZE, zero shader rebuilds at default), DualSense Controller Speaker (VCRR_DS_SPEAKER), CPU Core Placement (VCRR_CORES), Ray Reconstruction Guides, and a Custom Cache Folder picker in Launcher Settings.',
   'wn.050.vram': 'Fixed long-session VRAM creep across 4 to 16 GB GPUs: upgraded to 5 size-segregated D3D12MA texture pools, enabled texture heap compaction for 12 and 16 GB cards, added proactive WDDM spill trimming before Streamline out-of-VRAM warnings, and kept 10 to 16 GB heaps cleanly segregated.',
   'wn.050.amd': 'AMD Radeon stability: added a persistent per-driver compiler fault skip-list (faulted-pipelines.txt) so faulting AMD shaders are never retried across runs, plus an opt-in tiled alias pool toggle (VCRR_ALIAS_TILED).',
+  'wn.051.rr': 'After an update from an older version, DLSS Ray Reconstruction now turns on by itself for the presets that use it (NVIDIA). FSR, XeSS or off stay as you picked them.',
   'wn.050.preset': "Graphics settings like in other games: Low, Medium, High or Ultra (PS5 Pro), with the resolution, the DLSS or FSR mode and frame generation picked on their own. Also fixed Crash Guard staying stuck on Series S and reduced textures after a new pick.",
 };

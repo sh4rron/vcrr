@@ -452,5 +452,6 @@ STRINGS['zh-CN'] = {
   'wn.050.toggles': '设置中新增：远处热浪（VCRR_HEAT_HAZE）、DualSense 扬声器（VCRR_DS_SPEAKER）、CPU 核心分配（VCRR_CORES）、光线重建引导和自定义缓存文件夹。',
   'wn.050.vram': '修复 4 至 16 GB 显卡长时间游玩显存持续上涨：5 个按大小分离的 D3D12MA 纹理池，为 12 与 16 GB 显卡启用纹理堆压缩，并在 WDDM 溢出或 Streamline 显存警告前主动清理。',
   'wn.050.amd': 'AMD Radeon 稳定性：按驱动版本保存故障着色器跳过列表（faulted-pipelines.txt），不再反复编译，另加可选 VCRR_ALIAS_TILED。',
+  'wn.051.rr': '从旧版本更新后，使用 DLSS 光线重建的预设现在会自动开启它（NVIDIA）。如果你选择了 FSR、XeSS 或关闭，则保持不变。',
   'wn.050.preset': "图形设置和其他游戏一样了：低、中、高或极致（PS5 Pro），分辨率、DLSS 或 FSR 模式以及帧生成可分别选择。同时修复了重新选择后 Crash Guard 仍卡在 Series S 和降低纹理的问题。",
 };

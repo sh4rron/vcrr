@@ -487,5 +487,6 @@ STRINGS['pt-BR'] = {
   'wn.050.toggles': 'Novas op\u00e7\u00f5es nas Configura\u00e7\u00f5es: Calor distante (VCRR_HEAT_HAZE), Alto-falante DualSense (VCRR_DS_SPEAKER), N\u00facleos CPU (VCRR_CORES), Guias RR e seletor de pasta de cache.',
   'wn.050.vram': 'Corrigido o aumento gradual de VRAM em sess\u00f5es longas em GPUs de 4 a 16 GB: 5 pools D3D12MA por tamanho, compacta\u00e7\u00e3o de heaps para placas de 12 e 16 GB e limpeza proativa antes de avisos do Streamline.',
   'wn.050.amd': 'Estabilidade AMD Radeon: lista persistente por vers\u00e3o do driver (faulted-pipelines.txt) para evitar recompilar shaders com falha e op\u00e7\u00e3o VCRR_ALIAS_TILED.',
+  'wn.051.rr': 'Depois de atualizar de uma versão antiga, o DLSS Ray Reconstruction agora liga sozinho nas predefinições que o usam (NVIDIA). FSR, XeSS ou desligado ficam como você escolheu.',
   'wn.050.preset': "Configurações gráficas como em outros jogos: Baixo, Médio, Alto ou Ultra (PS5 Pro), com a resolução, o modo DLSS ou FSR e a geração de quadros escolhidos à parte. Também corrigido o Crash Guard, que continuava em Series S e texturas reduzidas após uma nova escolha.",
 };

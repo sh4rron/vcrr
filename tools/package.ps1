@@ -16,11 +16,15 @@
 #   $env:VCRR_BUILD = 'nv-v<Version>'; cargo build --profile fast -p vcrr   (on a clean checkout)
 # The script refuses an exe without that name or built from changed files, and a checkout with
 # uncommitted changes.
+#
+# -Engine 0.1.0 packs a release that only changes the launcher or the package: vcrr.exe is the one
+# of that earlier release, refused where any of its sources changed since the tag.
 param(
     [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)][string]$Runtime,
     [string]$Exe,
-    [string]$Launcher
+    [string]$Launcher,
+    [string]$Engine
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -58,10 +62,20 @@ foreach ($f in @($Exe) + ($runtimeFiles | ForEach-Object { Join-Path $Runtime $_
 $commit = (& git -C $repo rev-parse --short=12 HEAD).Trim()
 if (@(& git -C $repo status --porcelain --untracked-files=no).Count) { throw 'uncommitted changes: commit them, then build and pack' }
 $exeText = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($Exe))
-if (-not $exeText.Contains("nv-v$Version")) { throw "$Exe was not built as nv-v${Version}: set VCRR_BUILD and build again" }
+$built = if ($Engine) { $Engine } else { $Version }
+if (-not $exeText.Contains("nv-v$built")) { throw "$Exe was not built as nv-v${built}: set VCRR_BUILD and build again" }
 # A commit that touches none of its sources (the launcher, the docs) leaves the exe as it is.
-$engine = (& git -C $repo log -1 --format=%h --abbrev=12 HEAD -- apps/vcrr crates Cargo.toml Cargo.lock).Trim()
-$carried = @($commit, $engine) | Where-Object { $exeText.Contains($_) } | Select-Object -First 1
+$from = 'HEAD'
+if ($Engine) {
+    $from = "v$Engine"
+    $changed = @(& git -C $repo diff --name-only $from HEAD -- apps/vcrr crates Cargo.toml)
+    if ($LASTEXITCODE -or $changed.Count) { throw "vcrr.exe's sources changed since ${from}: build it again ($($changed -join ', '))" }
+    # The launcher's own version is the one line of the lock file that may differ.
+    $lock = @(& git -C $repo diff -U0 $from HEAD -- Cargo.lock | Where-Object { $_ -match '^[+-][^+-]' -and $_ -notmatch '^[+-]version = "\d+\.\d+\.\d+"$' })
+    if ($lock.Count) { throw "Cargo.lock changed since ${from}: build vcrr.exe again" }
+}
+$sources = (& git -C $repo log -1 --format=%h --abbrev=12 $from -- apps/vcrr crates Cargo.toml Cargo.lock).Trim()
+$carried = @($commit, $sources) | Where-Object { $exeText.Contains($_) } | Select-Object -First 1
 if (-not $carried -or $exeText.Contains("$carried-dirty")) { throw "$Exe was not built from commit $commit with no changes: build again" }
 if (-not @(Get-ChildItem -LiteralPath $shaders -Filter *.dxil -ErrorAction SilentlyContinue).Count) {
     throw "no compiled replacement shaders in ${shaders}: build vcrr first"

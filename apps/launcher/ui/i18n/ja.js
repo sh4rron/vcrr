@@ -461,5 +461,6 @@ STRINGS.ja = {
   'wn.050.toggles': '設定に追加：遠景の陽炎（VCRR_HEAT_HAZE）、DualSense スピーカー（VCRR_DS_SPEAKER）、CPU コア割り当て（VCRR_CORES）、レイ再構成ガイド、キャッシュフォルダーの変更。',
   'wn.050.vram': '4 から 16 GB の GPU で長時間プレイ時に VRAM が増え続ける問題を修正：サイズ別 5 つの D3D12MA プール、12 と 16 GB カードのテクスチャヒープ圧縮、WDDM あふれや Streamline の VRAM 警告前の先回り解放。',
   'wn.050.amd': 'AMD Radeon の安定性：ドライバーごとに失敗したシェーダーの除外リスト（faulted-pipelines.txt）を保存して再コンパイルを防止。VCRR_ALIAS_TILED オプションも追加。',
+  'wn.051.rr': '古いバージョンからの更新後、DLSS レイ再構成を使うプリセットでは自動でオンになるようになりました（NVIDIA）。FSR、XeSS、オフを選んでいた場合はそのままです。',
   'wn.050.preset': "ほかのゲームと同じようなグラフィック設定になりました。低、中、高、ウルトラ (PS5 Pro) に加えて、解像度、DLSS / FSR のモード、フレーム生成を別々に選べます。選び直したあとも Crash Guard が Series S と低いテクスチャのまま残る問題も修正しました。",
 };

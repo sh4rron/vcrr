@@ -1,7 +1,9 @@
 [package]
 name = "vcrr-launcher"
 description = "VCRR's Windows launcher: game folder, pre-play checks, recommended settings, graphics preparation, play."
-version.workspace = true
+# A launcher fix can be a release of its own: vcrr.exe then stays the file of the release before
+# (tools/package.ps1 -Engine), and no player has to prepare the shaders again.
+version = "0.5.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
