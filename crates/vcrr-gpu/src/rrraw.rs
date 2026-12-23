@@ -28,6 +28,11 @@
 //!
 //! By symmetry across `G`, the mean of the scaled samples matches the two-stage weighted mean
 //! `E[A * w2(A)] / E[w2(A)]` while keeping each pixel's own sample independent of its neighbours.
+//!
+//! On rough surfaces (asphalt, dirt) the pixel gets that mean itself, taken over `W`, in place of its own sample:
+//! one ray of so wide a lobe says little, and where the road comes out from under a moving car Ray Reconstruction has
+//! no earlier frames to average. Single rays that met the car's dark underside stayed there as black specks. The
+//! reflection of such a surface has no detail as small as `W`; smooth ones (chrome, paint, wet road) keep their own.
 
 use std::ffi::CString;
 use std::sync::OnceLock;
@@ -98,6 +103,7 @@ static const float3 LUMA = float3(0.2125, 0.7154, 0.0721);
 
 groupshared float2 tile_yr[1024];
 groupshared uint tile_n[1024];
+groupshared uint2 tile_c[1024];
 groupshared float w2_tile[576];
 groupshared float w1m_tile[256];
 groupshared uint tile_has_traced;
@@ -132,6 +138,10 @@ int3 unpack_n10(uint p) {
 
 // 0.9 * 511 * 511 = 235008.9
 static const int NORMAL_DOT_MIN = 235009;
+
+// The roughness from which a pixel starts to take its window's mean, and where it takes nothing else.
+static const float WIDE_FROM = 0.35;
+static const float WIDE_FULL = 0.6;
 
 // R9G9B9E5.
 uint packed(float3 colour) {
@@ -198,6 +208,7 @@ void weight_norm(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dt
             bool inside = coord.x >= 0 && coord.y >= 0 && coord.x < dims.x && coord.y < dims.y;
             float2 yr = float2(0.0, -1.0);
             uint npack = 0u;
+            uint2 cpack = 0u;
             if (inside) {
                 uint word = rays[half_rays ? (uint2(coord) >> 1) : uint2(coord)];
                 if (ox == 0u && oy == 0u) {
@@ -213,11 +224,13 @@ void weight_norm(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dt
                     float4 mat = material[uint2(coord)];
                     uint3 b = uint3(saturate(mat.rgb) * 255.0 + 0.5);
                     yr = float2(dot(c, LUMA), mat.a);
+                    cpack = uint2(f32tof16(c.r) | (f32tof16(c.g) << 16), f32tof16(c.b));
                     npack = pack_n10(decode_normal(b.r | (b.g << 8) | (b.b << 16)));
                 }
             }
             tile_yr[ly * 32u + lx] = yr;
             tile_n[ly * 32u + lx] = npack;
+            tile_c[ly * 32u + lx] = cpack;
         }
     }
     GroupMemoryBarrierWithGroupSync();
@@ -319,6 +332,8 @@ void weight_norm(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dt
     int wr = int(min(win_radius, 4u));
     float sum_w2 = 0.0;
     float cnt_w2 = 0.0;
+    float wide = smoothstep(WIDE_FROM, WIDE_FULL, r0);
+    float4 mean = 0.0;
     for (int dy = -wr; dy <= wr; ++dy) {
         for (int dx = -wr; dx <= wr; ++dx) {
             float w2n = w2_tile[(uint(int(wy) + dy)) * 24u + (uint(int(wx) + dx))];
@@ -332,6 +347,8 @@ void weight_norm(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dt
                 continue;
             sum_w2 += w2n;
             cnt_w2 += 1.0;
+            uint2 cn = tile_c[ny * 32u + nx];
+            mean += float4(f16tof32(cn.x), f16tof32(cn.x >> 16), f16tof32(cn.y), 1.0) / (1.0 + s1 * tile_yr[ny * 32u + nx].x);
         }
     }
     float w1_0 = 1.0 / (1.0 + s1 * y0);
@@ -341,8 +358,17 @@ void weight_norm(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dt
     // Flags bit 4: the pixel's own sample as traced, without the title's brightness weighting
     // (the rate and encoding scales kept).
     float weight = (flags & 16u) != 0u ? 1.0 : (w1_0 / w1_m) * (w2_0 / w2_m);
-    float factor = weight * out_mul * rate_scale;
-    lit[dtid.xy] = packed(own_rgb * factor);
+    float3 colour = own_rgb * weight;
+    if (wide > 0.0 && mean.a > 0.0) {
+        float3 m = mean.rgb / mean.a;
+        // The second stage's mean, sum(A * w2(A)) / sum(w2(A)), with s2 * A = 1 / w2 - 1 (nothing to do on dark ones,
+        // whose weights are all 1).
+        float y = s2 * dot(m, LUMA);
+        if (y > 0.001)
+            m *= (cnt_w2 - sum_w2) / (sum_w2 * y);
+        colour = lerp(colour, m, wide);
+    }
+    lit[dtid.xy] = packed(colour * out_mul * rate_scale);
 }
 "#;
 
@@ -609,6 +635,160 @@ mod tests {
     fn the_reflection_weight_shader_compiles() {
         let bytecode = super::compile_cs(SOURCE, "weight_norm").expect("weight_norm HLSL must compile");
         assert!(!bytecode.is_empty());
+    }
+
+    const SIZE: usize = 64;
+
+    /// The pass over a flat surface of `roughness` where three pixels in four met light and one met the dark underside
+    /// of a car, on the default card: the luma of each pixel after it.
+    fn weighed(roughness: f32) -> Vec<f32> {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        use windows::core::Interface;
+
+        let code = super::compile_cs(SOURCE, "weight_norm").unwrap();
+        // SAFETY: plain use of a device of the test's own; everything lives until the fence has passed.
+        unsafe {
+            let mut device: Option<ID3D12Device> = None;
+            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device).unwrap();
+            let device = device.unwrap();
+            let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default()).unwrap();
+            let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+            let list: ID3D12GraphicsCommandList =
+                device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).unwrap();
+            let sample = DXGI_SAMPLE_DESC { Count: 1, Quality: 0 };
+            let buffer = |kind, bytes: usize, state| {
+                let mut made: Option<ID3D12Resource> = None;
+                let desc = D3D12_RESOURCE_DESC {
+                    Dimension: D3D12_RESOURCE_DIMENSION_BUFFER, Width: bytes as u64, Height: 1, DepthOrArraySize: 1,
+                    MipLevels: 1, SampleDesc: sample, Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR, ..Default::default()
+                };
+                let heap = D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() };
+                device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut made).unwrap();
+                made.unwrap()
+            };
+            let place = |resource: &ID3D12Resource, format, size: usize, footprint: bool| D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(resource),
+                Type: if footprint { D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT } else { D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX },
+                Anonymous: if footprint {
+                    D3D12_TEXTURE_COPY_LOCATION_0 {
+                        PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                            Offset: 0,
+                            Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: format, Width: size as u32, Height: size as u32, Depth: 1, RowPitch: 256 * 4 },
+                        },
+                    }
+                } else {
+                    D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 }
+                },
+            };
+            let turn = |resource: &ID3D12Resource, from, to| D3D12_RESOURCE_BARRIER {
+                Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+                Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                    Transition: std::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                        pResource: std::mem::transmute_copy(resource),
+                        Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                        StateBefore: from,
+                        StateAfter: to,
+                    }),
+                },
+                ..Default::default()
+            };
+            let mut keep = Vec::new();
+            let mut texture = |format, size: usize, flags, texel: &dyn Fn(usize) -> [u8; 16], bytes: usize| {
+                let mut made: Option<ID3D12Resource> = None;
+                let desc = D3D12_RESOURCE_DESC {
+                    Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D, Width: size as u64, Height: size as u32, DepthOrArraySize: 1,
+                    MipLevels: 1, Format: format, SampleDesc: sample, Flags: flags, ..Default::default()
+                };
+                let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+                device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut made).unwrap();
+                let made = made.unwrap();
+                let up = buffer(D3D12_HEAP_TYPE_UPLOAD, 1024 * size, D3D12_RESOURCE_STATE_GENERIC_READ);
+                let mut at = std::ptr::null_mut();
+                up.Map(0, None, Some(&mut at)).unwrap();
+                for i in 0..size * size {
+                    let to = at.cast::<u8>().add(i / size * 1024 + i % size * bytes);
+                    std::ptr::copy_nonoverlapping(texel(i).as_ptr(), to, bytes);
+                }
+                up.Unmap(0, None);
+                list.CopyTextureRegion(&place(&made, format, size, false), 0, 0, 0, &place(&up, format, size, true), None);
+                let next = if flags == D3D12_RESOURCE_FLAG_NONE { D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE } else { D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
+                list.ResourceBarrier(&[turn(&made, D3D12_RESOURCE_STATE_COPY_DEST, next)]);
+                keep.push(up);
+                made
+            };
+            let floats = |v: [f32; 4]| -> [u8; 16] { std::mem::transmute(v) };
+            let none = D3D12_RESOURCE_FLAG_NONE;
+            let grey = |v: f32| floats([v, v, v, 1.0]);
+            // One in four, without a pattern the window could line up with.
+            let dark = |i: usize| (i as u32).wrapping_mul(2_654_435_761) >> 30 == 0;
+            let samples = texture(DXGI_FORMAT_R32G32B32A32_FLOAT, SIZE, none, &|i| grey(if dark(i) { 0.0 } else { 1.0 }), 16);
+            let rays = texture(DXGI_FORMAT_R32_UINT, SIZE, none, &|_| [0; 16], 4);
+            let material = texture(DXGI_FORMAT_R32G32B32A32_FLOAT, SIZE, none, &|_| floats([0.5, 0.5, 0.5, roughness]), 16);
+            let light = texture(DXGI_FORMAT_R32G32B32A32_FLOAT, 1, none, &|_| grey(1.0), 16);
+            let lit = texture(DXGI_FORMAT_R32_UINT, SIZE, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, &|_| [0; 16], 4);
+
+            let root: ID3D12RootSignature = device.CreateRootSignature(0, &code).unwrap();
+            let stage: ID3D12PipelineState = device
+                .CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                    pRootSignature: std::mem::transmute_copy(&root),
+                    CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                    ..Default::default()
+                })
+                .unwrap();
+            let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+            let views: ID3D12DescriptorHeap = device
+                .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC { Type: kind, NumDescriptors: super::RUN, Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, NodeMask: 0 })
+                .unwrap();
+            let step = device.GetDescriptorHandleIncrementSize(kind) as usize;
+            let cpu = |k: usize| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: views.GetCPUDescriptorHandleForHeapStart().ptr + k * step };
+            for (k, t) in [&samples, &rays, &material, &light].into_iter().enumerate() {
+                device.CreateShaderResourceView(t, None, cpu(k));
+            }
+            super::write_raw_buffer_srv(&device, None, cpu(4));
+            super::write_raw_buffer_srv(&device, None, cpu(5));
+            device.CreateUnorderedAccessView(&lit, None, None, cpu(6));
+            let constants: [u32; 9] =
+                [0, 1f32.to_bits(), 1f32.to_bits(), 1f32.to_bits(), 1f32.to_bits(), 8f32.to_bits(), 4, 0.1f32.to_bits(), 1f32.to_bits()];
+            list.SetDescriptorHeaps(&[Some(views.clone())]);
+            list.SetComputeRootSignature(&root);
+            list.SetPipelineState(&stage);
+            list.SetComputeRoot32BitConstants(0, 9, constants.as_ptr().cast(), 0);
+            list.SetComputeRootDescriptorTable(1, views.GetGPUDescriptorHandleForHeapStart());
+            list.Dispatch(SIZE.div_ceil(16) as u32, SIZE.div_ceil(16) as u32, 1);
+            list.ResourceBarrier(&[turn(&lit, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+            let back = buffer(D3D12_HEAP_TYPE_READBACK, 1024 * SIZE, D3D12_RESOURCE_STATE_COPY_DEST);
+            list.CopyTextureRegion(&place(&back, DXGI_FORMAT_R32_UINT, SIZE, true), 0, 0, 0, &place(&lit, DXGI_FORMAT_R32_UINT, SIZE, false), None);
+            list.Close().unwrap();
+            queue.ExecuteCommandLists(&[Some(list.cast().unwrap())]);
+            let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+            queue.Signal(&fence, 1).unwrap();
+            // No event: returns once the fence is there.
+            fence.SetEventOnCompletion(1, windows::Win32::Foundation::HANDLE::default()).unwrap();
+            let mut at = std::ptr::null_mut();
+            back.Map(0, None, Some(&mut at)).unwrap();
+            let out = (0..SIZE * SIZE)
+                .map(|i| {
+                    let word = at.cast::<u8>().add(i / SIZE * 1024 + i % SIZE * 4).cast::<u32>().read_unaligned();
+                    (word >> 9 & 0x1ff) as f32 * ((word >> 27) as f32 - 24.0).exp2()
+                })
+                .collect();
+            back.Unmap(0, None);
+            out
+        }
+    }
+
+    /// Single dark rays on rough ground were black specks behind a moving car. The mean stays the one smooth surfaces
+    /// have, and those keep each pixel's own ray.
+    #[test]
+    fn rough_ground_takes_its_neighbours_mean_and_smooth_surfaces_keep_their_own_ray() {
+        let [rough, smooth] = [0.8, 0.1].map(weighed);
+        let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+        let darkest = |v: &[f32]| v.iter().copied().fold(f32::MAX, f32::min);
+        assert_eq!(darkest(&smooth), 0.0);
+        assert!(darkest(&rough) > 0.5 * mean(&rough), "{} of {}", darkest(&rough), mean(&rough));
+        assert!((mean(&rough) - mean(&smooth)).abs() < 0.05 * mean(&smooth), "{} {}", mean(&rough), mean(&smooth));
     }
 
     #[test]
