@@ -1349,7 +1349,7 @@ pub(crate) fn driving_counts() -> [u64; 5] {
 /// `size` (the back buffer's): the frame's constants and tags, and frame
 /// generation switched as the layer's setting asks. Call only on a swap
 /// chain that is Streamline's ([`live`]).
-fn picture_in(bars: Option<D3D12_VIEWPORT>, size: [u32; 2]) -> abi::Extent {
+pub(crate) fn picture_in(bars: Option<D3D12_VIEWPORT>, size: [u32; 2]) -> abi::Extent {
     bars.map_or(abi::Extent::sized(size), |v| picture_extent(&v))
 }
 

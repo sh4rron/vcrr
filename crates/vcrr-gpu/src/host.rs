@@ -21058,7 +21058,7 @@ impl Host {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
                 list.CopyResource(&back, texture);
                 if xefg {
-                    if let Some(inputs) = crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height]) {
+                    if let Some(inputs) = crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height], None) {
                         copy.hold(Box::new(inputs));
                     }
                 }
@@ -21067,6 +21067,16 @@ impl Host {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 if !whole {
                     crate::planes::record(self, list, &back, [width, height], format, texture, format, false);
+                    if xefg {
+                        // Drawn, with bars where the window has another shape: the back buffer as it is now, before
+                        // the interface, is the picture Intel's generation goes by.
+                        to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                        let bars = crate::planes::aspect_viewport([width, height]);
+                        if let Some(inputs) = crate::xefg::tag(list, &back, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height], bars) {
+                            copy.hold(Box::new(inputs));
+                        }
+                        to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                    }
                 }
                 for plane in over {
                     crate::planes::record(self, list, &back, [width, height], format, &plane.0.texture, plane.1, true);
