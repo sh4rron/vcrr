@@ -15,7 +15,9 @@
 //!
 //! So the title's samplers ([`TITLE`]) are made right after the device, in
 //! the table's order, and kept ([`prime`]). The places are part of a blob's
-//! name ([`places`]): blobs written before this are not read.
+//! name ([`places`]): blobs written before this are not read. What else lives
+//! in the process may have made samplers before ours, so the name holds the
+//! numbering this run was found to have too (`super::sampler_order`).
 //!
 //! Deterministic static sampler order across native D3D12 and Wine (GPL-3.0-or-later).
 
@@ -135,10 +137,10 @@ pub(super) fn places_in(
 }
 
 /// What the name of a blob takes besides its root signature: the places of
-/// its samplers. Empty without samplers and where the order does not matter.
-/// For a sampler not in the primed seed table the place is this run's own, and
-/// so is the name: a later run never reads the blob. Call before the root
-/// signature is made.
+/// its samplers and the numbering they are places in. Empty without samplers
+/// and where the order does not matter. For a sampler not in the primed seed
+/// table the place is this run's own, and so is the name: a later run never
+/// reads the blob. Call before the root signature is made.
 pub(crate) fn places(device: &ID3D12Device, samplers: &[StaticSampler]) -> Vec<u8> {
     let Some(made) = MADE.get().filter(|_| !samplers.is_empty()) else {
         return Vec::new();
@@ -153,10 +155,34 @@ pub(crate) fn places(device: &ID3D12Device, samplers: &[StaticSampler]) -> Vec<u
             Err(e) => tracing::warn!(error = %e, "static samplers: refused"),
         }
     });
-    if run_own {
+    drop(made);
+    let (name, order_own) = with_order(name, super::sampler_order::order(device));
+    if run_own || order_own {
         RUN_OWN.set(true);
     }
     name
+}
+
+/// `name` in the numbering `order`, and whether that is this run's own: no
+/// later run reads the blob then. An order that could not be checked keeps
+/// the blobs, as all did before there was a check.
+fn with_order(mut name: Vec<u8>, order: super::sampler_order::Order) -> (Vec<u8>, bool) {
+    use super::sampler_order::Order;
+    match order {
+        Order::Proven(id) => name.extend(id),
+        Order::Unknown => name.extend(b"unchecked"),
+        Order::OwnRun => name.extend(run().to_le_bytes()),
+    }
+    (name, order == Order::OwnRun)
+}
+
+/// What [`places`] puts in the names of this run's blobs, for the markers of
+/// the pipelines made ahead (`super::precompile`).
+pub(super) fn markers(device: &ID3D12Device) -> Vec<u8> {
+    if MADE.get().is_none() {
+        return Vec::new();
+    }
+    with_order(identity().to_vec(), super::sampler_order::order(device)).0
 }
 
 thread_local! {
@@ -191,7 +217,7 @@ pub(crate) fn identity() -> &'static [u8] {
 }
 
 /// A number of this run's own.
-fn run() -> u128 {
+pub(super) fn run() -> u128 {
     static RUN: OnceLock<u128> = OnceLock::new();
     *RUN.get_or_init(|| std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_nanos()) ^ u128::from(std::process::id()) << 96)
 }
@@ -222,9 +248,9 @@ fn words(s: &StaticSampler) -> Words {
     ]
 }
 
-/// A root signature with the one static sampler `w`.
-fn root_with(device: &ID3D12Device, w: &Words) -> windows::core::Result<ID3D12RootSignature> {
-    let sampler = D3D12_STATIC_SAMPLER_DESC {
+/// The sampler `w` at `register` of space 0.
+pub(super) fn desc(w: &Words, register: u32) -> D3D12_STATIC_SAMPLER_DESC {
+    D3D12_STATIC_SAMPLER_DESC {
         Filter: D3D12_FILTER(w[0] as i32),
         AddressU: D3D12_TEXTURE_ADDRESS_MODE(w[1] as i32),
         AddressV: D3D12_TEXTURE_ADDRESS_MODE(w[2] as i32),
@@ -235,12 +261,30 @@ fn root_with(device: &ID3D12Device, w: &Words) -> windows::core::Result<ID3D12Ro
         BorderColor: D3D12_STATIC_BORDER_COLOR(w[7] as i32),
         MinLOD: f32::from_bits(w[8]),
         MaxLOD: f32::from_bits(w[9]),
-        ShaderRegister: 0,
+        ShaderRegister: register,
         RegisterSpace: 0,
         ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+    }
+}
+
+/// A root signature with the one static sampler `w`.
+fn root_with(device: &ID3D12Device, w: &Words) -> windows::core::Result<ID3D12RootSignature> {
+    root_signature(device, &[], &[desc(w, 0)])
+}
+
+pub(super) fn root_signature(
+    device: &ID3D12Device,
+    params: &[D3D12_ROOT_PARAMETER],
+    samplers: &[D3D12_STATIC_SAMPLER_DESC],
+) -> windows::core::Result<ID3D12RootSignature> {
+    let desc = D3D12_ROOT_SIGNATURE_DESC {
+        NumParameters: params.len() as u32,
+        pParameters: params.as_ptr(),
+        NumStaticSamplers: samplers.len() as u32,
+        pStaticSamplers: samplers.as_ptr(),
+        ..Default::default()
     };
-    let desc = D3D12_ROOT_SIGNATURE_DESC { NumStaticSamplers: 1, pStaticSamplers: &sampler, ..Default::default() };
-    // SAFETY: the description points at `sampler`, which lives through the
+    // SAFETY: the description points at the slices, which live through the
     // call; the blob is read before it is released.
     unsafe {
         let mut blob: Option<ID3DBlob> = None;
@@ -362,6 +406,23 @@ mod tests {
         assert_eq!(made.len(), TITLE.len() + 1);
     }
 
+    /// A blob's samplers are numbers of the process that made it: a run that
+    /// numbers otherwise must not find it by name (the bloom wrapped the sky
+    /// round to the bottom edge).
+    #[test]
+    fn a_blob_is_named_for_the_numbering_it_was_made_in() {
+        use super::super::sampler_order::Order;
+        let name = |order| with_order(b"places".to_vec(), order);
+        let orders = [Order::Proven([1; 8]), Order::Proven([2; 8]), Order::Unknown, Order::OwnRun];
+        for (i, a) in orders.into_iter().enumerate() {
+            assert_eq!(name(a), name(a), "the same in every start");
+            assert_eq!(name(a).1, a == Order::OwnRun, "kept for later runs");
+            for b in &orders[i + 1..] {
+                assert_ne!(name(a).0, name(*b).0);
+            }
+        }
+    }
+
     /// Needs an NVIDIA card: every listed sampler is accepted and has its
     /// index as its place; one not listed gets a name of this run's own.
     #[test]
@@ -377,13 +438,14 @@ mod tests {
         let _ = take_run_own();
         for (i, w) in TITLE.iter().enumerate() {
             let name = places(device, &[sampler(w)]);
-            assert_eq!(name, [b"sampler places".as_slice(), &(i as u32).to_le_bytes()].concat());
+            let place = [b"sampler places".as_slice(), &(i as u32).to_le_bytes()].concat();
+            assert_eq!(name, with_order(place, super::super::sampler_order::order(device)).0);
             assert!(!take_run_own(), "a listed sampler's place is every run's");
         }
         let mut other = TITLE[0];
         other[4] = 0.25f32.to_bits();
         let name = places(device, &[sampler(&other)]);
-        assert_eq!(name.len(), 14 + 4 + 16);
+        assert!(name.len() > 14 + 4 + 16);
         assert!(take_run_own(), "one not listed has this run's own");
         assert!(!take_run_own(), "taken");
         assert_eq!(name, places(device, &[sampler(&other)]));

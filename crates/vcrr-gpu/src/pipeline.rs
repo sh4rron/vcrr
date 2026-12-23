@@ -1552,6 +1552,7 @@ pub(crate) mod make;
 pub mod precompile;
 mod roots;
 pub(crate) mod cs_canon;
+mod sampler_order;
 pub(crate) mod samplers;
 
 /// Has the blobs' writer append to the lists of the title's creations

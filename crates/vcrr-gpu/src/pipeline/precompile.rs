@@ -272,6 +272,9 @@ fn identity() -> [u8; 32] {
     hash.update(IDENTITY_DOMAIN);
     hash.update(crate::shader_cache::build());
     hash.update(&crate::shader_replace::identity());
+    if let Some(host) = crate::host::host() {
+        hash.update(&super::samplers::markers(&host.device));
+    }
     *hash.finalize().as_bytes()
 }
 
@@ -411,6 +414,7 @@ pub fn work(
     report: &(dyn Fn(Event<'_>) + Sync),
 ) -> Result<WorkerSummary, String> {
     let host = crate::host::host().ok_or("no D3D12 host device")?;
+    super::sampler_order::blobs_go_to(worker.pipelines);
     if worker.disable_disk_cache {
         report(Event::DiskCache(disable_shader_disk_cache(&host.device)));
     }
