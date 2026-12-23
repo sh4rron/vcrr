@@ -423,6 +423,8 @@ STRINGS['zh-CN'] = {
   'wn.043.allsettings': '一站式启动器设置：直接在启动器中配置超分方案 (DLSS/DLSS RR/FSR/XeSS)、画质档位、Reflex、RT Ultra、纹理细节、显存上限、HDR 与色调映射、景深、暗角、颗粒、光晕、天气修复、第一人称、控制与提示、F9 监控以及 DLC Store ID (VCRR_OWNED)。',
   'cm.notif.reply': "{0} 在 #{1} 回复了你",
   'cm.notif.mention': "{0} 在 #{1} 提到了你",
+  'cm.notif.all': "{0} 在 #{1} 提到了所有人",
+  'cm.tagall': "提到所有人",
   'cm.notif.media': "发送了附件",
   'st.rrg': '光线重建引导数据',
   'st.rrg.d': '生成镜面运动矢量、响应遮罩和 HDR 自发光遮罩，让 DLSS RR 反射更干净。',

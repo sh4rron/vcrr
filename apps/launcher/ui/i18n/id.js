@@ -642,6 +642,8 @@ STRINGS.id = {
   'wn.043.allsettings': 'Pengaturan Launcher serba lengkap: atur Upscaler (DLSS/DLSS RR/FSR/XeSS), Kualitas, Reflex, RT Ultra, Detail Tekstur, Batas VRAM, HDR + Tone Mapper, DoF, Vignette, Film Grain, Lens Flares, Weather Fix, First-Person, Kontrol, Ikon Tombol, Overlay F9, dan Store ID DLC (VCRR_OWNED) langsung dari launcher.',
   'cm.notif.reply': "{0} membalas pesanmu di #{1}",
   'cm.notif.mention': "{0} menandai kamu di #{1}",
+  'cm.notif.all': "{0} menandai semua orang di #{1}",
+  'cm.tagall': "tandai semua orang",
   'cm.notif.media': "Mengirim lampiran",
   'st.rrg': 'Panduan Ray Reconstruction',
   'st.rrg.d': 'Hasilkan specular motion vector, responsivity mask, dan masker HDR emisif untuk pantulan DLSS RR yang lebih bersih.',

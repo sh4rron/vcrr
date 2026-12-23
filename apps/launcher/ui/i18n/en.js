@@ -661,6 +661,8 @@ STRINGS.en = {
   'wn.043.allsettings': 'All-in-one Launcher Settings: configure Upscaler (DLSS/DLSS RR/FSR/XeSS), Quality, Reflex, RT Ultra, Texture Detail, VRAM Limit, HDR + Tone Mapper, DoF, Vignette, Film Grain, Lens Flares, Weather Fix, First-Person, Controls, Prompts, F9 Overlay, and Owned Store IDs (VCRR_OWNED) straight from the launcher.',
   'cm.notif.reply': "{0} replied to you in #{1}",
   'cm.notif.mention': "{0} mentioned you in #{1}",
+  'cm.notif.all': "{0} tagged everyone in #{1}",
+  'cm.tagall': "tags everyone",
   'cm.notif.media': "Sent an attachment",
   'st.rrg': 'Ray Reconstruction guides',
   'st.rrg.d': 'Generate specular motion vectors, disocclusion responsivity, and HDR emissive masks for cleaner DLSS RR reflections.',

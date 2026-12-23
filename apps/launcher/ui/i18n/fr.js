@@ -459,6 +459,8 @@ STRINGS.fr = {
   'wn.043.allsettings': 'Parametres tout-en-un dans le launcher : Upscaler (DLSS/DLSS RR/FSR/XeSS), Qualite, Reflex, RT Ultra, Detail des textures, Limite VRAM, HDR + Tone Mapper, DoF, Vignettage, Grain, Reflets, Correctif meteo, Premiere personne, Controles, Icones, Overlay F9 et IDs Store DLC (VCRR_OWNED).',
   'cm.notif.reply': "{0} t’a répondu dans #{1}",
   'cm.notif.mention': "{0} t’a mentionné dans #{1}",
+  'cm.notif.all': "{0} a mentionné tout le monde dans #{1}",
+  'cm.tagall': "mentionne tout le monde",
   'cm.notif.media': "Pièce jointe envoyée",
   'st.rrg': 'Guides Ray Reconstruction',
   'st.rrg.d': 'Génère des vecteurs de mouvement spéculaires, un masque de réactivité et un masque émissif HDR pour des reflets DLSS RR plus propres.',

@@ -28,6 +28,14 @@ function cmMentionsMe(text, meLogin) {
   return !!meLogin && cmMentions(text).includes(String(meLogin).toLowerCase());
 }
 
+/** The names that tag every player at once; they never mean a player called that. */
+const CM_ALL = ['all', 'everyone'];
+
+/** Whether `m` tags everyone: only the developer can (the server signs the author's role). */
+function cmTagsAll(m) {
+  return !!m && !!m.author && m.author.role === 'owner' && cmMentions(m.text).some(u => CM_ALL.includes(u));
+}
+
 /** Active @mention token right before the cursor for composer autocomplete, or null. */
 function cmMentionQuery(value, cursor) {
   const s = String(value || '');
@@ -39,8 +47,8 @@ function cmMentionQuery(value, cursor) {
   return { start, end: before.length, query: m[1].toLowerCase() };
 }
 
-/** Escapes plain text and turns @mentions into clickable spans. */
-function cmHighlightMentions(text, escape, meLogin) {
+/** Escapes plain text and turns @mentions into clickable spans; `all`: @all tags everyone here. */
+function cmHighlightMentions(text, escape, meLogin, all) {
   const s = String(text);
   const me = meLogin ? String(meLogin).toLowerCase() : '';
   let out = '';
@@ -49,6 +57,11 @@ function cmHighlightMentions(text, escape, meLogin) {
     const at = m.index + m[1].length;
     const user = m[2];
     out += escape(s.slice(last, at));
+    if (CM_ALL.includes(user.toLowerCase())) {
+      out += all ? `<span class="cm-mention me all">@${escape(user)}</span>` : `@${escape(user)}`;
+      last = at + 1 + user.length;
+      continue;
+    }
     const cls = me && user.toLowerCase() === me ? 'cm-mention me' : 'cm-mention';
     out += `<span class="${cls}" data-user="${escape(user)}">@${escape(user)}</span>`;
     last = at + 1 + user.length;
@@ -57,16 +70,16 @@ function cmHighlightMentions(text, escape, meLogin) {
 }
 
 /** Escaped text with http(s) links as anchors and @mentions as profile pills. */
-function cmLinkify(text, escape, meLogin) {
+function cmLinkify(text, escape, meLogin, all) {
   const s = String(text);
   let out = '';
   let last = 0;
   for (const m of s.matchAll(/https?:\/\/[^\s<>"')]+/gi)) {
-    out += cmHighlightMentions(s.slice(last, m.index), escape, meLogin);
+    out += cmHighlightMentions(s.slice(last, m.index), escape, meLogin, all);
     out += `<a data-href="${escape(m[0])}">${escape(m[0])}</a>`;
     last = m.index + m[0].length;
   }
-  return out + cmHighlightMentions(s.slice(last), escape, meLogin);
+  return out + cmHighlightMentions(s.slice(last), escape, meLogin, all);
 }
 
 /** A YouTube link's video id, for its thumbnail. */
@@ -86,7 +99,7 @@ function cmJoined(prev, m) {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { cmLinkify, cmYoutubeId, cmJoined, cmMentions, cmMentionsMe, cmMentionQuery };
+  module.exports = { cmLinkify, cmYoutubeId, cmJoined, cmMentions, cmMentionsMe, cmMentionQuery, cmTagsAll };
 }
 
 // ---------- the tab ----------
@@ -344,12 +357,13 @@ if (typeof window !== 'undefined' && window.__TAURI__) (() => {
       if (C.me && e.author.id !== C.me.id) {
         const isReply = !!(e.reply && C.roomAuthors[room] && C.roomAuthors[room].get(e.reply) === C.me.id);
         const isMention = cmMentionsMe(e.text, C.me.login);
-        if (isReply || isMention) {
+        const isAll = cmTagsAll(e);
+        if (isReply || isMention || isAll) {
           if (!viewing || document.hidden) {
             C.unread[room] = (C.unread[room] || 0) + 1;
             updateBadges();
           }
-          const title = t(isReply ? 'cm.notif.reply' : 'cm.notif.mention', e.author.login, t('cm.room.' + room));
+          const title = t(isReply ? 'cm.notif.reply' : isMention ? 'cm.notif.mention' : 'cm.notif.all', e.author.login, t('cm.room.' + room));
           const body = (e.text || '').trim().slice(0, 180) || (e.media && e.media.length ? t('cm.notif.media') : '');
           invoke('notify_chat', { title, body, room, activeRoom: viewing }).catch(() => {});
         }
@@ -385,11 +399,11 @@ if (typeof window !== 'undefined' && window.__TAURI__) (() => {
     const joined = cmJoined(prev, m);
     const quoted = m.reply && C.msgs.find(x => x.id === m.reply);
     const mine = C.me && (m.author.id === C.me.id || C.me.role === 'owner' || C.me.role === 'mod');
-    const ping = C.me && m.author.id !== C.me.id && ((quoted && quoted.author.id === C.me.id) || cmMentionsMe(m.text, C.me.login));
+    const ping = C.me && m.author.id !== C.me.id && ((quoted && quoted.author.id === C.me.id) || cmMentionsMe(m.text, C.me.login) || cmTagsAll(m));
     return `<div class="cm-m${joined ? ' cont' : ''}${ping ? ' cm-ping' : ''}" data-id="${m.id}">${avatar(m.author)}
       <div class="cm-who">${name(m.author)}${role(m.author)}${game(m.author)}<time>${esc(clock(m.at))}</time></div>
       ${quoted ? `<div class="cm-quote">↪ ${esc(quoted.author.login)}: ${esc(quoted.text.slice(0, 120))}</div>` : ''}
-      ${m.text ? `<div class="cm-body">${cmLinkify(m.text, esc, C.me && C.me.login)}</div>` : ''}
+      ${m.text ? `<div class="cm-body">${cmLinkify(m.text, esc, C.me && C.me.login, cmTagsAll(m))}</div>` : ''}
       ${mediaHtml(m.media)}${(m.previews || []).map(previewHtml).join('')}
       <div class="cm-tools">${C.me ? `<button data-reply="${m.id}">${esc(t('cm.reply'))}</button>` : ''}${mine ? `<button data-del="${m.id}">${esc(t('cm.delete'))}</button>` : ''}</div></div>`;
   }
@@ -422,8 +436,8 @@ if (typeof window !== 'undefined' && window.__TAURI__) (() => {
   }
   function mentionCandidates(q) {
     const self = C.me ? C.me.login.toLowerCase() : '';
-    const all = [...C.knownUsers.values()].filter(u => u.login.toLowerCase() !== self);
-    const hits = q ? all.filter(u => u.login.toLowerCase().includes(q)) : all;
+    const known = [...C.knownUsers.values()].filter(u => u.login.toLowerCase() !== self);
+    const hits = q ? known.filter(u => u.login.toLowerCase().includes(q)) : known;
     hits.sort((a, b) => {
       if (q) {
         const ap = a.login.toLowerCase().startsWith(q) ? 0 : 1;
@@ -432,7 +446,8 @@ if (typeof window !== 'undefined' && window.__TAURI__) (() => {
       }
       return (b.at || 0) - (a.at || 0);
     });
-    return hits.slice(0, 6);
+    const all = C.me && C.me.role === 'owner' ? CM_ALL.filter(n => n.startsWith(q)).slice(0, 1) : [];
+    return [...all.map(login => ({ login, all: true })), ...hits].slice(0, 6);
   }
   function applyMention(login) {
     const st = C.mentionState;
@@ -456,7 +471,7 @@ if (typeof window !== 'undefined' && window.__TAURI__) (() => {
     C.mentionState = { ...st, list };
     if (C.mentionIdx >= list.length) C.mentionIdx = 0;
     const box = $('cm-mentions');
-    box.innerHTML = list.map((u, i) => `<button type="button" role="option" class="${i === C.mentionIdx ? 'on' : ''}" data-pick-mention="${esc(u.login)}">${avatar(u, 'cm-av sm')}<b>@${esc(u.login)}</b>${role(u)}</button>`).join('');
+    box.innerHTML = list.map((u, i) => `<button type="button" role="option" class="${i === C.mentionIdx ? 'on' : ''}" data-pick-mention="${esc(u.login)}">${u.all ? icon('i-chat', 'ic sm') : avatar(u, 'cm-av sm')}<b>@${esc(u.login)}</b>${u.all ? `<span class="cm-all">${esc(t('cm.tagall'))}</span>` : role(u)}</button>`).join('');
     box.classList.remove('hidden');
     box.querySelectorAll('[data-pick-mention]').forEach(b => {
       b.onmousedown = ev => { ev.preventDefault(); applyMention(b.dataset.pickMention); };

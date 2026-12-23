@@ -1829,6 +1829,21 @@ mod i18n_tests {
         out
     }
 
+    /// A key written twice in one file: the later text silently replaces the first.
+    #[test]
+    fn no_text_is_written_twice() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/i18n");
+        for file in std::fs::read_dir(dir).unwrap().flatten() {
+            let text = std::fs::read_to_string(file.path()).unwrap();
+            let mut seen = BTreeSet::new();
+            for line in text.lines() {
+                let Some((key, _)) = line.trim_start().strip_prefix('\'').and_then(|l| l.split_once("':")) else { continue };
+                assert!(seen.insert(key), "{:?}: {key} is there twice", file.file_name());
+            }
+            assert!(seen.len() > 100, "{:?}: only {} read", file.file_name(), seen.len());
+        }
+    }
+
     /// Every language has only keys English has, and every one is loaded by the window.
     #[test]
     fn languages_match_english() {

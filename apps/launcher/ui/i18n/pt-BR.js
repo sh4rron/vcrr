@@ -458,6 +458,8 @@ STRINGS['pt-BR'] = {
   'wn.043.allsettings': 'Configuracoes tudo-em-um no launcher: ajuste Upscaler (DLSS/DLSS RR/FSR/XeSS), Qualidade, Reflex, RT Ultra, Texturas, Limite de VRAM, HDR + Tone Mapper, DoF, Vinheta, Granulacao, Reflexos, Clima, Primeira Pessoa, Controles, Icones, Painel F9 e IDs de DLC (VCRR_OWNED).',
   'cm.notif.reply': "{0} respondeu a você em #{1}",
   'cm.notif.mention': "{0} mencionou você em #{1}",
+  'cm.notif.all': "{0} mencionou todos em #{1}",
+  'cm.tagall': "menciona todos",
   'cm.notif.media': "Enviou um anexo",
   'st.rrg': 'Guias de Ray Reconstruction',
   'st.rrg.d': 'Gera vetores de movimento especulares, m\u00e1scara de responsividade e m\u00e1scara emissiva HDR para reflexos DLSS RR mais limpos.',

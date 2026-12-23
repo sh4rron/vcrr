@@ -459,6 +459,8 @@ STRINGS.de = {
   'wn.043.allsettings': 'Alles-in-einem Launcher-Einstellungen: Upscaler (DLSS/DLSS RR/FSR/XeSS), Qualitaet, Reflex, RT Ultra, Texturdetails, VRAM-Limit, HDR + Tonemapping, DoF, Vignette, Filmkorn, Linsenreflexionen, Wetter-Fix, Egoperspektive, Steuerung, Symbole, F9-Overlay und eigene Store-IDs (VCRR_OWNED) direkt im Launcher.',
   'cm.notif.reply': "{0} hat dir in #{1} geantwortet",
   'cm.notif.mention': "{0} hat dich in #{1} erwähnt",
+  'cm.notif.all': "{0} hat alle in #{1} erwähnt",
+  'cm.tagall': "erwähnt alle",
   'cm.notif.media': "Anhang gesendet",
   'st.rrg': 'Ray-Reconstruction-Hilfsdaten',
   'st.rrg.d': 'Erzeugt spiegelnde Bewegungsvektoren, Reaktionsmaske und HDR-Emissionsmaske f\u00fcr sauberere DLSS-RR-Reflexionen.',

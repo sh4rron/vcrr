@@ -432,6 +432,8 @@ STRINGS.ja = {
   'wn.043.allsettings': 'オールインワン ランチャー設定: アップスケーラー (DLSS/DLSS RR/FSR/XeSS)、品質、Reflex、RT Ultra、テクスチャ詳細、VRAM 上限、HDR＋トーンマッパー、DoF、ビネット、グレイン、レンズフレア、天候修正、一人称視点、操作、ボタン表示、F9 表示、所有 Store ID (VCRR_OWNED) をランチャーからまとめて設定できます。',
   'cm.notif.reply': "{0} が #{1} で返信しました",
   'cm.notif.mention': "{0} が #{1} であなたをメンションしました",
+  'cm.notif.all': "{0} が #{1} で全員をメンションしました",
+  'cm.tagall': "全員にメンション",
   'cm.notif.media': "添付ファイルを送信しました",
   'st.rrg': 'レイ再構成ガイド',
   'st.rrg.d': '鏡面モーションベクター、応答マスク、HDR 発光マスクを生成し、DLSS RR の反射をよりきれいにします。',
