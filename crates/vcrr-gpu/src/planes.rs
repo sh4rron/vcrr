@@ -39,6 +39,8 @@ cbuffer Params : register(b0) {
     float exposure_mul;
     float paper_white_nits;
     uint flags;
+    // The part of the output's width a 16:9 interface covers, in the middle; 1 all of it.
+    float stage;
 };
 struct Corner {
     float4 at : SV_Position;
@@ -89,8 +91,21 @@ float4 fetch(Texture2D<float4> t, float2 uv) {
     }
     return sum / max(total, 1e-6);
 }
+// Beside a 16:9 interface on a wider output: as dark as its edge column is all the way down, so a fade, a dimmed
+// background and a full-screen picture go on to the sides, and the HUD, whose edge is clear, leaves them alone.
+float4 beside(float x) {
+    float dark = 1.0;
+    for (uint i = 0; i < 16; ++i) {
+        dark = min(dark, plane.SampleLevel(stretch, float2(saturate(x), (i + 0.5) / 16.0), 0.0).a);
+    }
+    return float4(0.0, 0.0, 0.0, saturate(dark));
+}
 float4 texel(Corner c) : SV_Target {
-    float4 col = fetch(plane, c.uv);
+    float2 uv = float2((c.uv.x - 0.5) / stage + 0.5, c.uv.y);
+    float4 col = fetch(plane, uv);
+    if (uv.x < 0.0 || uv.x > 1.0) {
+        return beside(uv.x);
+    }
     // flags & 2: SDR UI plane over HDR10 PQ back buffer (un-premultiply before sRGB->PQ, then re-premultiply)
     if ((flags & 2u) != 0u) {
         float alpha = saturate(col.a);
@@ -206,7 +221,7 @@ impl Pass {
                     Constants: D3D12_ROOT_CONSTANTS {
                         ShaderRegister: 0,
                         RegisterSpace: 0,
-                        Num32BitValues: 3,
+                        Num32BitValues: 4,
                     },
                 },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
@@ -370,6 +385,16 @@ pub(crate) fn aspect_viewport(buf: [u32; 2]) -> Option<D3D12_VIEWPORT> {
     aspect_viewport_for(buf, win)
 }
 
+/// The part of the output's width that an interface plane covers: a 16:9 one keeps its shape on a wider output.
+fn interface_part(size: [u32; 2], plane: &D3D12_RESOURCE_DESC) -> f32 {
+    let native = vcrr_core::NATIVE_OUTPUT.get() == Some(&(size[0], size[1]));
+    if native && !crate::hud_layout::active() && plane.Height > 0 && plane.Width * 9 == u64::from(plane.Height) * 16 {
+        crate::hud_layout::stage_part(size[0] as f32, size[1] as f32)
+    } else {
+        1.0
+    }
+}
+
 #[inline(never)]
 pub(crate) fn record(
     host: &crate::host::Host,
@@ -414,10 +439,11 @@ pub(crate) fn record(
         } else {
             0
         };
-        let constants = [exposure_mul.to_bits(), paper_white.to_bits(), flags];
+        let stage = if blend { interface_part(size, &plane.GetDesc()) } else { 1.0 };
+        let constants = [exposure_mul.to_bits(), paper_white.to_bits(), flags, stage.to_bits()];
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
         let window_viewport = aspect_viewport(size);
-        let mut vp = window_viewport.unwrap_or(D3D12_VIEWPORT {
+        let vp = window_viewport.unwrap_or(D3D12_VIEWPORT {
             TopLeftX: 0.0,
             TopLeftY: 0.0,
             Width: size[0] as f32,
@@ -425,15 +451,6 @@ pub(crate) fn record(
             MinDepth: 0.0,
             MaxDepth: 1.0,
         });
-        if blend && !crate::hud_layout::active()
-            && vcrr_core::NATIVE_OUTPUT.get() == Some(&(size[0], size[1])) {
-            let source = plane.GetDesc();
-            if source.Height > 0 && source.Width * 9 == u64::from(source.Height) * 16 {
-                let width = vp.Width * crate::hud_layout::stage_part(size[0] as f32, size[1] as f32);
-                vp.TopLeftX += (vp.Width - width) * 0.5;
-                vp.Width = width;
-            }
-        }
         if !blend && window_viewport.is_some() {
             list.ClearRenderTargetView(target, &[0.0, 0.0, 0.0, 1.0], None);
         }
@@ -449,6 +466,13 @@ pub(crate) fn record(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_plane_shaders_compile() {
+        use windows::core::s;
+        crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1")).expect("corner");
+        crate::host::compile(SOURCE, s!("texel"), s!("ps_5_1")).expect("texel");
+    }
 
     #[test]
     fn aspect_viewport_matches_16_9_and_letterboxes_16_10_and_21_9() {
