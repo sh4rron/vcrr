@@ -127,7 +127,7 @@ pub fn detect() -> Hardware {
 
 /// The main display's current mode (pixels, whatever Windows' scaling).
 #[cfg(windows)]
-fn display() -> Option<(u32, u32)> {
+pub fn display() -> Option<(u32, u32)> {
     use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
     let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
     // SAFETY: a plain query into a sized DEVMODEW.
@@ -135,6 +135,11 @@ fn display() -> Option<(u32, u32)> {
         .as_bool()
         .then_some((mode.dmPelsWidth, mode.dmPelsHeight))
         .filter(|&(w, h)| w > 0 && h > 0)
+}
+
+#[cfg(not(windows))]
+pub fn display() -> Option<(u32, u32)> {
+    None
 }
 
 #[cfg(not(windows))]

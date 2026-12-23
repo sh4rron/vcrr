@@ -143,37 +143,65 @@ pub fn by_id(id: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.id == id)
 }
 
-/// The size of [`crate::options::RESOLUTIONS`] a display of these pixels has.
-fn own_size(display: Option<(u32, u32)>) -> Option<&'static str> {
-    let own = display.map(|(w, h)| format!("{w}x{h}"))?;
-    crate::options::RESOLUTIONS.into_iter().find(|r| **r == own)
+/// The width and height of a size of [`crate::options::RESOLUTIONS`].
+fn parts(size: &str) -> (u32, u32) {
+    let (w, h) = size.split_once('x').unwrap_or_default();
+    (w.parse().unwrap_or(1), h.parse().unwrap_or(1))
 }
 
-/// What fits this PC: PS5 Pro at the display's own size on every card with the memory for it, so
-/// from 8 GB (below 12 GB at most 1440p and DLSS Performance, smaller targets). Smaller cards, and
-/// one whose memory is not known, get Series S rendered at about 720p: on a 2560x1440 display as
-/// 1440p with DLSS Performance, else as 1080p with Quality, which Windows stretches over a 1440p
-/// display, blurred. Under 6 GB: Low, at 1080p with Performance. Measured on an 8 GB laptop card, Series X: 21.1 fps against 21.9 (medians of
+fn pixels((w, h): (u32, u32)) -> u32 {
+    w.saturating_mul(h)
+}
+
+/// The size of [`crate::options::RESOLUTIONS`] a display of these pixels has.
+fn own_size(display: Option<(u32, u32)>) -> Option<&'static str> {
+    crate::options::RESOLUTIONS.into_iter().find(|r| Some(parts(r)) == display)
+}
+
+/// The size to start from on a display, of at least 1080p and at most `most` (what the card
+/// runs): the display's own, else the one nearest to its shape (another shape leaves black bars),
+/// and of those with that shape the one nearest to it in pixels.
+fn nearest(display: (u32, u32), most: (u32, u32)) -> Option<&'static str> {
+    let apart = |a: f64, b: f64| (a / b).ln().abs();
+    let shape = |(w, h): (u32, u32)| f64::from(w.max(1)) / f64::from(h.max(1));
+    let runs = || crate::options::RESOLUTIONS.into_iter().filter(|r| (pixels((1920, 1080))..=pixels(most)).contains(&pixels(parts(r))));
+    let off = |r: &str| apart(shape(parts(r)), shape(display));
+    let least = runs().map(off).min_by(f64::total_cmp)?;
+    let far = |r: &str| apart(f64::from(pixels(parts(r))), f64::from(pixels(display).max(1)));
+    // 2560x1080 and 3440x1440 are one shape (21:9), a hair apart.
+    runs().filter(|r| off(r) < least + 0.03).min_by(|a, b| far(a).total_cmp(&far(b)))
+}
+
+/// What fits this PC: PS5 Pro at the display's own size, or the nearest one ([`nearest`]), on every
+/// card with the memory for it, so from 8 GB (below 12 GB less than 4K and DLSS Performance,
+/// smaller targets). Smaller cards, and one whose memory is not known, get Series S rendered at
+/// about 720p: on a 2560x1440 display as 1440p with DLSS Performance, else as 1080p (1200p on a
+/// 16:10 display) with Quality, which Windows stretches over a 1440p display, blurred. Under 6 GB:
+/// Low, at 1080p or 1200p with Performance. Measured on an 8 GB laptop card, Series X: 21.1 fps against 21.9 (medians of
 /// minutes 2 to 7), and a visibly sharper picture. An 8 GB card reports about 7.8.
 pub fn recommended(display: Option<(u32, u32)>, vram_gb: f64, card_has_framegen: bool) -> Pick {
-    let own = own_size(display);
-    if vram_gb > 0.0 && vram_gb < 5.4 {
-        return Pick { preset: "low", resolution: "1920x1080", mode: "performance", framegen: false };
-    }
+    let fit = |most, unknown| display.and_then(|d| nearest(d, most)).unwrap_or(unknown);
     if vram_gb < 7.4 {
-        let (resolution, mode) = if own == Some("2560x1440") { ("2560x1440", "performance") } else { ("1920x1080", "quality") };
-        return Pick { preset: "series-s", resolution, mode, framegen: false };
+        let small = fit((1920, 1200), "1920x1080");
+        let (preset, resolution, mode) = match own_size(display) {
+            _ if vram_gb > 0.0 && vram_gb < 5.4 => ("low", small, "performance"),
+            Some("2560x1440") => ("series-s", "2560x1440", "performance"),
+            _ => ("series-s", small, "quality"),
+        };
+        return Pick { preset, resolution, mode, framegen: false };
     }
     let small = by_id("ps5-pro").is_some_and(|p| trimmed(p, vram_gb));
-    let resolution = own.filter(|r| !small || *r != "3840x2160").unwrap_or("2560x1440");
+    let resolution = fit(if small { (3440, 1440) } else { (3840, 2160) }, "2560x1440");
     Pick { preset: "ps5-pro", resolution, mode: if small { "performance" } else { "balanced" }, framegen: card_has_framegen }
 }
 
-/// The output sizes the first setup offers: 1080p, 1440p, 4K and the display's own, smallest first.
-pub fn sizes(display: Option<(u32, u32)>) -> Vec<&'static str> {
-    let mut out = vec!["1920x1080", "2560x1440", "3840x2160"];
-    out.extend(own_size(display).filter(|r| !["1920x1080", "2560x1440", "3840x2160"].contains(r)));
-    out.sort_by_key(|r| r.split('x').filter_map(|n| n.parse::<u32>().ok()).product::<u32>());
+/// The output sizes the first setup offers: 1080p, 1440p, 4K, the display's own and the one
+/// `recommended` names, smallest first.
+pub fn sizes(display: Option<(u32, u32)>, recommended: &'static str) -> Vec<&'static str> {
+    let mut out = vec!["1920x1080", "2560x1440", "3840x2160", recommended];
+    out.extend(own_size(display));
+    out.sort_by_key(|r| pixels(parts(r)));
+    out.dedup();
     out
 }
 
@@ -233,8 +261,42 @@ mod tests {
         for vram in [11.9, 15.7, 31.5] {
             assert_eq!(recommended(UHD, vram, true), pick("ps5-pro", "3840x2160", "balanced", true), "{vram}");
         }
-        assert_eq!(recommended(Some((1234, 567)), 16.0, true).resolution, "2560x1440");
         assert_eq!(recommended(None, 16.0, true).resolution, "2560x1440");
+    }
+
+    #[test]
+    fn a_display_of_any_size_gets_the_nearest_one_the_card_runs() {
+        // Display, then what is filled in with 4 GB, 6 GB, 8 GB and 16 GB of video memory.
+        for (display, sizes) in [
+            // 16:9
+            ((1366, 768), ["1920x1080", "1920x1080", "1920x1080", "1920x1080"]),
+            ((1600, 900), ["1920x1080", "1920x1080", "1920x1080", "1920x1080"]),
+            ((1920, 1080), ["1920x1080", "1920x1080", "1920x1080", "1920x1080"]),
+            ((2560, 1440), ["1920x1080", "2560x1440", "2560x1440", "2560x1440"]),
+            ((3840, 2160), ["1920x1080", "1920x1080", "2560x1440", "3840x2160"]),
+            ((5120, 2880), ["1920x1080", "1920x1080", "2560x1440", "3840x2160"]),
+            // 16:10 and 3:2
+            ((1680, 1050), ["1920x1200", "1920x1200", "1920x1200", "1920x1200"]),
+            ((1920, 1200), ["1920x1200", "1920x1200", "1920x1200", "1920x1200"]),
+            ((2560, 1600), ["1920x1200", "1920x1200", "2560x1600", "2560x1600"]),
+            ((2880, 1800), ["1920x1200", "1920x1200", "2560x1600", "2560x1600"]),
+            ((3840, 2400), ["1920x1200", "1920x1200", "2560x1600", "2560x1600"]),
+            ((2256, 1504), ["1920x1200", "1920x1200", "2560x1600", "2560x1600"]),
+            // 21:9 and 32:9
+            ((2560, 1080), ["1920x1080", "1920x1080", "3440x1440", "3440x1440"]),
+            ((3440, 1440), ["1920x1080", "1920x1080", "3440x1440", "3440x1440"]),
+            ((3840, 1600), ["1920x1080", "1920x1080", "3440x1440", "3440x1440"]),
+            ((3840, 1080), ["1920x1080", "1920x1080", "3840x1200", "5120x1440"]),
+            ((3840, 1200), ["1920x1080", "1920x1080", "3840x1200", "3840x1200"]),
+            ((5120, 1440), ["1920x1080", "1920x1080", "3840x1200", "5120x1440"]),
+        ] {
+            let filled_in = [3.9, 5.8, 7.8, 15.7].map(|vram| recommended(Some(display), vram, true).resolution);
+            assert_eq!(filled_in, sizes, "{display:?}");
+        }
+        // A display turned on its side, or one that says nothing useful, still gets a size.
+        for display in [(1080, 1920), (0, 0), (1, 1), (u32::MAX, u32::MAX)] {
+            assert!(crate::options::RESOLUTIONS.contains(&recommended(Some(display), 15.7, true).resolution), "{display:?}");
+        }
     }
 
     #[test]
@@ -317,13 +379,16 @@ mod tests {
         for size in crate::options::RESOLUTIONS {
             assert!(taken.choices.iter().any(|c| c.text == size), "{size}: the game would run at its own 3840x2160");
         }
-        assert_eq!(sizes(QHD), ["1920x1080", "2560x1440", "3840x2160"]);
-        assert_eq!(sizes(Some((2560, 1600))), ["1920x1080", "2560x1440", "2560x1600", "3840x2160"]);
-        assert_eq!(sizes(Some((1280, 720)))[0], "1280x720");
-        assert_eq!(sizes(None).len(), 3);
-        for display in [None, FHD, QHD, UHD, Some((3440, 1440)), Some((1234, 567))] {
+        let offered = |display, vram| sizes(display, recommended(display, vram, true).resolution);
+        assert_eq!(offered(QHD, 7.8), ["1920x1080", "2560x1440", "3840x2160"]);
+        assert_eq!(offered(Some((2560, 1600)), 7.8), ["1920x1080", "2560x1440", "2560x1600", "3840x2160"]);
+        assert_eq!(offered(Some((2560, 1600)), 5.8), ["1920x1080", "1920x1200", "2560x1440", "2560x1600", "3840x2160"]);
+        assert_eq!(offered(Some((2880, 1800)), 7.8), ["1920x1080", "2560x1440", "2560x1600", "3840x2160"]);
+        assert_eq!(offered(Some((1280, 720)), 7.8)[0], "1280x720");
+        assert_eq!(offered(None, 7.8).len(), 3);
+        for display in [None, FHD, QHD, UHD, Some((3440, 1440)), Some((2560, 1080)), Some((1234, 567))] {
             for vram in [0.0, 3.9, 5.8, 7.8, 15.7] {
-                assert!(sizes(display).contains(&recommended(display, vram, true).resolution), "{display:?} {vram}: what is filled in is on the page");
+                assert!(offered(display, vram).contains(&recommended(display, vram, true).resolution), "{display:?} {vram}: what is filled in is on the page");
             }
         }
     }

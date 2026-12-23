@@ -19,7 +19,9 @@ without it.
 - **Settings for this PC:** Low, Medium (Series S), High (Series X) or Ultra (PS5 Pro), and next to it
   the resolution, the DLSS or FSR mode and frame generation, each picked on its own. All four are
   filled in from the card, its video memory and the display (marked with a star), and every choice
-  is open on every card. The same choices are on Home and in Settings.
+  is open on every card. The same choices are on Home and in Settings. The resolution with the star is
+  the main display's own, or the nearest size of its shape that the card runs, and follows the
+  display when a laptop is docked or a monitor swapped.
 - **Graphics preparation:** runs the game once with the existing `VCRR_PRELOAD=1`, shows
   progress from the log, and remembers which VCRR build, driver and cache it prepared for, so it
   asks again only after an update, a new driver or a cleared cache.

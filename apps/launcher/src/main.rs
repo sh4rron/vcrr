@@ -377,17 +377,33 @@ struct Init {
     last_run: Option<LastRun>,
 }
 
+/// The main display as it is now (a laptop is docked, a monitor swapped), and what goes with it.
+#[derive(Serialize)]
+struct Screen {
+    display: Option<(u32, u32)>,
+    recommended: presets::Pick,
+    sizes: Vec<&'static str>,
+}
+
+#[tauri::command]
+fn screen(app: State<'_, Arc<App>>) -> Screen {
+    let display = hw::display();
+    let recommended = presets::recommended(display, app.hw.vram_gb, app.hw.framegen);
+    Screen { display, sizes: presets::sizes(display, recommended.resolution), recommended }
+}
+
 #[tauri::command]
 fn init(app: State<'_, Arc<App>>) -> Init {
     let (options, option_problems) = app.options();
+    let Screen { display, recommended, sizes } = screen(app.clone());
     Init {
         settings: app.settings(),
         options,
         option_problems,
-        hw: app.hw.clone(),
-        recommended: presets::recommended(app.hw.display, app.hw.vram_gb, app.hw.framegen),
+        hw: hw::Hardware { display, ..app.hw.clone() },
+        recommended,
         presets: &presets::PRESETS,
-        sizes: presets::sizes(app.hw.display),
+        sizes,
         resolutions: &options::RESOLUTIONS,
         vcrr_found: app.places.vcrr.is_some(),
         source_tree: app.places.source_tree.is_some(),
@@ -1622,6 +1638,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             init,
+            screen,
             last_run,
             dlss5_status,
             dlss5_add,

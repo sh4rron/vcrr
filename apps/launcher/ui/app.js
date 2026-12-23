@@ -282,7 +282,11 @@ const LEVELS = { low: '', 'series-s': 'Series S', 'series-x': 'Series X', 'ps5-p
 const levelName = id => t('p.' + id) + (LEVELS[id] ? ` (${LEVELS[id]})` : '');
 const MODES = ['performance', 'balanced', 'quality'];
 const star = (label, best) => label + (best ? ' ★' : '');
-const sizeName = r => ({ '1920x1080': '1080p', '2560x1440': '1440p', '3840x2160': '4K' })[r] || r.replace('x', ' × ');
+// A size by its lines, as games name it; the wide ones with their shape.
+const SIZES = { '1280x720': '720p', '1664x936': '936p', '1920x1080': '1080p', '1920x1200': '1200p', '2560x1440': '1440p', '2560x1600': '1600p',
+  '3440x1440': '1440p 21:9', '3840x1200': '1200p 32:10', '5120x1440': '1440p 32:9', '3840x2160': '4K' };
+const pixels = r => r.replace('x', ' × ');
+const sizeName = r => SIZES[r] || pixels(r);
 const upscalerName = () => S.init.hw.nvidia ? 'DLSS' : 'FSR';
 // The mode the game starts with, '' where it is not one of the three.
 function modeNow() {
@@ -312,6 +316,7 @@ function showPresets() {
   if (hw.vram_gb) chip('i-gauge', t('p.vram', `<b>${Math.round(hw.vram_gb)} GB</b>`));
   chip('i-sparkles', t('p.ram', `<b>${Math.round(hw.ram_gb)} GB</b>`));
   if (hw.laptop) chip('i-laptop', `<b>${esc(t('hw.laptop'))}</b>`);
+  if (hw.display) chip('i-monitor', `<b>${hw.display.join(' × ')}</b>`);
   const box = $('preset-cards');
   box.innerHTML = '';
   const set = (key, value) => { pick[key] = value; showPresets(); };
@@ -512,7 +517,7 @@ function renderFacts() {
   // What the game starts with.
   const o = S.options || {};
   const hw = S.init.hw;
-  const res = o.resolution === 'default' ? t('st.res.default') : (o.resolution || '').replace('x', ' × ');
+  const res = o.resolution === 'default' ? t('st.res.default') : sizeName(o.resolution || '');
   const fps = fpsNow();
   const facts = [
     [t('f.preset'), presetName()],
@@ -720,7 +725,7 @@ async function renderQuick() {
   // One click: everything this PC's card, memory and display call for (the ★ ones).
   $('q-auto').onclick = () => {
     const hw = S.init.hw;
-    const why = [hw.gpu, hw.vram_gb ? Math.round(hw.vram_gb) + ' GB' : '', hw.laptop ? t('hw.laptop') : ''].filter(Boolean).join(', ');
+    const why = [hw.gpu, hw.vram_gb ? Math.round(hw.vram_gb) + ' GB' : '', hw.laptop ? t('hw.laptop') : '', hw.display ? hw.display.join(' × ') : ''].filter(Boolean).join(', ');
     change(() => applyPreset(wholePick(best)), t('q.auto.done', `${levelName(best.preset)}, ${sizeName(best.resolution)}, ${upscalerName()} ${t('mode.' + best.mode)}`, why));
   };
   let f = null;
@@ -851,7 +856,7 @@ function renderSettings() {
     S.settings = await invoke('set_console', { console: c }); renderSettings(); renderHome(); toast(t('saved'));
   });
   const res = $('sel-res');
-  res.innerHTML = [['default', t('st.res.default')], ...S.init.resolutions.map(r => [r, r.replace('x', ' × ')])]
+  res.innerHTML = [['default', t('st.res.default')], ...S.init.resolutions.map(r => [r, star(`${sizeName(r)} (${pixels(r)})`, r === S.init.recommended.resolution)])]
     .map(([v, l]) => `<option value="${v}"${v === o.resolution ? ' selected' : ''}>${esc(l)}</option>`).join('');
   res.onchange = () => setOpt('resolution', res.value);
   seg($('seg-display'), [['borderless', t('st.display.borderless')], ['windowed', t('st.display.windowed')]],
@@ -1160,6 +1165,23 @@ $('side-behind-go').onclick = () => {
   if (u.can_install) installUpdate(); else invoke('open_link', { url: u.release.page }).catch(() => {});
 };
 $('side-updates').onclick = () => { nav('home'); checkUpdate(false); };
+
+// The display is read again whenever the launcher comes to the front: a laptop that was docked, a
+// monitor that was swapped. The ★ follows it; what the player picked stays.
+async function readScreen() {
+  if (!S.init) return;
+  let now;
+  try { now = await invoke('screen'); } catch (e) { return; }
+  if (String(now.display) === String(S.init.hw.display)) return;
+  // The first setup, nothing picked by hand yet: filled in for the new display.
+  const untouched = S.pick && !S.settings.wizard_done && S.pick.resolution === S.init.recommended.resolution;
+  S.init.hw.display = now.display;
+  S.init.recommended = now.recommended;
+  S.init.sizes = now.sizes;
+  if (untouched || (S.pick && !now.sizes.includes(S.pick.resolution))) S.pick.resolution = now.recommended.resolution;
+  if ($('app').dataset.mode === 'main') { renderHome(); renderSettings(); } else if (S.step === 'preset') showPresets();
+}
+window.addEventListener('focus', readScreen);
 
 // ---------- start ----------
 async function start() {
