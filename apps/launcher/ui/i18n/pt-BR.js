@@ -45,7 +45,7 @@ STRINGS['pt-BR'] = {
   'heap.no.s': 'Você respondeu Não no aviso do Windows (o Windows chama isso de "cancelada pelo usuário"). O jogo ainda abre, mas pode fechar em cenas pesadas.',
   'heap.again': 'Tentar de novo', 'heap.fail.t': 'Não foi possível definir a memória de shaders',
   'heap.fail.s': 'O vcrr.exe não conseguiu gravar o perfil da NVIDIA.', 'heap.fail.1': 'Atualize o driver da NVIDIA, reinicie o PC e tente de novo.',
-  'p.t': 'Configurações para este PC', 'p.n': 'Dá para mudar tudo isso depois em Configurações.',
+  'p.t': 'Configurações para este PC', 'p.n': "São apenas pontos de partida. Escolha qualquer um agora e depois mude cada configuração do seu jeito, em Configurações ou no jogo com F10.",
   'p.nofg': 'A geração de quadros exige uma RTX série 40 ou mais nova, então fica desligada aqui.',
   'p.vram': '{0} de memória de vídeo', 'p.ram': '{0} de memória', 'p.laptop': "Desempenho", 'p.best': 'Recomendado',
   'p.fg': 'Geração de quadros', 'p.none': 'Personalizado',

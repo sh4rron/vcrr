@@ -45,7 +45,7 @@ STRINGS.de = {
   'heap.no.s': 'Du hast in der Windows-Abfrage Nein gewählt (Windows nennt das "vom Benutzer abgebrochen"). Das Spiel startet trotzdem, kann aber in vollen Szenen abstürzen.',
   'heap.again': 'Erneut versuchen', 'heap.fail.t': 'Shaderspeicher konnte nicht festgelegt werden',
   'heap.fail.s': 'vcrr.exe konnte das NVIDIA-Profil nicht schreiben.', 'heap.fail.1': 'Aktualisiere den NVIDIA-Treiber, starte den PC neu und versuche es erneut.',
-  'p.t': 'Einstellungen für diesen PC', 'p.n': 'Du kannst das alles später in den Einstellungen ändern.',
+  'p.t': 'Einstellungen für diesen PC', 'p.n': "Das sind nur Ausgangspunkte. Wähle jetzt einen beliebigen und ändere später jede Einstellung nach deinem Geschmack, in den Einstellungen oder im Spiel mit F10.",
   'p.nofg': 'Frame Generation braucht eine Karte ab RTX 40, daher bleibt sie hier aus.',
   'p.vram': '{0} Videospeicher', 'p.ram': '{0} Arbeitsspeicher', 'p.laptop': "Leistung", 'p.best': 'Empfohlen',
   'p.fg': 'Frame Generation', 'p.none': 'Eigene',

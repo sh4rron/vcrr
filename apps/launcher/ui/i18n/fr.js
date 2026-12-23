@@ -45,7 +45,7 @@ STRINGS.fr = {
   'heap.no.s': 'Vous avez répondu Non dans l\'invite Windows (Windows appelle cela « annulée par l\'utilisateur »). Le jeu peut démarrer, mais il risque de planter dans les scènes chargées.',
   'heap.again': 'Réessayer', 'heap.fail.t': 'Impossible de régler la mémoire de shaders',
   'heap.fail.s': 'vcrr.exe n\'a pas pu écrire le profil NVIDIA.', 'heap.fail.1': 'Mettez à jour le pilote NVIDIA, redémarrez le PC, puis réessayez.',
-  'p.t': 'Réglages pour ce PC', 'p.n': 'Tout cela se modifie plus tard dans Réglages.',
+  'p.t': 'Réglages pour ce PC', 'p.n': "Ce ne sont que des points de départ. Choisissez-en un maintenant, puis changez chaque réglage à votre goût plus tard, dans les Réglages ou en jeu avec F10.",
   'p.nofg': 'La génération d\'images demande une RTX série 40 ou plus récente, elle reste donc éteinte ici.',
   'p.vram': '{0} de mémoire vidéo', 'p.ram': '{0} de mémoire', 'p.laptop': "Performances", 'p.best': 'Recommandé',
   'p.fg': 'Génération d\'images', 'p.none': 'Personnalisé',

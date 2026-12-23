@@ -52,7 +52,7 @@ STRINGS.es = {
   'heap.again': 'Intentar de nuevo', 'heap.fail.t': 'No se pudo ajustar la memoria de shaders',
   'heap.fail.s': 'vcrr.exe no pudo escribir el perfil de NVIDIA.',
   'heap.fail.1': 'Actualiza el driver de NVIDIA, reinicia la PC e inténtalo otra vez.',
-  'p.t': 'Ajustes para esta PC', 'p.n': 'Puedes cambiar todo esto luego en Ajustes.',
+  'p.t': 'Ajustes para esta PC', 'p.n': "Son solo puntos de partida. Elige ahora el que quieras y cambia después cada ajuste a tu gusto, en Ajustes o en el juego con F10.",
   'p.nofg': 'La generación de fotogramas necesita una RTX serie 40 o posterior, así que aquí queda apagada.',
   'p.vram': '{0} de memoria de vídeo', 'p.ram': '{0} de memoria', 'p.laptop': "Rendimiento", 'p.best': 'Recomendado',
   'p.fg': 'Generación de fotogramas', 'p.none': 'Personalizado',

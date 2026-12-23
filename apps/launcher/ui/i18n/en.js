@@ -83,7 +83,7 @@ STRINGS.en = {
 
   // presets
   'p.t': 'Settings for this PC',
-  'p.n': 'You can change any of this later in Settings.',
+  'p.n': "These are only starting points. Pick any of them now, and change every setting to your taste later, in Settings or in the game with F10.",
   'p.nofg': 'Frame generation needs an RTX 40 series card or newer, so it stays off here.',
   'p.vram': '{0} video memory',
   'p.ram': '{0} memory',

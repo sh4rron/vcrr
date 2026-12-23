@@ -36,7 +36,7 @@ STRINGS['zh-CN'] = {
   'heap.no.t': '尚未设置', 'heap.no.s': '你在 Windows 提示中选择了"否"（Windows 称之为"被用户取消"）。游戏仍能启动，但可能在复杂场景中崩溃。',
   'heap.again': '重试', 'heap.fail.t': '无法设置着色器内存', 'heap.fail.s': 'vcrr.exe 无法写入 NVIDIA 配置文件。',
   'heap.fail.1': '请更新 NVIDIA 驱动，重启电脑后再试。',
-  'p.t': '适合这台电脑的设置', 'p.n': '以上内容之后都可以在"设置"中更改。', 'p.nofg': '帧生成需要 RTX 40 系列或更新的显卡，因此这里保持关闭。',
+  'p.t': '适合这台电脑的设置', 'p.n': "这些只是起点。现在随便选一个，之后可以按自己的喜好更改每一项设置：在“设置”中，或在游戏里按 F10。", 'p.nofg': '帧生成需要 RTX 40 系列或更新的显卡，因此这里保持关闭。',
   'p.vram': '{0} 显存', 'p.ram': '{0} 内存', 'p.laptop': "性能", 'p.best': '推荐', 'p.fg': '帧生成', 'p.none': '自定义',
   'p.laptop.short': "性能", 'p.series-s.short': '均衡', 'p.series-x.short': '画质', 'p.series-x-4k.short': 'Series X 4K',
   'p.laptop.d': '适合笔记本和 8 GB 显卡，凉爽稳定。',

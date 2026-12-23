@@ -75,7 +75,7 @@ STRINGS.id = {
   'heap.fail.1': 'Perbarui driver NVIDIA, mulai ulang PC, lalu coba lagi.',
 
   'p.t': 'Pengaturan untuk PC ini',
-  'p.n': 'Semua ini bisa diubah nanti di Pengaturan.',
+  'p.n': "Ini cuma setelan awal. Pilih saja salah satu, nanti semua pengaturan bisa kamu ubah sesukamu, di Pengaturan atau di dalam game lewat F10.",
   'p.nofg': 'Frame generation butuh kartu RTX seri 40 atau lebih baru, jadi di sini tidak aktif.',
   'p.vram': 'Memori video {0}',
   'p.ram': 'Memori {0}',

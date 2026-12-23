@@ -309,7 +309,7 @@ function showPresets() {
     b.onclick = () => { S.settings.preset = p.id; showPresets(); };
     box.append(b);
   });
-  $('preset-note').textContent = hw.nvidia && !hw.framegen ? t('p.nofg') : t('p.n');
+  $('preset-note').textContent = hw.nvidia && !hw.framegen ? t('p.nofg') : '';
 }
 $('preset-next').onclick = async () => {
   try { S.settings = await invoke('apply_preset', { id: S.settings.preset || S.init.recommended }); } catch (e) { toast(errText(e)); return; }
