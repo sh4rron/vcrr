@@ -16,7 +16,7 @@ without it.
   card, Play is refused while `bin\dlss` is missing unless the player chooses to go on.
 - **Shader heap:** runs `vcrr.exe nv-profile --mb 1024` elevated, after explaining the Windows
   administrator prompt and what "The operation was canceled by the user" means if they say No.
-- **Settings for this PC:** Medium (Series S), High (Series X) or Ultra (PS5 Pro), and next to it
+- **Settings for this PC:** Low, Medium (Series S), High (Series X) or Ultra (PS5 Pro), and next to it
   the resolution, the DLSS or FSR mode and frame generation, each picked on its own. All four are
   filled in from the card, its video memory and the display (marked with a star), and every choice
   is open on every card. The same choices are on Home and in Settings.

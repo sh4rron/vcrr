@@ -1,6 +1,6 @@
 //! The graphics levels a player picks from, lightest first: which console the game sees
 //! (`--console`, as `series-s.cmd` and `series-x.cmd` pick it) and the title's own settings
-//! (`settings.ini`'s `[untested]`, [`PS5_PRO_GRAPHICS`]). The output size, the upscaler's mode and
+//! (`settings.ini`'s `[untested]`, [`LOW_GRAPHICS`] and [`PS5_PRO_GRAPHICS`]). The output size, the upscaler's mode and
 //! frame generation are picked apart from it, and [`recommended`] fills in all four for a PC.
 
 use serde::Serialize;
@@ -12,8 +12,9 @@ pub struct Preset {
     pub console: &'static str,
 }
 
-/// In the order they are shown (Medium, High, Ultra): the lightest first.
-pub const PRESETS: [Preset; 3] = [
+/// In the order they are shown (Low, Medium, High, Ultra): the lightest first.
+pub const PRESETS: [Preset; 4] = [
+    Preset { id: "low", console: "series-s" },
     Preset { id: "series-s", console: "series-s" },
     Preset { id: "series-x", console: "series-x" },
     Preset { id: "ps5-pro", console: "series-x" },
@@ -39,6 +40,25 @@ pub struct Pick {
     /// Frame generation 2x (on cards that have it: RTX 40 and later).
     pub framegen: bool,
 }
+
+/// The title's own settings (`settings.ini`'s `[untested]`) of the Low preset, under the Series S
+/// profile, for cards with 4 GB of video memory: the title's own `low` of each. All of them are
+/// lines of [`PS5_PRO_GRAPHICS`] too, so every other preset takes them back.
+///
+/// Not among them: `lighting_quality`, `global_illumination_quality` and `reflection_quality`. At
+/// `low` the light on door frames, railings and metal sparkles from frame to frame (1.1% of the
+/// picture's 8 px blocks flash, against 0.02% with these three left to the title).
+pub const LOW_GRAPHICS: &[(&str, &str)] = &[
+    ("particle_quality", "low"), ("subsurface_scatter_quality", "low"), ("tessellation", "low"),
+    ("volumetrics_quality", "low"), ("water_quality", "low"), ("decal_quality", "low"),
+    ("deepsurface_quality", "low"), ("fur_display_quality", "low"), ("hair_simulation_quality", "low"),
+    ("texture_streaming_quality", "low"), ("ped_max_texture_quality", "low"), ("vehicle_max_texture_quality", "low"),
+    ("weapon_max_texture_quality", "low"), ("pom_quality", "low"), ("shadow_alpha_shadow_quality", "low"),
+    ("shadow_grass_shadows", "low"), ("water_lighting_quality", "low"), ("water_simulation_quality", "low"),
+    ("water_surface_wave_sim_quality", "low"), ("timecycle_quality", "low"), ("bvh_quality", "low"),
+    ("mirror_quality", "low"), ("directional_shadow_quality", "low"), ("local_shadow_quality", "low"),
+    ("shadow_soft_shadows", "low"),
+];
 
 /// The title's own settings (`settings.ini`'s `[untested]`) of the PS5 Pro preset: high and
 /// ultra where the Series X profile has medium, ray-traced shadows on.
@@ -78,15 +98,16 @@ pub fn trimmed(p: &Preset, vram_gb: f64) -> bool {
 }
 
 /// The `[untested]` lines a preset writes: the PS5 Pro values (trimmed below 12 GB of video
-/// memory, [`PS5_PRO_TRIMMED`]), or `default` (the title's own, by the console picked) for each of
-/// them, so leaving PS5 Pro takes them all back.
+/// memory, [`PS5_PRO_TRIMMED`]), those of [`LOW_GRAPHICS`], or `default` (the title's own, by the
+/// console picked) for each of them, so leaving PS5 Pro or Low takes them all back.
 pub fn graphics_lines(p: &Preset, vram_gb: f64) -> Vec<(&'static str, &'static str)> {
     let trim = trimmed(p, vram_gb);
     PS5_PRO_GRAPHICS
         .iter()
         .map(|&(k, v)| {
             if p.id != "ps5-pro" {
-                return (k, "default");
+                let low = LOW_GRAPHICS.iter().find(|(lk, _)| p.id == "low" && *lk == k);
+                return (k, low.map_or("default", |(_, lv)| *lv));
             }
             let v = PS5_PRO_TRIMMED.iter().find(|(tk, _)| trim && *tk == k).map_or(v, |(_, tv)| *tv);
             (k, v)
@@ -132,10 +153,13 @@ fn own_size(display: Option<(u32, u32)>) -> Option<&'static str> {
 /// from 8 GB (below 12 GB at most 1440p and DLSS Performance, smaller targets). Smaller cards, and
 /// one whose memory is not known, get Series S rendered at about 720p: on a 2560x1440 display as
 /// 1440p with DLSS Performance, else as 1080p with Quality, which Windows stretches over a 1440p
-/// display, blurred. Measured on an 8 GB laptop card, Series X: 21.1 fps against 21.9 (medians of
+/// display, blurred. Under 6 GB: Low, at 1080p with Performance. Measured on an 8 GB laptop card, Series X: 21.1 fps against 21.9 (medians of
 /// minutes 2 to 7), and a visibly sharper picture. An 8 GB card reports about 7.8.
 pub fn recommended(display: Option<(u32, u32)>, vram_gb: f64, card_has_framegen: bool) -> Pick {
     let own = own_size(display);
+    if vram_gb > 0.0 && vram_gb < 5.4 {
+        return Pick { preset: "low", resolution: "1920x1080", mode: "performance", framegen: false };
+    }
     if vram_gb < 7.4 {
         let (resolution, mode) = if own == Some("2560x1440") { ("2560x1440", "performance") } else { ("1920x1080", "quality") };
         return Pick { preset: "series-s", resolution, mode, framegen: false };
@@ -155,11 +179,13 @@ pub fn sizes(display: Option<(u32, u32)>) -> Vec<&'static str> {
 
 /// The `settings.ini` lines (the `[picture]` section) of a preset, and of a mode and frame
 /// generation where they were picked. The upscaler is DLSS on NVIDIA cards, FSR on others.
-pub fn title_lines(p: &Preset, nvidia: bool, card_has_framegen: bool, mode: Option<&'static str>, framegen: Option<bool>) -> Vec<(&'static str, &'static str)> {
+pub fn title_lines(p: &Preset, nvidia: bool, vram_gb: f64, card_has_framegen: bool, mode: Option<&'static str>, framegen: Option<bool>) -> Vec<(&'static str, &'static str)> {
     // PS5 Pro's own picture has ray-traced reflections denoised by its upscaler: Ray Reconstruction is that on
-    // NVIDIA, for 2% of the fps (RTX 4060 Laptop).
+    // NVIDIA, for 2% of the fps (RTX 4060 Laptop). Medium and High get it from 8 GB, where it takes the raw
+    // reflection rays: the title's own filter lets light on metal and glass flicker as the view moves.
     let upscaler = match (nvidia, p.id) {
         (true, "ps5-pro") => "dlss-rr",
+        (true, "series-s" | "series-x") if vram_gb >= 7.4 => "dlss-rr",
         (true, _) => "dlss",
         (false, _) => "fsr",
     };
@@ -178,6 +204,12 @@ pub fn title_lines(p: &Preset, nvidia: bool, card_has_framegen: bool, mode: Opti
 /// Crash Guard's safer settings: Series S (smaller pools) and streamed textures a level coarser
 /// (`texture_detail`, an option of the F10 menu).
 pub const SAFER_TEXTURES: &str = "1 level down";
+
+/// The `texture_detail` line: a level coarser with Crash Guard's safer settings and with the Low
+/// preset, else the title's own.
+pub fn texture_detail(preset: &str, safer: bool) -> &'static str {
+    if safer || by_id(preset).is_some_and(|p| p.id == "low") { SAFER_TEXTURES } else { "default" }
+}
 
 #[cfg(test)]
 mod tests {
@@ -207,7 +239,7 @@ mod tests {
 
     #[test]
     fn a_smaller_card_gets_the_lightest_at_the_same_render_size_on_every_display() {
-        for vram in [0.0, 3.9, 5.8] {
+        for vram in [0.0, 5.8] {
             assert_eq!(recommended(QHD, vram, true), pick("series-s", "2560x1440", "performance", false), "{vram}");
             for display in [FHD, UHD, Some((3440, 1440)), None] {
                 assert_eq!(recommended(display, vram, true), pick("series-s", "1920x1080", "quality", false), "{vram} {display:?}");
@@ -216,8 +248,33 @@ mod tests {
     }
 
     #[test]
+    fn a_4_gb_card_gets_low() {
+        for display in [FHD, QHD, UHD, None] {
+            assert_eq!(recommended(display, 3.9, true), pick("low", "1920x1080", "performance", false), "{display:?}");
+        }
+    }
+
+    #[test]
+    fn low_turns_the_title_down_and_every_other_level_takes_it_back() {
+        let low = graphics_lines(by_id("low").unwrap(), 3.9);
+        for (k, v) in LOW_GRAPHICS {
+            assert!(PS5_PRO_GRAPHICS.iter().any(|(pk, _)| pk == k), "{k}: the other levels would leave it at low");
+            assert!(low.contains(&(k, v)), "{k}");
+            assert!(graphics_lines(by_id("series-s").unwrap(), 5.8).contains(&(k, "default")), "{k}");
+        }
+        assert_eq!(low.iter().filter(|(_, v)| *v != "default").count(), LOW_GRAPHICS.len());
+        for k in ["lighting_quality", "global_illumination_quality", "reflection_quality"] {
+            assert!(low.contains(&(k, "default")), "{k} at low flickers");
+        }
+        assert_eq!(texture_detail("low", false), SAFER_TEXTURES);
+        for id in ["series-s", "series-x", "ps5-pro", ""] {
+            assert_eq!((texture_detail(id, false), texture_detail(id, true)), ("default", SAFER_TEXTURES), "{id}");
+        }
+    }
+
+    #[test]
     fn the_presets_go_from_the_lightest_to_ps5_pro() {
-        assert_eq!(PRESETS.each_ref().map(|p| (p.id, p.console)), [("series-s", "series-s"), ("series-x", "series-x"), ("ps5-pro", "series-x")]);
+        assert_eq!(PRESETS.each_ref().map(|p| (p.id, p.console)), [("low", "series-s"), ("series-s", "series-s"), ("series-x", "series-x"), ("ps5-pro", "series-x")]);
         // A preset picked before 0.5.0 stays the level it had.
         for (old, now) in [("laptop", "series-s"), ("series-x-4k", "series-x"), ("ps5-pro", "ps5-pro")] {
             assert_eq!(by_id(old).unwrap().id, now);
@@ -227,21 +284,31 @@ mod tests {
 
     #[test]
     fn a_mode_and_frame_generation_are_written_only_where_picked() {
-        let [s, _, pro] = &PRESETS;
-        assert_eq!(title_lines(s, true, true, None, None), [("upscaler", "dlss")]);
+        let [_, s, _, pro] = &PRESETS;
+        assert_eq!(title_lines(s, true, 5.8, true, None, None), [("upscaler", "dlss")]);
         for m in MODES {
             for p in &PRESETS {
-                assert!(title_lines(p, true, true, mode(m), None).contains(&("upscaler_mode", m)), "{m} with {}", p.id);
+                assert!(title_lines(p, true, 7.8, true, mode(m), None).contains(&("upscaler_mode", m)), "{m} with {}", p.id);
             }
             let taken = vcrr_game::settings::SETTINGS.iter().find(|s| s.key == "upscaler_mode").unwrap();
             assert!(taken.choices.iter().any(|c| c.text.eq_ignore_ascii_case(m)), "{m}");
         }
         assert_eq!(mode("potato"), None);
-        assert_eq!(title_lines(s, true, true, None, Some(false)), [("upscaler", "dlss"), ("frame_generation", "off")]);
-        assert_eq!(title_lines(pro, true, true, None, Some(true)), [("upscaler", "dlss-rr"), ("frame_generation", "2x"), ("frame_generator", "dlss")]);
-        assert_eq!(title_lines(pro, false, true, None, Some(true)), [("upscaler", "fsr"), ("frame_generation", "2x"), ("frame_generator", "fsr")]);
+        assert_eq!(title_lines(s, true, 5.8, true, None, Some(false)), [("upscaler", "dlss"), ("frame_generation", "off")]);
+        assert_eq!(title_lines(pro, true, 7.8, true, None, Some(true)), [("upscaler", "dlss-rr"), ("frame_generation", "2x"), ("frame_generator", "dlss")]);
+        assert_eq!(title_lines(pro, false, 7.8, true, None, Some(true)), [("upscaler", "fsr"), ("frame_generation", "2x"), ("frame_generator", "fsr")]);
         // Only where the card has it.
-        assert_eq!(title_lines(pro, true, false, None, Some(true)), [("upscaler", "dlss-rr"), ("frame_generation", "off")]);
+        assert_eq!(title_lines(pro, true, 7.8, false, None, Some(true)), [("upscaler", "dlss-rr"), ("frame_generation", "off")]);
+    }
+
+    #[test]
+    fn ray_reconstruction_comes_with_every_level_but_low_from_8_gb() {
+        let upscaler = |id, nvidia, vram| title_lines(by_id(id).unwrap(), nvidia, vram, true, None, None)[0].1;
+        for (id, small, big) in [("low", "dlss", "dlss"), ("series-s", "dlss", "dlss-rr"), ("series-x", "dlss", "dlss-rr"), ("ps5-pro", "dlss-rr", "dlss-rr")] {
+            assert_eq!([upscaler(id, true, 0.0), upscaler(id, true, 5.8)], [small; 2], "{id}");
+            assert_eq!([upscaler(id, true, 7.8), upscaler(id, true, 15.7)], [big; 2], "{id}");
+            assert_eq!(upscaler(id, false, 15.7), "fsr", "{id}");
+        }
     }
 
     #[test]
@@ -255,15 +322,15 @@ mod tests {
         assert_eq!(sizes(Some((1280, 720)))[0], "1280x720");
         assert_eq!(sizes(None).len(), 3);
         for display in [None, FHD, QHD, UHD, Some((3440, 1440)), Some((1234, 567))] {
-            for vram in [0.0, 5.8, 7.8, 15.7] {
+            for vram in [0.0, 3.9, 5.8, 7.8, 15.7] {
                 assert!(sizes(display).contains(&recommended(display, vram, true).resolution), "{display:?} {vram}: what is filled in is on the page");
             }
         }
     }
 
     #[test]
-    fn every_ps5_pro_line_is_one_the_title_takes() {
-        for (key, value) in PS5_PRO_GRAPHICS.iter().chain(PS5_PRO_TRIMMED) {
+    fn every_line_of_a_level_is_one_the_title_takes() {
+        for (key, value) in PS5_PRO_GRAPHICS.iter().chain(PS5_PRO_TRIMMED).chain(LOW_GRAPHICS) {
             let s = vcrr_game::settings::SETTINGS.iter().find(|s| s.key == *key).unwrap_or_else(|| panic!("{key} is not a setting"));
             assert_eq!(s.page, vcrr_game::settings::Page::Untested, "{key}");
             let named = s.choices.iter().any(|c| c.text.eq_ignore_ascii_case(value));

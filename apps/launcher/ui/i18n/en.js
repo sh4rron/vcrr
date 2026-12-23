@@ -91,8 +91,10 @@ STRINGS.en = {
   'p.ram': '{0} memory',
 
   'p.none': 'Custom',
+  'p.low': "Low",
+  'p.low.d': "The least graphics memory: effects and textures turned down. For cards with 4 GB.",
   'p.series-s': "Medium",
-  'p.series-s.d': "The lighter console settings. The most frames, for laptops and smaller cards.",
+  'p.series-s.d': "The lighter console settings, for laptops and smaller cards.",
   'p.series-x': "High",
   'p.series-x.d': "The full console settings, with more detail than Medium.",
   'mode.native': 'Native', 'mode.ultra quality': 'Ultra Quality', 'mode.quality': 'Quality',
@@ -272,7 +274,7 @@ STRINGS.en = {
   'st.g.launcher': 'Launcher',
   'st.g.adv': 'Advanced',
   'st.preset': "Graphics",
-  'st.preset.d': "Medium is Series S, High is Series X, Ultra is PS5 Pro.",
+  'st.preset.d': "Low is lighter than any console.",
   'st.console': 'Console profile',
   'st.console.d': 'Series S uses less video memory. Series X looks sharper.',
   'st.res': 'Resolution',
@@ -688,5 +690,5 @@ STRINGS.en = {
   'wn.050.toggles': 'Added Distant Heat Haze (VCRR_HEAT_HAZE, zero shader rebuilds at default), DualSense Controller Speaker (VCRR_DS_SPEAKER), CPU Core Placement (VCRR_CORES), Ray Reconstruction Guides, and a Custom Cache Folder picker in Launcher Settings.',
   'wn.050.vram': 'Fixed long-session VRAM creep across 4 to 16 GB GPUs: upgraded to 5 size-segregated D3D12MA texture pools, enabled texture heap compaction for 12 and 16 GB cards, added proactive WDDM spill trimming before Streamline out-of-VRAM warnings, and kept 10 to 16 GB heaps cleanly segregated.',
   'wn.050.amd': 'AMD Radeon stability: added a persistent per-driver compiler fault skip-list (faulted-pipelines.txt) so faulting AMD shaders are never retried across runs, plus an opt-in tiled alias pool toggle (VCRR_ALIAS_TILED).',
-  'wn.050.preset': "Graphics settings like in other games: Medium, High or Ultra (PS5 Pro), with the resolution, the DLSS or FSR mode and frame generation picked on their own. Also fixed Crash Guard staying stuck on Series S and reduced textures after a new pick.",
+  'wn.050.preset': "Graphics settings like in other games: Low, Medium, High or Ultra (PS5 Pro), with the resolution, the DLSS or FSR mode and frame generation picked on their own. Also fixed Crash Guard staying stuck on Series S and reduced textures after a new pick.",
 };

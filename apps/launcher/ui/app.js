@@ -277,7 +277,9 @@ $('parts-next').onclick = () => go('preset');
 
 // Step 3: the settings for this PC: the graphics level, the output size, the upscaler's mode and
 // frame generation, each picked apart, all filled in for this PC (★) to start from.
-const LEVELS = { 'series-s': 'Xbox Series S', 'series-x': 'Xbox Series X', 'ps5-pro': 'PS5 Pro' };
+// The console each level is like, named beside it everywhere (Low goes under all of them).
+const LEVELS = { low: '', 'series-s': 'Series S', 'series-x': 'Series X', 'ps5-pro': 'PS5 Pro' };
+const levelName = id => t('p.' + id) + (LEVELS[id] ? ` (${LEVELS[id]})` : '');
 const MODES = ['performance', 'balanced', 'quality'];
 const star = (label, best) => label + (best ? ' ★' : '');
 const sizeName = r => ({ '1920x1080': '1080p', '2560x1440': '1440p', '3840x2160': '4K' })[r] || r.replace('x', ' × ');
@@ -316,7 +318,7 @@ function showPresets() {
   S.init.presets.forEach(p => {
     const b = el('button', 'preset' + (p.id === pick.preset ? ' on' : ''));
     b.innerHTML = `<span class="tick">${icon('i-check')}</span>
-      <span class="name">${esc(star(t('p.' + p.id), p.id === best.preset))}<small>${esc(LEVELS[p.id])}</small></span>
+      <span class="name">${esc(star(levelName(p.id), p.id === best.preset))}</span>
       <span class="spec">${esc(t('p.' + p.id + '.d'))}</span>`;
     b.onclick = () => set('preset', p.id);
     box.append(b);
@@ -452,7 +454,7 @@ $$('[data-page-go]').forEach(n => n.addEventListener('click', () => nav(n.datase
 
 function presetName() {
   const p = S.init.presets.find(x => x.id === S.settings.preset);
-  return p ? `${t('p.' + p.id)} (${LEVELS[p.id].replace('Xbox ', '')})` : t('p.none');
+  return p ? levelName(p.id) : t('p.none');
 }
 function renderHome() {
   if (!S.init) return;
@@ -707,7 +709,7 @@ async function renderQuick() {
     renderHome(); toast(said || t('saved'));
   };
   const best = S.init.recommended;
-  seg($('q-preset'), S.init.presets.map(p => [p.id, star(t('p.' + p.id), p.id === best.preset)]), S.settings.preset, id => change(() => applyPreset({ id })));
+  seg($('q-preset'), S.init.presets.map(p => [p.id, star(levelName(p.id), p.id === best.preset)]), S.settings.preset, id => change(() => applyPreset({ id })));
   seg($('q-res'), S.init.sizes.map(r => [r, star(sizeName(r), r === best.resolution)]), (S.options || {}).resolution,
     r => change(async () => { S.options = await invoke('set_option', { key: 'resolution', value: r }); }));
   $('q-mode-l').textContent = upscalerName();
@@ -719,7 +721,7 @@ async function renderQuick() {
   $('q-auto').onclick = () => {
     const hw = S.init.hw;
     const why = [hw.gpu, hw.vram_gb ? Math.round(hw.vram_gb) + ' GB' : '', hw.laptop ? t('hw.laptop') : ''].filter(Boolean).join(', ');
-    change(() => applyPreset(wholePick(best)), t('q.auto.done', `${t('p.' + best.preset)}, ${sizeName(best.resolution)}, ${upscalerName()} ${t('mode.' + best.mode)}`, why));
+    change(() => applyPreset(wholePick(best)), t('q.auto.done', `${levelName(best.preset)}, ${sizeName(best.resolution)}, ${upscalerName()} ${t('mode.' + best.mode)}`, why));
   };
   let f = null;
   try { f = await invoke('get_fg'); } catch (e) { f = null; }
@@ -841,7 +843,7 @@ async function renderQuick() {
 }
 function renderSettings() {
   const o = S.options, s = S.settings;
-  seg($('seg-preset'), S.init.presets.map(p => [p.id, t('p.' + p.id)]), s.preset, async id => {
+  seg($('seg-preset'), S.init.presets.map(p => [p.id, levelName(p.id)]), s.preset, async id => {
     try { await applyPreset({ id }); } catch (e) { toast(errText(e)); }
     renderSettings(); renderHome(); toast(t('saved'));
   });

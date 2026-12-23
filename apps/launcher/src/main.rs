@@ -242,17 +242,14 @@ impl App {
         let Some(ini) = self.title_ini() else { return false };
         let preset = presets::by_id(&s.preset);
         let mut lines = preset
-            .map(|p| presets::title_lines(p, self.hw.nvidia, self.hw.framegen, presets::mode(&s.pending_mode), s.pending_framegen))
+            .map(|p| presets::title_lines(p, self.hw.nvidia, self.hw.vram_gb, self.hw.framegen, presets::mode(&s.pending_mode), s.pending_framegen))
             .unwrap_or_default();
         if let Some(p) = preset
             && title::set(&ini, "untested", &presets::untested_lines(p, self.hw.vram_gb)).is_err()
         {
             return false;
         }
-        lines.push((
-            "texture_detail",
-            if s.safer { presets::SAFER_TEXTURES } else { "default" },
-        ));
+        lines.push(("texture_detail", presets::texture_detail(&s.preset, s.safer)));
         if lines.is_empty() || title::set(&ini, "picture", &lines).is_err() {
             return false;
         }
@@ -560,9 +557,9 @@ fn set_console(app: State<'_, Arc<App>>, console: String) -> Res<Settings> {
 fn set_safer(app: State<'_, Arc<App>>, on: bool) -> Res<Settings> {
     let mut s = app.settings();
     s.safer = on;
+    let detail = presets::texture_detail(&s.preset, on);
     app.store(s)?;
     if let Some(ini) = app.title_ini() {
-        let detail = if on { presets::SAFER_TEXTURES } else { "default" };
         title::set(&ini, "picture", &[("texture_detail", detail)]).map_err(err)?;
     }
     Ok(app.settings())
