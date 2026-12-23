@@ -1,6 +1,19 @@
 //! What went wrong when the game closed, in words a player can act on. The window has the text
 //! for each key (`error.<key>.*`); the raw lines go behind "Show details".
 
+/// `text` without the colour codes the game writes around a line's time and level.
+fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("\u{1b}[") {
+        out.push_str(&rest[..at]);
+        let code = &rest[at + 2..];
+        rest = code.find(|c: char| ('@'..='~').contains(&c)).map_or("", |end| &code[end + 1..]);
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The key for the end of a run: `None` for a normal quit (exit code 0). Only warnings, errors
 /// and the launcher's own plain lines are looked at: the game log's INFO lines name Streamline,
 /// memory and the like in good runs too.
@@ -8,6 +21,7 @@ pub fn classify(exit_code: Option<i32>, output: &str) -> Option<&'static str> {
     if exit_code == Some(0) {
         return None;
     }
+    let output = plain(output);
     let text: String = output
         .lines()
         .filter(|l| !l.contains(" INFO ") && !l.contains(" DEBUG ") && !l.contains(" TRACE "))
@@ -15,6 +29,11 @@ pub fn classify(exit_code: Option<i32>, output: &str) -> Option<&'static str> {
         .join("\n")
         .to_ascii_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|n| text.contains(n));
+    // Both in one line: the settings at the top name DLSS in every run, and Streamline misses a
+    // tag now and then in good ones.
+    let line_has = |what: &[&str], how: &[&str]| {
+        text.lines().any(|l| what.iter().any(|w| l.contains(w)) && how.iter().any(|h| l.contains(h)) && !l.contains("global tag"))
+    };
     // The long-session stop on 8 GB cards: video memory over its budget, then a command list the
     // driver refuses (log ends with `a host command list did not close (0x80070057)`).
     if has(&["exceeded vram budget", "a host command list did not close", "over budget"]) {
@@ -26,13 +45,14 @@ pub fn classify(exit_code: Option<i32>, output: &str) -> Option<&'static str> {
     if has(&["device removed", "device_removed", "0x887a0005", "0x887a0006", "0x887a0020", "device hung"]) {
         return Some("gpu");
     }
-    if has(&["needs 6.6", "shader model"]) && has(&["windows 10", "agility"]) {
+    // Not just "Windows 10": every log names Windows 11 "Windows 10.0" at its top.
+    if has(&["needs 6.6", "this is windows 10"]) {
         return Some("windows");
     }
-    if has(&["sl.interposer", "streamline", "nvngx_dlss", "dlss"]) && has(&["could not", "failed", "error"]) {
+    if line_has(&["sl.interposer", "streamline", "nvngx_dlss", "dlss"], &["could not", "failed", "error"]) {
         return Some("dlss");
     }
-    if has(&["game_scarlett_master.exe"]) && has(&["no such file", "not found", "cannot find", "could not open"]) {
+    if line_has(&["game_scarlett_master.exe"], &["no such file", "not found", "cannot find", "could not open"]) {
         return Some("game");
     }
     match exit_code {
@@ -61,6 +81,20 @@ mod tests {
             Some("windows")
         );
         assert_eq!(classify(Some(-1073741819), "nothing known"), Some("crash"));
+        assert_eq!(classify(Some(1), "WARN vcrr_gpu::streamline: sl.interposer.dll could not be loaded"), Some("dlss"));
+        // A crash on Windows 11, with the colours the log is written in.
+        assert_eq!(
+            classify(
+                Some(3),
+                "os             Windows 10.0 build 26300\n\
+                 settings       settings.ini: upscaler=dlss\n\
+                 \u{1b}[2m2026-12-20T20:17:31Z\u{1b}[0m \u{1b}[31mERROR\u{1b}[0m streamline: Failed to find global tag 'kBufferTypeDepth'\n\
+                 \u{1b}[2m2026-12-20T20:17:29Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m \u{1b}[2mvcrr_gpu::shader_replace\u{1b}[0m: shader model 6.10 supported=false\n\
+                 \u{1b}[2m2026-12-20T20:17:30Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m \u{1b}[2mvcrr_gpu::streamline\u{1b}[0m: Streamline: no error, 0 over budget\n\
+                 Fatal (internal) error in decode_indices.c, line 82"
+            ),
+            Some("crash")
+        );
         assert_eq!(
             classify(Some(1), "2026-12-01T17:30:00Z ERROR vcrr_gpu::host: a host command list did not close (0x80070057)"),
             Some("vram")
