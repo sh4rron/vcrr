@@ -59,7 +59,10 @@ $commit = (& git -C $repo rev-parse --short=12 HEAD).Trim()
 if (@(& git -C $repo status --porcelain --untracked-files=no).Count) { throw 'uncommitted changes: commit them, then build and pack' }
 $exeText = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($Exe))
 if (-not $exeText.Contains("nv-v$Version")) { throw "$Exe was not built as nv-v${Version}: set VCRR_BUILD and build again" }
-if ($exeText.Contains("$commit-dirty") -or -not $exeText.Contains($commit)) { throw "$Exe was not built from commit $commit with no changes: build again" }
+# A commit that touches none of its sources (the launcher, the docs) leaves the exe as it is.
+$engine = (& git -C $repo log -1 --format=%h --abbrev=12 HEAD -- apps/vcrr crates Cargo.toml Cargo.lock).Trim()
+$carried = @($commit, $engine) | Where-Object { $exeText.Contains($_) } | Select-Object -First 1
+if (-not $carried -or $exeText.Contains("$carried-dirty")) { throw "$Exe was not built from commit $commit with no changes: build again" }
 if (-not @(Get-ChildItem -LiteralPath $shaders -Filter *.dxil -ErrorAction SilentlyContinue).Count) {
     throw "no compiled replacement shaders in ${shaders}: build vcrr first"
 }
