@@ -89,7 +89,7 @@ renders (generated frames not counted):
 | **VCRR v0.2.1**, DLSS Quality, no frame generation | **28.8 to 29.3** | **27.0 to 27.3 fps** | **42.6 to 44.8 ms** |
 | **VCRR v0.3.0**, DLSS Quality, no frame generation | **30 fps++** | not measured yet | not measured yet |
 | **VCRR v0.4.0** (LLVM PGO + submit-ahead), Series X 1440p, DLSS Quality, no frame generation | **35 fps++** | 0.2 ms frame-to-frame delta | -8.5 to -9.0 ms vs baseline |
-| **VCRR v0.5.0**, PS5 Pro preset at 1440p, Ray Reconstruction (Performance), no frame generation | **24.7** | not measured yet | not measured yet |
+| **VCRR v0.5.0**, PS5 Pro preset at 1440p, Ray Reconstruction (Performance), no frame generation | **28fps/29.9(best seconds)** | not measured yet | not measured yet |
 
 Run-to-run noise is about 1 fps. Every row ran with the monitor on a laptop port wired to the
 integrated GPU, so each frame was copied across to it, even with the laptop set to dGPU mode; on
