@@ -32,8 +32,10 @@ pub struct Settings {
     pub safer: bool,
     /// Closing the launcher hides it to the Windows system tray so chat notifications still arrive; off unless
     /// asked for.
+    /// `close_to_tray` until 0.4.3, which wrote `true` for every player, asked for or not; a new
+    /// name leaves that behind.
     #[serde(default)]
-    pub close_to_tray: bool,
+    pub hide_on_close: bool,
     /// Enable HDR output (`VCRR_HDR=1`; also activates live RenoDX/RenoDRT controls in F10).
     pub hdr: bool,
     /// Optional comma-separated Store IDs passed via `VCRR_OWNED` for owned durable add-ons.
@@ -45,8 +47,8 @@ pub struct Settings {
     pub xess_fg: String,
     /// CPU core placement policy (`VCRR_CORES`: "", "fast", "tiers", "title", "spread", "free").
     pub core_placement: String,
-    /// Route DualSense controller speaker audio to the pad (`VCRR_DS_SPEAKER`; on by default, `false` passes `0`).
-    #[serde(default = "default_true")]
+    /// Route DualSense controller speaker audio to the pad (`VCRR_DS_SPEAKER`; off by default, `true` passes `1`).
+    #[serde(default)]
     pub ds_speaker: bool,
     /// Enhanced Ray Reconstruction guides (`VCRR_RR_GUIDES`; on by default, `false` passes `0`).
     #[serde(default = "default_true")]
@@ -72,13 +74,13 @@ impl Default for Settings {
             display_mode: String::new(),
             intro: false,
             safer: false,
-            close_to_tray: false,
+            hide_on_close: false,
             hdr: false,
             owned_ids: String::new(),
             heat_haze: true,
             xess_fg: String::new(),
             core_placement: String::new(),
-            ds_speaker: true,
+            ds_speaker: false,
             rr_guides: true,
             dlss5: false,
             cache_dir: String::new(),
@@ -204,19 +206,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("settings.json"),
-            r#"{"language":"id","theme":"dark","preset":"laptop","preset_pending":false,"console":"series-x","intro":false,"safer":false,"wizard_done":true,"vcrr_hash":"oldhash"}"#,
+            r#"{"language":"id","theme":"dark","preset":"laptop","preset_pending":false,"console":"series-x","intro":false,"safer":false,"wizard_done":true,"close_to_tray":true,"vcrr_hash":"oldhash"}"#,
         )
         .unwrap();
         let loaded = Settings::load(dir.path());
         assert_eq!(loaded.language, "id");
         assert_eq!(loaded.console_arg(), "series-x");
         assert_eq!(loaded.display_mode_arg(), "borderless");
-        // The close button closes the launcher unless the tray is asked for.
-        assert!(!loaded.close_to_tray);
+        // The close button closes the launcher unless the tray is asked for, also after 0.4.3.
+        assert!(!loaded.hide_on_close);
         assert!(!loaded.hdr);
         assert_eq!(loaded.owned_ids_arg(), None);
         assert!(loaded.heat_haze);
-        assert!(loaded.ds_speaker);
+        // Calls stay off the controller unless its speaker is asked for.
+        assert!(!loaded.ds_speaker);
         assert!(loaded.rr_guides);
         assert_eq!(loaded.xess_fg_arg(), None);
         assert_eq!(loaded.core_placement_arg(), None);

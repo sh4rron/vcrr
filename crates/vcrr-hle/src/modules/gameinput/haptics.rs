@@ -125,7 +125,7 @@ static DESCRIBED: AtomicBool = AtomicBool::new(false);
 /// Linear gain, as f32 bits.
 static GAIN: AtomicU32 = AtomicU32::new(0);
 static SPEAKER_GAIN: AtomicU32 = AtomicU32::new(0x3f80_0000);
-static SPEAKER: AtomicBool = AtomicBool::new(true);
+static SPEAKER: AtomicBool = AtomicBool::new(false);
 static PLAYING: AtomicBool = AtomicBool::new(false);
 static PAD_GROUP: AtomicUsize = AtomicUsize::new(0);
 static PAD_ROUTE: AtomicU32 = AtomicU32::new(NO_GROUP);
@@ -170,6 +170,13 @@ fn parse_haptics_setting(raw: Option<&str>) -> HapticsSetting {
         return HapticsSetting::ForceOn;
     }
     HapticsSetting::Auto
+}
+
+/// Whether phone calls, the police radio and the pad's other sounds play on
+/// the controller (`VCRR_DS_SPEAKER`): only where it is asked for. Otherwise
+/// they play where all the other sound does; the actuators are not affected.
+fn pad_speaker_wanted(raw: Option<&str>) -> bool {
+    parse_haptics_setting(raw) == HapticsSetting::ForceOn
 }
 
 /// Stereo frames from the mixer to the player.
@@ -797,8 +804,10 @@ pub(super) unsafe fn apply_asked(base: usize, size: usize) {
         );
     }
     GAIN.store(gain_from_env().to_bits(), Ordering::Relaxed);
-    let speaker = parse_haptics_setting(std::env::var("VCRR_DS_SPEAKER").ok().as_deref());
-    SPEAKER.store(speaker != HapticsSetting::Off, Ordering::Relaxed);
+    SPEAKER.store(
+        pad_speaker_wanted(std::env::var("VCRR_DS_SPEAKER").ok().as_deref()),
+        Ordering::Relaxed,
+    );
     SPEAKER_GAIN.store(speaker_gain_from_env().to_bits(), Ordering::Relaxed);
     let radio = parse_haptics_setting(std::env::var("VCRR_DS_POLICE_RADIO").ok().as_deref());
     RADIO.store(radio != HapticsSetting::Off, Ordering::Relaxed);
@@ -1460,6 +1469,15 @@ mod tests {
             "retry wait should wake promptly on USB reconnect or shutdown"
         );
         waker.join().unwrap();
+    }
+
+    #[test]
+    fn the_pads_speaker_plays_only_where_it_is_asked_for() {
+        for silent in [None, Some(""), Some("0"), Some("off"), Some("what")] {
+            assert!(!pad_speaker_wanted(silent), "{silent:?}");
+        }
+        assert!(pad_speaker_wanted(Some("1")));
+        assert!(pad_speaker_wanted(Some("on")));
     }
 
     #[test]

@@ -180,8 +180,8 @@ impl App {
         if let Some(cores) = s.core_placement_arg() {
             env.push(("VCRR_CORES".into(), cores.into()));
         }
-        if !s.ds_speaker {
-            env.push(("VCRR_DS_SPEAKER".into(), "0".into()));
+        if s.ds_speaker {
+            env.push(("VCRR_DS_SPEAKER".into(), "1".into()));
         }
         if !s.rr_guides {
             env.push(("VCRR_RR_GUIDES".into(), "0".into()));
@@ -422,7 +422,7 @@ fn save_settings(app: State<'_, Arc<App>>, settings: Settings) -> Res<Settings> 
     s.theme = settings.theme;
     s.display_mode = if settings.display_mode == "windowed" { "windowed".into() } else { "borderless".into() };
     s.intro = settings.intro;
-    s.close_to_tray = settings.close_to_tray;
+    s.hide_on_close = settings.hide_on_close;
     s.hdr = settings.hdr;
     s.owned_ids = settings.owned_ids.trim().to_string();
     s.heat_haze = settings.heat_haze;
@@ -1141,7 +1141,7 @@ fn show_window(handle: &AppHandle) {
                 let app = h.state::<Arc<App>>();
                 if !app.quitting.load(Ordering::SeqCst)
                     && !app.playing.load(Ordering::SeqCst)
-                    && app.settings().close_to_tray
+                    && app.settings().hide_on_close
                 {
                     api.prevent_close();
                     if let Some(w) = h.get_webview_window("main") {

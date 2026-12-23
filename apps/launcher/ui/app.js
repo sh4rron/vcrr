@@ -838,10 +838,10 @@ function renderSettings() {
   sw('sw-hdr', !!s.hdr, async on => { await saveSettings({ hdr: on }); renderSettings(); toast(t('saved')); });
   sw('sw-safer', s.safer, async on => { S.settings = await invoke('set_safer', { on }); renderSettings(); renderHome(); });
   sw('sw-intro', s.intro, async on => { await saveSettings({ intro: on }); renderSettings(); });
-  sw('sw-tray', s.close_to_tray === true, async on => { await saveSettings({ close_to_tray: on }); renderSettings(); });
+  sw('sw-tray', s.hide_on_close === true, async on => { await saveSettings({ hide_on_close: on }); renderSettings(); });
   sw('sw-rr-guides', s.rr_guides !== false, async on => { await saveSettings({ rr_guides: on }); renderSettings(); toast(t('saved')); });
   sw('sw-haze', s.heat_haze !== false, async on => { await saveSettings({ heat_haze: on }); renderSettings(); toast(t('saved')); });
-  sw('sw-ds-spk', s.ds_speaker !== false, async on => { await saveSettings({ ds_speaker: on }); renderSettings(); toast(t('saved')); });
+  sw('sw-ds-spk', s.ds_speaker === true, async on => { await saveSettings({ ds_speaker: on }); renderSettings(); toast(t('saved')); });
   seg($('seg-xess-fg'), [['off', t('st.choice.off')], ['2x', '2x'], ['3x', '3x'], ['4x', '4x']],
     s.xess_fg || 'off',
     async v => { await saveSettings({ xess_fg: v === 'off' ? '' : v }); renderSettings(); toast(t('saved')); });
