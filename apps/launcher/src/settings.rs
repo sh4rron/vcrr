@@ -63,6 +63,9 @@ pub struct Settings {
     pub cache_dir: String,
     /// The first-run setup was finished.
     pub wizard_done: bool,
+    /// The upscaler of a preset picked before 0.5.0 was looked at (`presets::moved_upscaler`):
+    /// done once, so plain DLSS chosen later stays.
+    pub upscaler_moved: bool,
     /// BLAKE3 of the `vcrr.exe` last started: another one means an update.
     pub vcrr_hash: Option<String>,
 }
@@ -91,6 +94,7 @@ impl Default for Settings {
             dlss5: false,
             cache_dir: String::new(),
             wizard_done: false,
+            upscaler_moved: false,
             vcrr_hash: None,
         }
     }
@@ -238,6 +242,7 @@ mod tests {
             std::path::PathBuf::from(r"E:\VCRR\cache")
         );
         assert!(loaded.wizard_done);
+        assert!(!loaded.upscaler_moved);
         assert_eq!(loaded.vcrr_hash.as_deref(), Some("oldhash"));
     }
 

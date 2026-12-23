@@ -261,9 +261,30 @@ impl App {
         }
         let mut s = s;
         s.preset_pending = false;
+        s.upscaler_moved = true;
         s.pending_mode.clear();
         s.pending_framegen = None;
         self.store(s).is_ok()
+    }
+
+    /// Once after an update from before 0.5.0: Ray Reconstruction for a preset that has it now
+    /// (`presets::moved_upscaler`). Waits while the title's `settings.ini` is not known.
+    fn move_upscaler(&self) {
+        let mut s = self.settings();
+        if s.upscaler_moved || s.preset_pending {
+            return;
+        }
+        if let Some(p) = presets::by_id(&s.preset) {
+            let Some(ini) = self.title_ini() else { return };
+            let now = title::get(&ini, "upscaler");
+            if let Some(new) = presets::moved_upscaler(p, self.hw.nvidia, self.hw.vram_gb, now.as_deref())
+                && title::set(&ini, "picture", &[("upscaler", new)]).is_err()
+            {
+                return;
+            }
+        }
+        s.upscaler_moved = true;
+        let _ = self.store(s);
     }
 
     /// Text that may be shown or sent, without the player's name or folders.
@@ -1266,6 +1287,7 @@ fn start_game(handle: AppHandle, app: Arc<App>) -> Res<()> {
         if app.settings().preset_pending {
             app.apply_title_lines();
         }
+        app.move_upscaler();
         app.backup_saves("play");
         for d in [app.cache_folder(), app.data_folder()] {
             let _ = std::fs::create_dir_all(d);
@@ -1600,6 +1622,7 @@ fn main() {
         presence: Mutex::new(None),
         game_end: Mutex::new(None),
     });
+    app.move_upscaler();
     {
         // Community presence (in game, Spotify): a sleeping thread until the page signs in.
         let app = Arc::clone(&app);

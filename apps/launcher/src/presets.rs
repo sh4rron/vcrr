@@ -143,6 +143,15 @@ pub fn by_id(id: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.id == id)
 }
 
+/// The upscaler a preset picked before 0.5.0 is moved to. Those presets wrote plain DLSS, and an
+/// update leaves the title's `settings.ini` alone, so Ray Reconstruction stayed off until the
+/// preset was picked again. `now` is what the title starts with; anything but that DLSS (FSR,
+/// XeSS, off, Ray Reconstruction already) was chosen and stays.
+pub fn moved_upscaler(p: &Preset, nvidia: bool, vram_gb: f64, now: Option<&str>) -> Option<&'static str> {
+    let (_, new) = title_lines(p, nvidia, vram_gb, false, None, None)[0];
+    (new == "dlss-rr" && now.is_some_and(|n| n.eq_ignore_ascii_case("dlss"))).then_some(new)
+}
+
 /// The width and height of a size of [`crate::options::RESOLUTIONS`].
 fn parts(size: &str) -> (u32, u32) {
     let (w, h) = size.split_once('x').unwrap_or_default();
@@ -444,6 +453,20 @@ mod tests {
             keys.sort_unstable();
             keys.dedup();
             assert_eq!(keys.len(), lines.len(), "{} writes a line once", p.id);
+        }
+    }
+
+    #[test]
+    fn a_preset_of_before_ray_reconstruction_gets_it_once_updated() {
+        // "laptop", "series-x-4k" and "ps5-pro" are names 0.4.3 saved, all with plain DLSS.
+        for (id, small, big) in [("laptop", None, Some("dlss-rr")), ("series-x-4k", None, Some("dlss-rr")), ("ps5-pro", Some("dlss-rr"), Some("dlss-rr")), ("low", None, None)] {
+            let p = by_id(id).unwrap();
+            assert_eq!(moved_upscaler(p, true, 6.0, Some("dlss")), small, "{id}");
+            assert_eq!(moved_upscaler(p, true, 8.0, Some("dlss")), big, "{id}");
+            assert_eq!(moved_upscaler(p, false, 16.0, Some("dlss")), None, "{id}");
+            for chosen in [None, Some("default"), Some("fsr"), Some("xess"), Some("off"), Some("dlss-rr")] {
+                assert_eq!(moved_upscaler(p, true, 8.0, chosen), None, "{id} {chosen:?}");
+            }
         }
     }
 }
