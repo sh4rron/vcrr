@@ -30,8 +30,9 @@ pub struct Settings {
     pub intro: bool,
     /// Crash Guard's safer settings are on (Series S and textures a level down).
     pub safer: bool,
-    /// Closing the launcher hides it to the Windows system tray so chat notifications still arrive.
-    #[serde(default = "default_true")]
+    /// Closing the launcher hides it to the Windows system tray so chat notifications still arrive; off unless
+    /// asked for.
+    #[serde(default)]
     pub close_to_tray: bool,
     /// Enable HDR output (`VCRR_HDR=1`; also activates live RenoDX/RenoDRT controls in F10).
     pub hdr: bool,
@@ -71,7 +72,7 @@ impl Default for Settings {
             display_mode: String::new(),
             intro: false,
             safer: false,
-            close_to_tray: true,
+            close_to_tray: false,
             hdr: false,
             owned_ids: String::new(),
             heat_haze: true,
@@ -210,7 +211,8 @@ mod tests {
         assert_eq!(loaded.language, "id");
         assert_eq!(loaded.console_arg(), "series-x");
         assert_eq!(loaded.display_mode_arg(), "borderless");
-        assert!(loaded.close_to_tray);
+        // The close button closes the launcher unless the tray is asked for.
+        assert!(!loaded.close_to_tray);
         assert!(!loaded.hdr);
         assert_eq!(loaded.owned_ids_arg(), None);
         assert!(loaded.heat_haze);
