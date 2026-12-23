@@ -266,7 +266,7 @@
     "setting.first_person.label": "Ego-Perspektive",
     "setting.frame_generation.about": "Zwischenbilder pro Titelframe: eins bis drei (2x bis 4x; FSR erzeugt eins). Benötigt DLSS oder FSR.",
     "setting.frame_generation.label": "Frame-Generierung",
-    "setting.frame_generator.about": "Erzeuger für Zwischenbilder: NVIDIA DLSS oder AMD FSR. Beide funktionieren mit jedem Upscaler.",
+    "setting.frame_generator.about": "Erzeuger für Zwischenbilder: NVIDIA DLSS oder AMD FSR. Beide funktionieren mit jedem Upscaler. Intel XeSS läuft auf jeder Karte (2x; 3x und 4x auf Intel Arc) und gilt ab dem nächsten Start.",
     "setting.frame_generator.label": "Frame-Generator",
     "setting.frame_rate.about": "Angestrebte Bilder pro Sekunde: setzt das Frame-Intervall und den kleinsten Spielzeitschritt.",
     "setting.frame_rate.label": "FPS-Limit",

@@ -338,6 +338,7 @@ STRINGS.fr = {
   'q.be.streamline.d': "Streamline : la méthode de NVIDIA, par défaut. Les trois génèrent autant d’images ; seul le rythme change.",
   'q.be.slproxy.d': "Streamline+ : Streamline avec trois tampons au lieu de deux. Rythme parfois plus régulier, pour un peu plus de latence et de mémoire vidéo.",
   'q.be.ngx.d': "VCRR : la voie propre à VCRR vers la génération d’images de NVIDIA, sans Streamline. À essayer si les autres saccadent.",
+  'q.be.xess.d': "Intel XeSS : la génération d’images d’Intel. Fonctionne sur toute carte DirectX 12, 2x (3x et 4x sur Intel Arc, dans F10).",
   'q.on': "Oui",
   'q.d5': "DLSS 5",
   'q.d5.add': "Ajouter le fichier",

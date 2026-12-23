@@ -91,9 +91,9 @@ impl Opt {
             }
             When::Now
                 if self.def.target == Target::FrameGenerator
-                    && (is_slproxy_pick(self.def, self.wanted) || is_slproxy_pick(self.def, self.running)) =>
+                    && (is_start_pick(self.def, self.wanted) || is_start_pick(self.def, self.running)) =>
             {
-                When::Start("Slproxy hooks Streamline before the host device is made")
+                When::Start("this generator brings its own swap chain, made with the host device")
             }
             When::Now | When::Reset if TESSELLATION.contains(&self.def.key) => {
                 When::Start("tessellation changes require a restart to avoid geometry corruption")
@@ -619,6 +619,7 @@ pub fn env_value(s: &Setting, text: &str) -> Option<f64> {
             "3" => Some(3.0),
             "4" => Some(4.0),
             "5" => Some(5.0),
+            "6" if s.target == Target::FrameGenerator => Some(6.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         Target::RrPreset => match text.trim().to_ascii_lowercase().as_str() {
@@ -761,8 +762,9 @@ pub fn restarts_title(s: &Setting) -> bool {
     TESSELLATION.contains(&s.key) || s.choices.iter().any(|c| c.text == "slproxy")
 }
 
-fn is_slproxy_pick(def: &Setting, pick: Pick) -> bool {
-    pick.is_some_and(|i| def.choices.get(i).is_some_and(|c| c.text == "slproxy"))
+/// A frame generator that presents through a swap chain of its own.
+fn is_start_pick(def: &Setting, pick: Pick) -> bool {
+    pick.is_some_and(|i| def.choices.get(i).is_some_and(|c| matches!(c.text, "slproxy" | "xess")))
 }
 
 /// Startup application phase for layer options: options that decide how the host
@@ -886,6 +888,18 @@ fn ours(target: Target, value: Option<f64>) {
 fn display_choice(target: Target, text: &str) -> String {
     if target == Target::Language {
         return vcrr_core::i18n::language_name(text).unwrap_or(text).to_owned();
+    }
+    if target == Target::FrameGenerator {
+        return match text {
+            "dlss" => "NVIDIA DLSS",
+            "fsr" => "AMD FSR",
+            "mvfg" => "MVFG",
+            "ditto" => "DittoSR",
+            "slproxy" => "Slproxy (Streamline)",
+            "xess" => "Intel XeSS",
+            other => other,
+        }
+        .to_owned();
     }
     let key = match text {
         "off" => Some("menu.choice.off"),
@@ -2202,6 +2216,13 @@ mod tests {
         opt.running = slproxy;
         opt.wanted = dlss;
         assert!(matches!(opt.when(true), When::Start(_)));
+        let xess = parse(fg_def, "xess").expect("F10 offers Intel's generator");
+        assert_eq!(opt.display_text(xess), "Intel XeSS");
+        assert_eq!(parse(fg_def, "6"), Some(xess));
+        for (running, wanted) in [(dlss, xess), (xess, dlss)] {
+            (opt.running, opt.wanted) = (running, wanted);
+            assert!(matches!(opt.when(true), When::Start(_)));
+        }
     }
 
     #[test]

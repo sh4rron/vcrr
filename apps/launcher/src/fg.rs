@@ -8,6 +8,16 @@ use std::path::Path;
 /// They give the same frame count; they differ in how frames are paced and buffered.
 pub const BACKENDS: [&str; 3] = ["streamline", "slproxy", "ngx"];
 
+/// Intel's generator among the ways: `frame_generator = xess`, on any card. Intel gives 2x off its own cards.
+pub const XESS: &str = "xess";
+
+/// The ways Home offers for a card: NVIDIA's three where DLSS generates, else AMD FSR; and Intel XeSS.
+pub fn ways(dlss: bool) -> Vec<&'static str> {
+    let mut ways = if dlss { BACKENDS.to_vec() } else { vec!["fsr"] };
+    ways.push(XESS);
+    ways
+}
+
 /// The frame counts that run on this card. RTX 40 and 50 cards run DLSS frame generation up
 /// to 4x (RTX 40 via the built-in unlocker). Older NVIDIA, AMD and Intel cards get AMD FSR 3.1
 /// frame generation (2x).
@@ -67,6 +77,17 @@ mod tests {
         assert!(needs_unlocker(Some(4), "3x") && needs_unlocker(Some(4), "4x"));
         assert!(!needs_unlocker(Some(4), "2x") && !needs_unlocker(Some(5), "4x") && !needs_unlocker(None, "3x"));
         assert_eq!(counts(false, None), ["off", "2x"]);
+    }
+
+    #[test]
+    fn intels_generator_is_offered_on_every_card() {
+        assert_eq!(ways(true), ["streamline", "slproxy", "ngx", "xess"]);
+        assert_eq!(ways(false), ["fsr", "xess"]);
+        // The game takes it by the same name.
+        let taken = vcrr_game::settings::SETTINGS.iter().find(|s| s.key == "frame_generator").unwrap();
+        for way in [XESS, "dlss", "fsr"] {
+            assert!(taken.choices.iter().any(|c| c.text == way), "{way}");
+        }
     }
 
     #[test]

@@ -266,7 +266,7 @@
     "setting.first_person.label": "Vue à la première personne",
     "setting.frame_generation.about": "Images générées entre chaque image du titre : 1 à 3 (2x à 4x ; FSR en génère 1). Nécessite DLSS ou FSR.",
     "setting.frame_generation.label": "Génération d'images",
-    "setting.frame_generator.about": "Générateur d'images intermédiaires : NVIDIA DLSS ou AMD FSR. Compatible avec les deux upscalers.",
+    "setting.frame_generator.about": "Générateur d'images intermédiaires : NVIDIA DLSS ou AMD FSR. Compatible avec les deux upscalers. Intel XeSS fonctionne sur toute carte (2x ; 3x et 4x sur Intel Arc), dès le prochain démarrage.",
     "setting.frame_generator.label": "Générateur d'images",
     "setting.frame_rate.about": "Images par seconde visées : définit l'intervalle d'image et le pas minimal de l'horloge du jeu.",
     "setting.frame_rate.label": "Limite d'IPS",

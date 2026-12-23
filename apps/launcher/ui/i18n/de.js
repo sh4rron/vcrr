@@ -338,6 +338,7 @@ STRINGS.de = {
   'q.be.streamline.d': "Streamline: NVIDIAs eigener Weg, der Standard. Alle drei erzeugen gleich viele Bilder; sie unterscheiden sich im Pacing.",
   'q.be.slproxy.d': "Streamline+: Streamline mit drei statt zwei Backbuffern. Kann gleichmäßiger takten, bei etwas mehr Latenz und Videospeicher.",
   'q.be.ngx.d': "VCRR: VCRRs eigener Weg zu NVIDIAs Frame Generation, ohne Streamline. Probier es, wenn die anderen ruckeln.",
+  'q.be.xess.d': "Intel XeSS: Intels Frame Generation. Läuft auf jeder DirectX-12-Grafikkarte, 2x (3x und 4x auf Intel Arc, in F10).",
   'q.on': "An",
   'q.d5': "DLSS 5",
   'q.d5.add': "Datei hinzufügen",

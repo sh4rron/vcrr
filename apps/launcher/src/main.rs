@@ -686,14 +686,18 @@ fn get_fg(app: State<'_, Arc<App>>) -> Option<serde_json::Value> {
     let counts = fg::counts(app.hw.nvidia, rtx_gen);
     let dlss_fg = fg::uses_dlss(app.hw.nvidia, rtx_gen);
     let generator = fg::generator(app.hw.nvidia, rtx_gen);
+    let ways = fg::ways(dlss_fg);
+    let xess = title::get(&ini, "frame_generator").is_some_and(|g| g.eq_ignore_ascii_case(fg::XESS));
+    let (counts, generator) = if xess { (&["off", "2x"][..], fg::XESS) } else { (counts, generator) };
     let count = title::get(&ini, "frame_generation").filter(|c| counts.contains(&c.as_str())).unwrap_or_else(|| "off".into());
     let backend = title::get(&ini.with_file_name("menu_style.ini"), "fg_backend")
         .filter(|b| fg::BACKENDS.contains(&b.as_str()))
         .unwrap_or_else(|| "streamline".into());
+    let backend = if xess { fg::XESS.into() } else if dlss_fg { backend } else { "fsr".into() };
     Some(json!({
         "counts": counts,
         "count": count,
-        "backends": if dlss_fg { &fg::BACKENDS[..] } else { &[] },
+        "backends": ways,
         "backend": backend,
         "generator": generator,
     }))
@@ -706,10 +710,12 @@ fn set_fg(app: State<'_, Arc<App>>, count: String, backend: String) -> Res<Optio
     let rtx_gen = hw::rtx_generation(&app.hw.gpu);
     let counts = fg::counts(app.hw.nvidia, rtx_gen);
     let dlss_fg = fg::uses_dlss(app.hw.nvidia, rtx_gen);
-    let generator = fg::generator(app.hw.nvidia, rtx_gen);
-    if !counts.contains(&count.as_str()) || (dlss_fg && !fg::BACKENDS.contains(&backend.as_str())) {
+    if !counts.contains(&count.as_str()) || !fg::ways(dlss_fg).contains(&backend.as_str()) {
         return Err("bad-option".into());
     }
+    let xess = backend == fg::XESS;
+    let generator = if xess { fg::XESS } else { fg::generator(app.hw.nvidia, rtx_gen) };
+    let count = if xess && count != "off" { "2x".to_string() } else { count };
     let mut lines = vec![("frame_generation", count.as_str())];
     if count != "off" {
         lines.push(("frame_generator", generator));
@@ -721,7 +727,7 @@ fn set_fg(app: State<'_, Arc<App>>, count: String, backend: String) -> Res<Optio
         title::set(&ini, "layer", &[("frame_warp", "off")]).map_err(err)?;
         reflex2_disabled = true;
     }
-    if dlss_fg {
+    if dlss_fg && !xess {
         fg::set_flat(&ini.with_file_name("menu_style.ini"), "fg_backend", &backend).map_err(err)?;
     }
     if fg::needs_unlocker(rtx_gen, &count) {

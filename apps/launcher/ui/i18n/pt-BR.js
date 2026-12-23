@@ -337,6 +337,7 @@ STRINGS['pt-BR'] = {
   'q.be.streamline.d': "Streamline: o jeito da própria NVIDIA, o padrão. Os três geram os mesmos quadros; muda o ritmo de entrega.",
   'q.be.slproxy.d': "Streamline+: Streamline com três buffers em vez de dois. Pode deixar o ritmo mais uniforme, com um pouco mais de latência e VRAM.",
   'q.be.ngx.d': "VCRR: o caminho próprio do VCRR para a geração de quadros da NVIDIA, sem Streamline. Teste se os outros travarem.",
+  'q.be.xess.d': "Intel XeSS: a geração de quadros da Intel. Funciona em qualquer placa DirectX 12, 2x (3x e 4x na Intel Arc, no F10).",
   'q.on': "Ligado",
   'q.d5': "DLSS 5",
   'q.d5.add': "Adicionar arquivo",

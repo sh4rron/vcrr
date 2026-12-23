@@ -175,7 +175,7 @@ impl Generator {
 static ASKED: AtomicU32 = AtomicU32::new(0);
 
 /// The generator last given to [`ask_generator`]: 1 DLSS, 2 FSR, 3 MVFG,
-/// 4 DittoSR, 5 Slproxy, 0 the default.
+/// 4 DittoSR, 5 Slproxy, 6 Intel XeSS ([`crate::xefg`]), 0 the default.
 static ASKED_GENERATOR: AtomicU32 = AtomicU32::new(0);
 
 /// [`prepare`]'s findings by generator: the raw hardware/driver most frames
@@ -265,17 +265,25 @@ pub fn ask(count: u32) -> u32 {
     wanted().1
 }
 
-/// Asks for a generator (1 DLSS, 2 FSR, 3 MVFG, 4 DittoSR, 5 Slproxy; `None`: the
+/// Asks for a generator (1 DLSS, 2 FSR, 3 MVFG, 4 DittoSR, 5 Slproxy, 6 XeSS; `None`: the
 /// default, DLSS where it can generate, else FSR), from any thread at any
 /// time; taken at the title's next present.
 pub fn ask_generator(which: Option<u32>) {
     ASKED_GENERATOR.store(
         match which {
-            Some(n @ (1..=5)) => n,
+            Some(n @ (1..=XESS)) => n,
             _ => 0,
         },
         Relaxed,
     );
+}
+
+const XESS: u32 = 6;
+
+/// Intel's generator owns the swap chain too: it runs when this was so as the
+/// device was made. In a run it could not start in, the default generates.
+pub(crate) fn xess_asked() -> bool {
+    ASKED_GENERATOR.load(Relaxed) == XESS && !framewarp::wanted()
 }
 
 /// Slproxy owns the swap chain and must be selected before device creation.
@@ -289,7 +297,11 @@ pub(crate) const SLPROXY_BUFFERS: u32 = 3;
 /// asked for, and which generator generates; empty while none is asked for.
 pub fn status() -> String {
     if crate::xefg::presents() {
+        if !crate::xefg::generates() {
+            return String::new();
+        }
         return match crate::xefg::status() {
+            Some((version, shown)) if crate::xefg::from_settings() => format!("Intel XeSS {version} {shown}x generates."),
             Some((version, shown)) => {
                 format!("Intel XeSS {version} {shown}x generates (chosen at startup); these entries count in a run without it.")
             }
@@ -982,7 +994,7 @@ fn carry_reset<T>(
 fn wants_inputs() -> bool {
     generated_each() != 0
         || ((crate::slfg::live() || (slproxy_asked() && crate::slproxy::ready())) && asked() != 0)
-        || crate::xefg::presents()
+        || (crate::xefg::presents() && crate::xefg::generates())
         || framewarp::wanted()
 }
 

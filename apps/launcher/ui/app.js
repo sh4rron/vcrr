@@ -705,8 +705,8 @@ async function renderQuick() {
       try {
         const res = await invoke('set_fg', { count, backend });
         S.init.title = Object.assign({}, S.init.title, {
-          frame_generation: count,
-          ...(count !== 'off' ? { frame_generator: f.generator } : {}),
+          frame_generation: res ? res.count : count,
+          ...(res && count !== 'off' ? { frame_generator: res.generator } : {}),
           ...(res && res.reflex2_disabled ? { frame_warp: false } : {}),
         });
         renderFacts();
@@ -715,9 +715,10 @@ async function renderQuick() {
       renderQuick();
     };
     seg($('q-fg'), f.counts.map(c => [c, c === 'off' ? t('q.off') : c]), f.count, c => pick(c, f.backend));
-    seg($('q-be'), f.backends.map(b => [b, t('q.be.' + b)]), f.backend, b => pick(f.count, b));
+    const maker = { fsr: 'AMD FSR', xess: 'Intel XeSS' };
+    seg($('q-be'), f.backends.map(b => [b, maker[b] || t('q.be.' + b)]), f.backend, b => pick(f.count, b));
     if (f.count !== 'off') {
-      note.push(f.backends.length ? t('q.be.' + f.backend + '.d') : t('q.fg.fsr.d'));
+      note.push(t(f.backend === 'fsr' ? 'q.fg.fsr.d' : 'q.be.' + f.backend + '.d'));
     }
   } else if (S.init.hw.nvidia) {
     note.push(t('p.nofg'));

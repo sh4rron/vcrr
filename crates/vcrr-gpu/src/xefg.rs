@@ -1,4 +1,5 @@
-//! Intel XeSS frame generation (`VCRR_XESS_FG=<2..4>`, the multiplier: 2x to 4x, within what the card offers) from
+//! Intel XeSS frame generation (`frame_generator = xess` in the settings with their multiplier, or
+//! `VCRR_XESS_FG=<2..4>`, which wins: 2x to 4x, within what the card offers; read at the start) from
 //! Intel's `libxess_fg.dll` and `libxell.dll` in `VCRR_XESS_PATH`. Unlike [`crate::dlssfg`], whose own pacer shows
 //! the frames it generates, XeSS FG is a swap chain: Intel's proxy is made in place of ours ([`swap_chain`]) and
 //! generates and paces the frames itself at each present. It needs Intel's latency library (XeLL) beside it, whose
@@ -141,15 +142,36 @@ struct Api {
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static VERSION: OnceLock<String> = OnceLock::new();
 
-/// The multiplier asked for (`VCRR_XESS_FG`: 2 to 4; anything else: off).
-fn asked() -> u32 {
+/// `VCRR_XESS_FG`'s multiplier: 2 to 4; anything else: 0.
+fn variable() -> u32 {
     static ASKED: OnceLock<u32> = OnceLock::new();
     *ASKED.get_or_init(|| std::env::var("VCRR_XESS_FG").ok().and_then(|v| v.trim().trim_end_matches(['x', 'X']).parse().ok()).filter(|n| (2..=4).contains(n)).unwrap_or(0))
 }
 
-/// XeSS frame generation is asked for in this run (the upscaler dispatch then gathers its inputs).
+/// The settings' frame generator is XeSS, as of the first question: the device and its swap chain are made for it.
+pub(crate) fn from_settings() -> bool {
+    static CHOSEN: OnceLock<bool> = OnceLock::new();
+    variable() == 0 && *CHOSEN.get_or_init(crate::dlssfg::xess_asked)
+}
+
+/// XeSS frame generation is asked for in this run, by the variable or the settings.
 pub(crate) fn on() -> bool {
-    asked() > 0
+    variable() > 0 || from_settings()
+}
+
+/// The multiplier asked for: the variable's, else the settings' (2x while they have generation off, so that turning it
+/// on in the menu finds a swap chain that can).
+fn asked() -> u32 {
+    if from_settings() { multiplier(crate::dlssfg::asked_count()) } else { variable() }
+}
+
+fn multiplier(generated: u32) -> u32 {
+    (generated + 1).clamp(2, 4)
+}
+
+/// Whether frames are to be generated now: chosen in the settings, the menu turns them off and on.
+pub(crate) fn generates() -> bool {
+    variable() > 0 || (from_settings() && crate::dlssfg::asked_count() > 0)
 }
 
 /// Intel's swap chain presents in this run (made at the swap chain's creation). Read without [`RUNNING`]'s lock: the
@@ -428,16 +450,17 @@ pub(crate) fn swap_chain(
     let mut props = Properties::default();
     // SAFETY: a made context and room for the answer.
     unsafe { (api.properties)(fg, &mut props) };
-    let interpolated = (asked() - 1).min(props.max_supported_interpolations.max(1));
+    let asked = asked();
+    let interpolated = (asked - 1).min(props.max_supported_interpolations.max(1));
     let most = props.max_supported_interpolations.saturating_add(1);
     let actual = interpolated.saturating_add(1);
-    if asked() > most {
+    if asked > most {
         CAPPED_TO.store(actual, Relaxed);
         tracing::warn!(
-            asked = asked(),
+            asked,
             most,
             "XeSS frame generation: requested {}x, but Intel libxess_fg caps non-Intel GPUs at {}x (3x/4x require Intel Arc); running at {}x",
-            asked(),
+            asked,
             most,
             actual,
         );
@@ -456,7 +479,7 @@ pub(crate) fn swap_chain(
     };
     tracing::info!(
         version = VERSION.get().map_or("?", String::as_str),
-        asked = asked(),
+        asked,
         most = props.max_supported_interpolations.saturating_add(1),
         multiplier = interpolated.saturating_add(1),
         "XeSS frame generation: its swap chain presents"
@@ -505,7 +528,7 @@ pub(crate) fn tag(
         }
     }
     r.tagged = false;
-    let Some(input) = crate::dlssfg::take_for_xefg() else {
+    let Some(input) = crate::dlssfg::take_for_xefg().filter(|_| generates()) else {
         r.meter.untagged += 1;
         set_enabled(api, r, false);
         return None;
@@ -638,5 +661,13 @@ pub(crate) fn after_present() {
             tracing::info!(shown = status.frames_presented, "XeSS frame generation: generating");
         }
         SHOWN_EACH.store(status.frames_presented, Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_settings_multiplier_stays_within_intels() {
+        assert_eq!([0, 1, 2, 3, 5].map(super::multiplier), [2, 2, 3, 4, 4]);
     }
 }

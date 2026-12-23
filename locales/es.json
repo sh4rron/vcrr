@@ -264,7 +264,7 @@
     "setting.first_person.label": "Vista en primera persona",
     "setting.frame_generation.about": "Genera de uno a cinco fotogramas adicionales por cada fotograma del juego (de 2× a 6×). FSR y DittoSR solo generan uno (2×). Requiere DLSS, FSR o DittoSR como escalador.",
     "setting.frame_generation.label": "Generación de fotogramas",
-    "setting.frame_generator.about": "Elige DLSS de NVIDIA, FSR de AMD, MVFG de VCRR (hasta 6× en cualquier GPU) o DittoSR (con frame_gen=1 en su archivo .ini). Puedes combinar cualquier generador con cualquier escalador compatible.",
+    "setting.frame_generator.about": "Elige DLSS de NVIDIA, FSR de AMD, MVFG de VCRR (hasta 6× en cualquier GPU) o DittoSR (con frame_gen=1 en su archivo .ini). Puedes combinar cualquier generador con cualquier escalador compatible. Intel XeSS funciona en cualquier GPU (2×; 3× y 4× en Intel Arc) y se aplica en el próximo inicio.",
     "setting.frame_generator.label": "Generador de fotogramas",
     "setting.frame_rate.about": "Fotogramas por segundo que busca el juego: el intervalo que pide y el paso mínimo de su reloj.",
     "setting.frame_rate.label": "Límite de fotogramas",

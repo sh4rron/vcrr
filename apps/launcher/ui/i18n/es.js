@@ -349,6 +349,7 @@ STRINGS.es = {
   'q.be.streamline.d': "Streamline: el método de NVIDIA, el predeterminado. Los tres generan los mismos fotogramas; cambia cómo se reparten.",
   'q.be.slproxy.d': "Streamline+: Streamline con tres búferes en vez de dos. Puede repartir los fotogramas de forma más uniforme, con algo más de latencia y VRAM.",
   'q.be.ngx.d': "VCRR: la vía propia de VCRR hacia la generación de fotogramas de NVIDIA, sin Streamline. Pruébala si las otras dan tirones.",
+  'q.be.xess.d': "Intel XeSS: la generación de fotogramas de Intel. Funciona en cualquier tarjeta DirectX 12, 2x (3x y 4x en Intel Arc, en F10).",
   'q.on': "Sí",
   'q.d5': "DLSS 5",
   'q.d5.add': "Añadir archivo",

@@ -263,7 +263,7 @@
     "setting.first_person.label": "Birinci şahıs görünümü",
     "setting.frame_generation.about": "Oyun kareleri arasına eklenen kare sayısı: her kare için 1 ila 5 (2x–6x; FSR ve DittoSR 1 kare üretir). DLSS, FSR veya DittoSR ölçekleme gerekir.",
     "setting.frame_generation.label": "Kare üretimi",
-    "setting.frame_generator.about": "Oyun kareleri arasına ara kare üreten yöntem: NVIDIA DLSS kare üretimi, AMD FSR, katmanın kendi üreteci MVFG (her kartta 6x'e kadar) veya DittoSR (kendi ini dosyasındaki frame_gen=1). Hepsi her ölçekleyiciyle çalışır.",
+    "setting.frame_generator.about": "Oyun kareleri arasına ara kare üreten yöntem: NVIDIA DLSS kare üretimi, AMD FSR, katmanın kendi üreteci MVFG (her kartta 6x'e kadar) veya DittoSR (kendi ini dosyasındaki frame_gen=1). Hepsi her ölçekleyiciyle çalışır. Intel XeSS her kartta çalışır (2x; Intel Arc'ta 3x ve 4x) ve sonraki başlatmada geçerli olur.",
     "setting.frame_generator.label": "Kare üreteci",
     "setting.frame_rate.about": "Oyunun hedeflediği saniyedeki kare sayısı: kare aralığını ve saat adımını belirler.",
     "setting.frame_rate.label": "FPS sınırı",

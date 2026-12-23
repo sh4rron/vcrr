@@ -302,6 +302,7 @@ STRINGS['zh-CN'] = {
   'q.be.streamline.d': "Streamline：NVIDIA 自己的方式，默认选项。三者生成的帧数相同，区别在于帧的节奏。",
   'q.be.slproxy.d': "Streamline+：使用三个后台缓冲区而非两个的 Streamline。帧节奏可能更均匀，但延迟和显存略高。",
   'q.be.ngx.d': "VCRR：VCRR 直接调用 NVIDIA 帧生成，不经过 Streamline。其他方式卡顿时可以试试。",
+  'q.be.xess.d': "Intel XeSS：Intel 的帧生成。支持所有 DirectX 12 显卡，2x（Intel Arc 可在 F10 中选择 3x 和 4x）。",
   'q.on': "开",
   'q.d5': "DLSS 5",
   'q.d5.add': "添加文件",

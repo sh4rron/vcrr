@@ -311,6 +311,7 @@ STRINGS.ja = {
   'q.be.streamline.d': "Streamline: NVIDIA 純正の方式で既定値です。3 つとも生成枚数は同じで、違いはフレームの間隔の整え方です。",
   'q.be.slproxy.d': "Streamline+: バックバッファを 2 つではなく 3 つ使う Streamline。間隔がより均一になることがありますが、遅延と VRAM が少し増えます。",
   'q.be.ngx.d': "VCRR: Streamline を使わず、VCRR 独自に NVIDIA のフレーム生成を呼び出します。他でカクつく場合にお試しください。",
+  'q.be.xess.d': "Intel XeSS: Intel のフレーム生成。すべての DirectX 12 GPU で動作し、2x です（Intel Arc では F10 で 3x と 4x も可能）。",
   'q.on': "オン",
   'q.d5': "DLSS 5",
   'q.d5.add': "ファイルを追加",

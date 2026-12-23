@@ -550,6 +550,7 @@ STRINGS.en = {
   'q.be.streamline.d': "Streamline: NVIDIA’s own way, the default. All three make the same number of frames; they differ in how frames are paced.",
   'q.be.slproxy.d': "Streamline+: Streamline with three back buffers instead of two. Can pace frames more evenly, for a little more latency and video memory.",
   'q.be.ngx.d': "VCRR: VCRR’s own path to NVIDIA’s frame generation, without Streamline. Try it if the others stutter.",
+  'q.be.xess.d': "Intel XeSS: Intel’s frame generation. Runs on any DirectX 12 graphics card, 2x (3x and 4x on Intel Arc, in F10).",
   'q.on': "On",
   'q.d5': "DLSS 5",
   'q.d5.add': "Add file",

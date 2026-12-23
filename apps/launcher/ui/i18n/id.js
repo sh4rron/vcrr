@@ -531,6 +531,7 @@ STRINGS.id = {
   'q.be.streamline.d': "Streamline: cara NVIDIA sendiri, bawaan. Ketiganya membuat jumlah frame yang sama; bedanya di cara frame diatur.",
   'q.be.slproxy.d': "Streamline+: Streamline dengan tiga back buffer, bukan dua. Bisa membuat jeda frame lebih rata, dengan latensi dan VRAM sedikit lebih tinggi.",
   'q.be.ngx.d': "VCRR: jalur VCRR sendiri ke frame generation NVIDIA, tanpa Streamline. Coba kalau yang lain patah-patah.",
+  'q.be.xess.d': "Intel XeSS: frame generation buatan Intel. Jalan di semua kartu grafis DirectX 12, 2x (3x dan 4x di Intel Arc, lewat F10).",
   'q.on': "Nyala",
   'q.d5': "DLSS 5",
   'q.d5.add': "Tambah file",
