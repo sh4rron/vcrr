@@ -482,7 +482,7 @@ STRINGS.ru = {
   'a.cache.pick': 'Изменить',
   'a.cache.reset': 'Сбросить',
   'wn.050.rrguides': 'Улучшен конвейер подсказок DLSS Ray Reconstruction: зеркальные векторы движения, временная маска отклика, HDR-маска свечения и автоматическое освобождение VRAM неиспользуемого DLSS SR (экономия ~150-300 МБ).',
-  'wn.050.xessfg': 'Intel XeSS 3.0.2 Frame Generation (libxess_fg.dll и libxell.dll) теперь в комплекте, с переключателем 2x/3x/4x в настройках.',
+  'wn.050.xessfg': 'Intel XeSS 3.0.2 Frame Generation (libxess_fg.dll и libxell.dll) теперь в комплекте, с переключателем 2x/3x/4x в настройках. 3x, 4x: Intel Arc.',
   'wn.050.toggles': 'Новые настройки: Марево (VCRR_HEAT_HAZE), Динамик DualSense (VCRR_DS_SPEAKER), Ядра CPU (VCRR_CORES), Подсказки RR и выбор папки кэша.',
   'wn.050.vram': 'Исправлен рост VRAM в долгих сессиях на GPU от 4 до 16 ГБ: 5 пулов D3D12MA по размерам, уплотнение кучи текстур для карт 12 и 16 ГБ и упреждающая очистка до переполнения WDDM или предупреждений Streamline.',
   'wn.050.amd': 'Стабильность AMD Radeon: постоянный список сбойных шейдеров для каждой версии драйвера (faulted-pipelines.txt) и опция VCRR_ALIAS_TILED.',

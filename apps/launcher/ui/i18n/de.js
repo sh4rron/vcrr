@@ -482,7 +482,7 @@ STRINGS.de = {
   'a.cache.pick': '\u00c4ndern',
   'a.cache.reset': 'Zur\u00fccksetzen',
   'wn.050.rrguides': 'Verbesserte DLSS-Ray-Reconstruction-Pipeline: spiegelnde Bewegungsvektoren, zeitliche Reaktionsmaske, HDR-Emissionsmaske und automatische Freigabe von inaktivem DLSS-SR-VRAM (~150 bis 300 MB gespart).',
-  'wn.050.xessfg': 'Intel XeSS 3.0.2 Frame Generation (libxess_fg.dll und libxell.dll) integriert mit direktem 2x/3x/4x-Schalter in den Einstellungen.',
+  'wn.050.xessfg': 'Intel XeSS 3.0.2 Frame Generation (libxess_fg.dll und libxell.dll) integriert mit direktem 2x/3x/4x-Schalter in den Einstellungen. 3x, 4x: Intel Arc.',
   'wn.050.toggles': 'Neue Schalter in den Einstellungen: Hitzeflimmern (VCRR_HEAT_HAZE), DualSense-Lautsprecher (VCRR_DS_SPEAKER), CPU-Kernzuweisung (VCRR_CORES), RR-Hilfsdaten und eigener Cache-Ordner.',
   'wn.050.vram': 'Langzeit-VRAM-Anstieg auf 4- bis 16-GB-GPUs behoben: 5 gr\u00f6\u00dfengetrennte D3D12MA-Pools, Textur-Heap-Kompaktierung f\u00fcr 12- und 16-GB-Karten und proaktives Trimmen vor WDDM-Spill oder Streamline-VRAM-Warnungen.',
   'wn.050.amd': 'AMD-Radeon-Stabilit\u00e4t: dauerhafte treiberabh\u00e4ngige Ausschlussliste (faulted-pipelines.txt) f\u00fcr fehlerhafte Shader sowie optionales VCRR_ALIAS_TILED.',

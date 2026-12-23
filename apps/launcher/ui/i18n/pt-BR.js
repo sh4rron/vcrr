@@ -481,7 +481,7 @@ STRINGS['pt-BR'] = {
   'a.cache.pick': 'Alterar',
   'a.cache.reset': 'Redefinir',
   'wn.050.rrguides': 'Pipeline de guias DLSS Ray Reconstruction aprimorado: vetores especulares, m\u00e1scara de responsividade temporal, m\u00e1scara emissiva HDR e libera\u00e7\u00e3o autom\u00e1tica de VRAM do DLSS SR ocioso (~150 a 300 MB economizados).',
-  'wn.050.xessfg': 'Intel XeSS 3.0.2 Frame Generation (libxess_fg.dll e libxell.dll) inclu\u00eddo com seletor direto 2x/3x/4x nas Configura\u00e7\u00f5es.',
+  'wn.050.xessfg': 'Intel XeSS 3.0.2 Frame Generation (libxess_fg.dll e libxell.dll) inclu\u00eddo com seletor direto 2x/3x/4x nas Configura\u00e7\u00f5es. 3x, 4x: Intel Arc.',
   'wn.050.toggles': 'Novas op\u00e7\u00f5es nas Configura\u00e7\u00f5es: Calor distante (VCRR_HEAT_HAZE), Alto-falante DualSense (VCRR_DS_SPEAKER), N\u00facleos CPU (VCRR_CORES), Guias RR e seletor de pasta de cache.',
   'wn.050.vram': 'Corrigido o aumento gradual de VRAM em sess\u00f5es longas em GPUs de 4 a 16 GB: 5 pools D3D12MA por tamanho, compacta\u00e7\u00e3o de heaps para placas de 12 e 16 GB e limpeza proativa antes de avisos do Streamline.',
   'wn.050.amd': 'Estabilidade AMD Radeon: lista persistente por vers\u00e3o do driver (faulted-pipelines.txt) para evitar recompilar shaders com falha e op\u00e7\u00e3o VCRR_ALIAS_TILED.',

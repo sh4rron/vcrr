@@ -455,7 +455,7 @@ STRINGS.ja = {
   'a.cache.pick': '変更',
   'a.cache.reset': 'リセット',
   'wn.050.rrguides': 'DLSS レイ再構成ガイドを強化：鏡面モーションベクター、時間応答マスク、HDR 発光マスクを追加し、使われていない DLSS SR の VRAM を自動解放（約 150 から 300 MB 節約）。',
-  'wn.050.xessfg': 'Intel XeSS 3.0.2 フレーム生成（libxess_fg.dll と libxell.dll）を同梱し、設定から 2x/3x/4x を直接選べるようにしました。',
+  'wn.050.xessfg': 'Intel XeSS 3.0.2 フレーム生成（libxess_fg.dll と libxell.dll）を同梱し、設定から 2x/3x/4x を直接選べるようにしました。 3x, 4x: Intel Arc.',
   'wn.050.toggles': '設定に追加：遠景の陽炎（VCRR_HEAT_HAZE）、DualSense スピーカー（VCRR_DS_SPEAKER）、CPU コア割り当て（VCRR_CORES）、レイ再構成ガイド、キャッシュフォルダーの変更。',
   'wn.050.vram': '4 から 16 GB の GPU で長時間プレイ時に VRAM が増え続ける問題を修正：サイズ別 5 つの D3D12MA プール、12 と 16 GB カードのテクスチャヒープ圧縮、WDDM あふれや Streamline の VRAM 警告前の先回り解放。',
   'wn.050.amd': 'AMD Radeon の安定性：ドライバーごとに失敗したシェーダーの除外リスト（faulted-pipelines.txt）を保存して再コンパイルを防止。VCRR_ALIAS_TILED オプションも追加。',

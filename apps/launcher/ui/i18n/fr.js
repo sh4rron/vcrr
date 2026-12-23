@@ -482,7 +482,7 @@ STRINGS.fr = {
   'a.cache.pick': 'Modifier',
   'a.cache.reset': 'Réinitialiser',
   'wn.050.rrguides': 'Pipeline de guides DLSS Ray Reconstruction amélioré : vecteurs spéculaires, masque de réactivité temporelle, masque émissif HDR et libération automatique de la VRAM du DLSS SR inactif (~150 à 300 Mo économisés).',
-  'wn.050.xessfg': 'Intel XeSS 3.0.2 Frame Generation (libxess_fg.dll et libxell.dll) inclus avec un sélecteur direct 2x/3x/4x dans les Réglages.',
+  'wn.050.xessfg': 'Intel XeSS 3.0.2 Frame Generation (libxess_fg.dll et libxell.dll) inclus avec un sélecteur direct 2x/3x/4x dans les Réglages. 3x, 4x: Intel Arc.',
   'wn.050.toggles': 'Nouveaux réglages : Brume de chaleur (VCRR_HEAT_HAZE), Haut-parleur DualSense (VCRR_DS_SPEAKER), Cœurs CPU (VCRR_CORES), Guides RR et choix du dossier de cache.',
   'wn.050.vram': 'Corrigé la hausse de VRAM lors des longues sessions sur GPU de 4 à 16 Go : 5 pools D3D12MA par taille, compactage des heaps pour les cartes 12 et 16 Go et réduction proactive avant débordement WDDM ou alertes Streamline.',
   'wn.050.amd': 'Stabilité AMD Radeon : liste persistante par version de pilote (faulted-pipelines.txt) pour ne plus recompiler les shaders fautifs, plus l’option VCRR_ALIAS_TILED.',

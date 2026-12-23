@@ -294,6 +294,16 @@ pub fn slproxy_asked() -> bool {
 
 pub(crate) const SLPROXY_BUFFERS: u32 = 3;
 
+/// XeSS's line in the settings menu. `capped` is what was asked for and what Intel allows on this card, where that is
+/// less: the menu's own multiplier goes on showing what was asked for.
+fn xess_status(version: &str, shown: u32, capped: Option<(u32, u32)>) -> String {
+    let mut said = format!("Intel XeSS {version} {shown}x generates.");
+    if let Some((asked, most)) = capped {
+        said.push_str(&format!(" {asked}x is not possible with it on this card: Intel allows {most}x here, more only on Intel Arc. For {asked}x pick NVIDIA DLSS or MVFG as the frame generator."));
+    }
+    said
+}
+
 /// For the settings menu: how frame generation stands against what was
 /// asked for, and which generator generates; empty while none is asked for.
 pub fn status() -> String {
@@ -302,7 +312,7 @@ pub fn status() -> String {
             return String::new();
         }
         return match crate::xefg::status() {
-            Some((version, shown)) if crate::xefg::from_settings() => format!("Intel XeSS {version} {shown}x generates."),
+            Some((version, shown)) if crate::xefg::from_settings() => xess_status(&version, shown, crate::xefg::capped()),
             None if crate::xefg::from_settings() => "Intel XeSS frame generation is on, waiting for the upscaler's frames.".to_owned(),
             Some((version, shown)) => {
                 format!("Intel XeSS {version} {shown}x generates (chosen at startup); these entries count in a run without it.")
@@ -739,7 +749,16 @@ fn dlssg_version() -> String {
 
 #[cfg(test)]
 mod dlssg_version_tests {
-    use super::{count_note, dlssg_version, dlssg_version_said, file_version, models_place};
+    use super::{count_note, dlssg_version, dlssg_version_said, file_version, models_place, xess_status};
+
+    /// The menu goes on showing 3x while Intel gives 2x: its line has to say so, and what gives 3x.
+    #[test]
+    fn the_menu_says_when_intel_gives_less_than_was_asked_for() {
+        assert_eq!(xess_status("1.3.1", 2, None), "Intel XeSS 1.3.1 2x generates.");
+        let said = xess_status("1.3.1", 2, Some((3, 2)));
+        assert!(said.starts_with("Intel XeSS 1.3.1 2x generates. 3x is not possible"), "{said}");
+        assert!(said.contains("Intel allows 2x here") && said.contains("For 3x pick NVIDIA DLSS"), "{said}");
+    }
 
     /// A `VS_FIXEDFILEINFO` up to its file version.
     fn fixed(structure: u32, version: [u16; 4]) -> Vec<u8> {

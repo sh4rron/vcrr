@@ -670,7 +670,7 @@ STRINGS.id = {
   'a.cache.pick': 'Ubah',
   'a.cache.reset': 'Reset',
   'wn.050.rrguides': 'Pipeline panduan DLSS Ray Reconstruction ditingkatkan: tambah specular motion vector, temporal responsivity mask, masker HDR emisif, dan pembersihan VRAM DLSS SR idle otomatis (hemat ~150 hingga 300 MB).',
-  'wn.050.xessfg': 'Intel XeSS 3.0.2 Frame Generation (libxess_fg.dll dan libxell.dll) kini dibundel langsung dengan tombol 2x/3x/4x di Pengaturan Launcher.',
+  'wn.050.xessfg': 'Intel XeSS 3.0.2 Frame Generation (libxess_fg.dll dan libxell.dll) kini dibundel langsung dengan tombol 2x/3x/4x di Pengaturan Launcher. 3x dan 4x butuh kartu Intel Arc.',
   'wn.050.toggles': 'Menambahkan tombol Heat Haze (VCRR_HEAT_HAZE, tanpa rebuild shader di default), Speaker DualSense (VCRR_DS_SPEAKER), Penempatan Core CPU (VCRR_CORES), Panduan Ray Reconstruction, dan pilihan Folder Cache di Pengaturan Launcher.',
   'wn.050.vram': 'Perbaikan kebocoran/pembengkakan VRAM sesi panjang di GPU 4 hingga 16 GB: upgrade ke 5 pool tekstur D3D12MA terpisah per ukuran, aktifkan kompaksi heap tekstur untuk GPU 12 dan 16 GB, pemangkasan proaktif sebelum WDDM spill atau peringatan Streamline out-of-VRAM, dan segregasi heap 10 hingga 16 GB.',
   'wn.050.amd': 'Stabilitas AMD Radeon: daftar lewati shader fault permanen per versi driver (faulted-pipelines.txt) agar shader bermasalah tidak dikompilasi ulang, ditambah opsi alias pool bertingkat (VCRR_ALIAS_TILED).',

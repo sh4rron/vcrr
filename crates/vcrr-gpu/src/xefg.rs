@@ -231,8 +231,7 @@ pub(crate) fn status() -> Option<(String, u32)> {
 }
 
 /// If XeSS FG was clamped below the requested multiplier (Intel caps non-Intel
-/// GPUs at 2x), returns `(requested, active)`.
-#[allow(dead_code)]
+/// GPUs at 2x), returns `(requested, active)`: for the F10 menu.
 pub(crate) fn capped() -> Option<(u32, u32)> {
     let cap = CAPPED_TO.load(Relaxed);
     (cap > 0 && asked() > cap).then(|| (asked(), cap))

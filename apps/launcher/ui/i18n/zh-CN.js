@@ -446,7 +446,7 @@ STRINGS['zh-CN'] = {
   'a.cache.pick': '更改',
   'a.cache.reset': '重置',
   'wn.050.rrguides': '升级 DLSS 光线重建引导管线：新增镜面运动矢量、时间响应遮罩、HDR 自发光遮罩，并自动释放闲置 DLSS SR 显存（节省约 150 至 300 MB）。',
-  'wn.050.xessfg': '内置 Intel XeSS 3.0.2 帧生成（libxess_fg.dll 与 libxell.dll），可在设置中直接选择 2x/3x/4x。',
+  'wn.050.xessfg': '内置 Intel XeSS 3.0.2 帧生成（libxess_fg.dll 与 libxell.dll），可在设置中直接选择 2x/3x/4x。 3x, 4x: Intel Arc.',
   'wn.050.toggles': '设置中新增：远处热浪（VCRR_HEAT_HAZE）、DualSense 扬声器（VCRR_DS_SPEAKER）、CPU 核心分配（VCRR_CORES）、光线重建引导和自定义缓存文件夹。',
   'wn.050.vram': '修复 4 至 16 GB 显卡长时间游玩显存持续上涨：5 个按大小分离的 D3D12MA 纹理池，为 12 与 16 GB 显卡启用纹理堆压缩，并在 WDDM 溢出或 Streamline 显存警告前主动清理。',
   'wn.050.amd': 'AMD Radeon 稳定性：按驱动版本保存故障着色器跳过列表（faulted-pipelines.txt），不再反复编译，另加可选 VCRR_ALIAS_TILED。',

@@ -689,7 +689,7 @@ STRINGS.en = {
   'a.cache.pick': 'Change',
   'a.cache.reset': 'Reset',
   'wn.050.rrguides': 'Upgraded DLSS Ray Reconstruction guide pipeline: added specular motion vectors, temporal responsivity masks, HDR emissive reactive masks, and automatic idle DLSS SR VRAM cleanup (~150 to 300 MB saved).',
-  'wn.050.xessfg': 'Bundled Intel XeSS 3.0.2 Frame Generation (libxess_fg.dll and libxell.dll) with a direct 2x/3x/4x toggle in Launcher Settings.',
+  'wn.050.xessfg': 'Bundled Intel XeSS 3.0.2 Frame Generation (libxess_fg.dll and libxell.dll) with a direct 2x/3x/4x toggle in Launcher Settings. 3x and 4x need an Intel Arc card.',
   'wn.050.toggles': 'Added Distant Heat Haze (VCRR_HEAT_HAZE, zero shader rebuilds at default), DualSense Controller Speaker (VCRR_DS_SPEAKER), CPU Core Placement (VCRR_CORES), Ray Reconstruction Guides, and a Custom Cache Folder picker in Launcher Settings.',
   'wn.050.vram': 'Fixed long-session VRAM creep across 4 to 16 GB GPUs: upgraded to 5 size-segregated D3D12MA texture pools, enabled texture heap compaction for 12 and 16 GB cards, added proactive WDDM spill trimming before Streamline out-of-VRAM warnings, and kept 10 to 16 GB heaps cleanly segregated.',
   'wn.050.amd': 'AMD Radeon stability: added a persistent per-driver compiler fault skip-list (faulted-pipelines.txt) so faulting AMD shaders are never retried across runs, plus an opt-in tiled alias pool toggle (VCRR_ALIAS_TILED).',
