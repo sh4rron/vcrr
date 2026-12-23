@@ -132,6 +132,33 @@ pub struct AsyncQueue {
     pub event_create: usize,
 }
 
+/// Where the title makes and uses its async compute contexts: one for each
+/// recording thread, which a task has from its begin to its end.
+#[derive(Debug, Clone, Copy)]
+pub struct AsyncContexts {
+    /// The call that makes a recording thread's, in the loop that starts
+    /// the threads.
+    pub make: crate::mips::CallSite,
+    /// The masks a new context takes its number (all contexts', 16 bits) and
+    /// its queue slot (compute contexts', 8 bits) from, and where it has them.
+    pub numbers: usize,
+    pub number_at: usize,
+    pub slots: usize,
+    pub slot_at: usize,
+    /// The threads' records (one of the arrays in [`Subrender::tables`]) and
+    /// where one has its thread's graphics context.
+    pub records: usize,
+    pub graphics_at: usize,
+    /// In a context: a byte that is 1 once something was recorded since its
+    /// begin.
+    pub recorded_at: usize,
+    /// The records of a frame's tasks in the title's order, their size, and
+    /// in one a byte that is 1 once its task is done.
+    pub tasks: usize,
+    pub task: usize,
+    pub done_at: usize,
+}
+
 /// The particle manager's three arrays by worker, which lie inside the
 /// object: the object is made longer and the arrays are used at its end.
 #[derive(Debug, Clone, Copy)]
@@ -183,6 +210,7 @@ pub struct Subrender {
     pub rank_bounds: [Site; 3],
     /// `mov byte [g_rdev_async_compute_enabled_q], 1`.
     pub async_compute: Site,
+    pub async_contexts: AsyncContexts,
     pub async_queue: AsyncQueue,
     /// `mov byte [mask], 0x1F`: a bit for each recording thread's context,
     /// which takes its "queue slot" (`ctx+0x12300`) from this mask when it
@@ -245,6 +273,19 @@ pub(crate) const SUBRENDER: Subrender = Subrender {
         Site { rva: 0x4DE_B657, old: &[0x48, 0x83, 0xF8, 0x04] },
     ],
     async_compute: Site { rva: 0x19F_4F78, old: &[0xC6, 0x05, 0xDA, 0xE9, 0xF4, 0x08, 0x01] },
+    async_contexts: AsyncContexts {
+        make: CallSite { rva: 0x43C_39A3, bytes: [0xE8, 0x38, 0x50, 0x55, 0x01] },
+        numbers: 0x75E_7EB8,
+        number_at: 0x1_2190,
+        slots: 0x75E_7C15,
+        slot_at: 0x1_2300,
+        records: 0x9C3_D670,
+        graphics_at: 0x28,
+        recorded_at: 0x1_21A4,
+        tasks: 0x9C3_BE60,
+        task: 0x30,
+        done_at: 0x20,
+    },
     context_slots: Site { rva: 0x247_0CE4, old: &[0xC6, 0x05, 0x91, 0xCE, 0x16, 0x05, 0x1F] },
     track_slots: [
         Site { rva: 0x4DB_D74D, old: &[0x4D, 0x8B, 0x64, 0xFD, 0x00] },

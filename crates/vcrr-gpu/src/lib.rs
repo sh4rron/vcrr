@@ -140,6 +140,7 @@ mod primitive;
 pub mod query;
 pub mod queue;
 mod queues;
+pub use queues::compute_queue;
 mod t4;
 mod uber_dump;
 mod uber_guard;

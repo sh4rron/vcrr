@@ -36,13 +36,17 @@
 //!    done right after its last (`vcrr_loader::call_after`): the same
 //!    call, or a copy of the last element where the title makes them alike.
 //!
-//! Async compute is turned off by the title's own switch: each recording
-//! thread would have a second context for it, and the title has twelve
-//! track slots for all its contexts (the render thread's and five threads'
-//! two each are eleven).
+//! Async compute: the title gives each recording thread a second context for
+//! it, and numbers all its contexts from a mask of twelve, which many of its
+//! objects have arrays by. With eight threads three numbers are left, so the
+//! tasks that record into one share three contexts ([`async_pool`]). Without
+//! the host's (`VCRR_COMPUTE_QUEUE`) nothing would run at the same time, and
+//! async compute is turned off by the title's own switch.
 //!
 //! After the arrays are moved, a step that fails leaves the title's count
 //! at five: the moved arrays alone change nothing it does.
+
+mod async_pool;
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -1590,14 +1594,16 @@ fn boost_capped(raw: Option<&str>) -> bool {
     !matches!(raw.map(str::trim), Some("0" | "false" | "off" | "no"))
 }
 
+/// Whether the phase of the switch `name` is recorded in parts, where the
+/// environment does not say: not with async compute, whose few contexts
+/// ([`async_pool`]) parts that wait for one another could hold up.
+fn split_by_default(name: &str) -> bool {
+    vcrr_core::switch::told(name).unwrap_or_else(|| !async_pool::wanted())
+}
+
 fn lighting_split_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        !matches!(
-            std::env::var("VCRR_LIGHTING_SPLIT").ok().as_deref().map(str::trim),
-            Some("0" | "false" | "off" | "no")
-        )
-    })
+    *ON.get_or_init(|| split_by_default("VCRR_LIGHTING_SPLIT"))
 }
 
 fn lighting_split_3way_enabled() -> bool {
@@ -1636,12 +1642,7 @@ fn rt_phase_boost_enabled() -> bool {
 
 fn p11_split_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        !matches!(
-            std::env::var("VCRR_P11_SPLIT").ok().as_deref().map(str::trim),
-            Some("0" | "false" | "off" | "no")
-        )
-    })
+    *ON.get_or_init(|| split_by_default("VCRR_P11_SPLIT"))
 }
 
 fn parity_phase_id() -> u32 {
@@ -2782,6 +2783,37 @@ vcrr_p11_at_6d:
     target_63b4 = sym LIGHT_63B4_TARGET,
 );
 
+/// What tells the task of a live record from others for [`async_pool`]: its
+/// function, the title's number of it, and the part of one we split.
+fn async_key(record: usize, base: usize) -> async_pool::Key {
+    // SAFETY: a record of the title's array that is not done; `[record]` is
+    // its phase object.
+    unsafe {
+        let phase = (record as *const usize).read();
+        if phase == 0 {
+            return (0, 0, 0);
+        }
+        let function = ((phase + 0x08) as *const usize).read();
+        let number = ((phase + 0x1C) as *const u32).read();
+        let part = if phase == (&raw const PART_A2_PHASE) as usize {
+            2
+        } else if phase == (&raw const PART_B_PHASE) as usize {
+            3
+        } else if phase == (&raw const PART_C_PHASE) as usize {
+            4
+        } else if phase == (&raw const P11_B_PHASE) as usize {
+            2
+        } else if (function == base + 0x015B_4AA0 && SPLIT_ACTIVE_THIS_FRAME.load(Ordering::Acquire))
+            || (function == base + 0x0125_8AD0 && P11_SPLIT_ACTIVE_THIS_FRAME.load(Ordering::Acquire))
+        {
+            1
+        } else {
+            0
+        };
+        (function, number, part)
+    }
+}
+
 /// Replaces `0x43c430f: call 0x43c4370` in the subrender worker loop so the
 /// critical-path lighting phase (`Part A1/A2/B/C`) defers the ~3 ms
 /// once-per-frame `heap_buffers` sweep, runs at `TIME_CRITICAL`, tracks split
@@ -2923,7 +2955,7 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
 
     // SAFETY: `base + 0x43c4370` is `subrender_exec_task`.
     let exec: extern "system" fn(usize, usize, usize) -> u64 = unsafe { std::mem::transmute(base + 0x43C_4370) };
-    let res = exec(task, gctx, async_ctx);
+    let res = async_pool::with(task, |record| async_key(record, base), async_ctx, |context| exec(task, gctx, context));
 
     let dt = if t0 != 0 { light_prof_now_us().saturating_sub(t0) } else { 0 };
     if phase_log {
@@ -3374,6 +3406,14 @@ extern "system" fn async_queue(this: usize, b: usize, c: usize, d: usize) -> usi
     }
 }
 
+/// A site's bytes with its last ones replaced.
+fn with_last(site: &vcrr_game::subrender::Site, last: &[u8]) -> Vec<u8> {
+    let mut new = site.old.to_vec();
+    let at = new.len() - last.len();
+    new[at..].copy_from_slice(last);
+    new
+}
+
 /// `mov byte [rax + flag], 1` as the title has it, then the index byte:
 /// the thread's number (sil) for the build's five, an added one's from
 /// `added`, which are consecutive.
@@ -3514,7 +3554,8 @@ pub fn recording_threads(blake3_hex: &str, base: usize) {
             vcrr_hle::spin_floor::set_recorders(threads as u32, true);
             install_lpt_scheduler(s, base, threads);
             tracing::info!(
-                "recording threads: {threads} (index bytes {added:?} for the added ones), {replayed} setters reach each; async compute off"
+                "recording threads: {threads} (index bytes {added:?} for the added ones), {replayed} setters reach each; async compute {}",
+                if async_pool::wanted() { "with contexts the tasks share" } else { "off" }
             );
         }
         Err(e) => {
@@ -3546,12 +3587,6 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
     let detour = |what: &str, rva: usize, hook: usize, original: &AtomicUsize| -> Result<(), String> {
         let (start, end) = ends(&[rva])?[0];
         unsafe { vcrr_loader::detour_found(start, end, hook, original) }.map_err(|e| format!("{what} at title+{rva:#x} not placed: {e}"))
-    };
-    let with_last = |site: &vcrr_game::subrender::Site, last: &[u8]| -> Vec<u8> {
-        let mut new = site.old.to_vec();
-        let at = new.len() - last.len();
-        new[at..].copy_from_slice(last);
-        new
     };
 
     // 3. The setters.
@@ -3629,7 +3664,14 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
         .map_err(|e| format!("the state record's clearing at title+{:#x} not replaced: {e}", s.track_made.rva))?;
     patch("the contexts' slot mask", s.context_slots.rva, s.context_slots.old, &with_last(&s.context_slots, &[((1u32 << threads) - 1) as u8]))?;
     detour("frame_run_render_phases", s.run_phases, run_phases as *const () as usize, &RUN_PHASES)?;
-    patch("async compute's switch", s.async_compute.rva, s.async_compute.old, &with_last(&s.async_compute, &[0]))?;
+    if async_pool::wanted() {
+        let make = &s.async_contexts.make;
+        async_pool::start(s, base, LIVE.get().map_or(&[], |live| &live.homes), threads)?;
+        unsafe { vcrr_loader::call_site(base + make.rva, &make.bytes, async_pool::made as *const () as usize) }
+            .map_err(|e| format!("the call that makes a compute context not replaced: {e}"))?;
+    } else {
+        patch("async compute's switch", s.async_compute.rva, s.async_compute.old, &with_last(&s.async_compute, &[0]))?;
+    }
     patch("the count", s.count.rva, s.count.old, &with_last(&s.count, &(threads as u32).to_le_bytes()))?;
     Ok(s.replay.len())
 }

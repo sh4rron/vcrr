@@ -26,28 +26,31 @@ use std::sync::{Arc, Mutex, Weak};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
-/// The kinds of allocator: for direct lists (both host queues run them,
-/// `crate::queues::COMPUTE_TYPE`) and for the copy queue's.
+/// The kinds of allocator: for direct lists (both host queues run them unless
+/// `crate::queues::compute_type` says otherwise), for the copy queue's, and
+/// for the compute queue's where that queue is one of its own type.
 pub(crate) const DIRECT: usize = 0;
 pub(crate) const COPY: usize = 1;
-const KINDS: [D3D12_COMMAND_LIST_TYPE; 2] = [D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_TYPE_COPY];
+pub(crate) const COMPUTE: usize = 2;
+const KINDS: [D3D12_COMMAND_LIST_TYPE; 3] =
+    [D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_TYPE_COPY, D3D12_COMMAND_LIST_TYPE_COMPUTE];
 
 /// One thread's reset-and-free allocators, by kind (LIFO for hot reuse, #5573).
 struct Home<T> {
-    by_kind: Mutex<[Vec<T>; 2]>,
+    by_kind: Mutex<[Vec<T>; KINDS.len()]>,
 }
 
 impl<T> Home<T> {
     fn new() -> Self {
-        Self { by_kind: Mutex::new([Vec::new(), Vec::new()]) }
+        Self { by_kind: Mutex::new([const { Vec::new() }; KINDS.len()]) }
     }
 
-    fn push(&self, kind: usize, item: T, free_counts: &[AtomicUsize; 2]) {
+    fn push(&self, kind: usize, item: T, free_counts: &[AtomicUsize; KINDS.len()]) {
         self.by_kind.lock().unwrap_or_else(|e| e.into_inner())[kind].push(item);
         free_counts[kind].fetch_add(1, Relaxed);
     }
 
-    fn pop(&self, kind: usize, free_counts: &[AtomicUsize; 2]) -> Option<T> {
+    fn pop(&self, kind: usize, free_counts: &[AtomicUsize; KINDS.len()]) -> Option<T> {
         let item = self.by_kind.lock().unwrap_or_else(|e| e.into_inner())[kind].pop();
         if item.is_some() {
             free_counts[kind].fetch_sub(1, Relaxed);
@@ -55,9 +58,9 @@ impl<T> Home<T> {
         item
     }
 
-    fn drain_all(&self, free_counts: &[AtomicUsize; 2]) -> Vec<T> {
+    fn drain_all(&self, free_counts: &[AtomicUsize; KINDS.len()]) -> Vec<T> {
         let mut by_kind = self.by_kind.lock().unwrap_or_else(|e| e.into_inner());
-        let mut drained = Vec::with_capacity(by_kind[DIRECT].len() + by_kind[COPY].len());
+        let mut drained = Vec::with_capacity(by_kind.iter().map(Vec::len).sum());
         for (kind, q) in by_kind.iter_mut().enumerate() {
             free_counts[kind].fetch_sub(q.len(), Relaxed);
             drained.append(q);
@@ -67,7 +70,7 @@ impl<T> Home<T> {
 }
 
 /// Reset allocators currently held across all threads' [`Home`] pools, by kind.
-static HOME_FREE_COUNT: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
+static HOME_FREE_COUNT: [AtomicUsize; KINDS.len()] = [const { AtomicUsize::new(0) }; KINDS.len()];
 
 /// `VCRR_ALLOCATOR_AFFINE=0` reverts to the global shared `FREE` stack instead
 /// of per-thread affine [`Home`] pools (default ON).
@@ -156,7 +159,7 @@ fn lock(pooled: &Pooled) -> std::sync::MutexGuard<'_, State> {
 }
 
 /// Allocators reset, with no list recorded from them, by kind.
-static FREE: Mutex<[Vec<Arc<Pooled>>; 2]> = Mutex::new([Vec::new(), Vec::new()]);
+static FREE: Mutex<[Vec<Arc<Pooled>>; KINDS.len()]> = Mutex::new([const { Vec::new() }; KINDS.len()]);
 
 /// `VCRR_ALLOCATOR_TRIM=0` disables 1-by-1 release of peak-spiked / excess
 /// command allocators (default ON: frees permanently inflated NVIDIA UMD
@@ -278,7 +281,7 @@ fn free(pooled: Arc<Pooled>) {
 /// A thread's allocators for the frame, by kind, and its affine free pool.
 struct Taken {
     frame: u64,
-    by_kind: [Vec<Arc<Pooled>>; 2],
+    by_kind: [Vec<Arc<Pooled>>; KINDS.len()],
     home: Option<Arc<Home<Arc<Pooled>>>>,
 }
 
@@ -316,7 +319,7 @@ impl Drop for Taken {
 
 thread_local! {
     static TAKEN: RefCell<Taken> = const {
-        RefCell::new(Taken { frame: 0, by_kind: [Vec::new(), Vec::new()], home: None })
+        RefCell::new(Taken { frame: 0, by_kind: [const { Vec::new() }; KINDS.len()], home: None })
     };
 }
 
@@ -434,6 +437,12 @@ pub(crate) fn create(kind: usize, device: &ID3D12Device) -> windows::core::Resul
     open_with(kind, |allocator| unsafe { device.CreateCommandList(0, KINDS[kind], allocator, None) })
 }
 
+/// Whether `list` is of `kind`.
+pub(crate) fn is_kind(kind: usize, list: &ID3D12GraphicsCommandList) -> bool {
+    // SAFETY: plain type query on a live list.
+    unsafe { list.GetType() == KINDS[kind] }
+}
+
 /// A new list of `kind`, closed, on no allocator ([`open`] opens it).
 pub(crate) fn closed_list(kind: usize, device: &ID3D12Device) -> windows::core::Result<ID3D12GraphicsCommandList> {
     use windows::core::Interface;
@@ -477,7 +486,7 @@ pub(crate) fn sent_untouched() {
 pub(crate) fn log(frames: f64) {
     let [used, reset, lists, skipped, recycled] = [USED, RESET, LISTS, SKIPPED, RECYCLED].map(|i| COUNTS[i].swap(0, Relaxed));
     let free = if allocator_affine_on() {
-        HOME_FREE_COUNT[DIRECT].load(Relaxed) + HOME_FREE_COUNT[COPY].load(Relaxed)
+        HOME_FREE_COUNT.iter().map(|n| n.load(Relaxed)).sum::<usize>()
     } else {
         FREE.lock().unwrap_or_else(|e| e.into_inner()).iter().map(Vec::len).sum::<usize>()
     };
@@ -578,7 +587,7 @@ mod tests {
 
     #[test]
     fn home_keeps_allocators_affine_per_thread_and_tracks_free_count() {
-        let free_counts = [AtomicUsize::new(0), AtomicUsize::new(0)];
+        let free_counts = [const { AtomicUsize::new(0) }; super::KINDS.len()];
         let heavy = Arc::new(Home::new());
         let light = Arc::new(Home::new());
 
@@ -600,7 +609,7 @@ mod tests {
 
     #[test]
     fn dropping_home_drains_buffered_items_and_invalidates_weak_return() {
-        let free_counts = [AtomicUsize::new(0), AtomicUsize::new(0)];
+        let free_counts = [const { AtomicUsize::new(0) }; super::KINDS.len()];
         let home = Arc::new(Home::new());
         let weak = Arc::downgrade(&home);
 

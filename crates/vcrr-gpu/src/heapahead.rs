@@ -84,6 +84,12 @@ fn mode() -> Mode {
         let asked = parse_mode(std::env::var("VCRR_HEAP_AHEAD").ok().as_deref());
         match asked {
             Mode::Off => Mode::Off,
+            // The pass's list goes ahead of whichever list asks first, and
+            // it is a direct one.
+            _ if crate::queues::list_kind(2) != crate::allocators::DIRECT => {
+                tracing::warn!("VCRR_HEAP_AHEAD does not go with VCRR_COMPUTE_QUEUE; disabled");
+                Mode::Off
+            }
             Mode::Order => {
                 if !crate::host::late() {
                     tracing::warn!("VCRR_HEAP_AHEAD=order needs late submissions; disabled");
@@ -139,7 +145,7 @@ pub(crate) fn made_in_order(
         crate::list::recycle(vec![list], &[]);
     }
     let began = Instant::now();
-    let made = crate::list::spare_list().map(|list| {
+    let made = crate::list::spare_list(crate::allocators::DIRECT).map(|list| {
         list.reset();
         if let Some(buffer) = host.strides_buffer() {
             list.keep(buffer);
@@ -222,7 +228,7 @@ fn make(heap: This) -> Option<Detached> {
     }
     let heap = crate::descriptor::heap(heap);
     let host = heap.host()?;
-    let list = crate::list::spare_list()?;
+    let list = crate::list::spare_list(crate::allocators::DIRECT)?;
     list.reset();
     list.first_use(ASKED);
     if let Some(buffer) = host.strides_buffer() {

@@ -64,7 +64,9 @@
 //! Settles and the title's fence waits order the queues on the CPU: what
 //! they wait for has run.
 
-use windows::Win32::Graphics::Direct3D12::{D3D12_COMMAND_LIST_TYPE, D3D12_COMMAND_LIST_TYPE_DIRECT};
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_COMMAND_LIST_TYPE, D3D12_COMMAND_LIST_TYPE_COMPUTE, D3D12_COMMAND_LIST_TYPE_DIRECT,
+};
 
 /// The host queue of the title's graphics queue, of the layer's own sends,
 /// presents and synchronous submissions.
@@ -72,18 +74,51 @@ pub(crate) const GRAPHICS: usize = 0;
 /// The host queue of the title's compute queues.
 pub(crate) const COMPUTE: usize = 1;
 
-/// The type of host queue [`COMPUTE`]. A second direct queue takes the
-/// host lists as they are made (all direct) and every resource state the
-/// layer moves textures to. A compute queue (`D3D12_COMMAND_LIST_TYPE_COMPUTE`)
-/// would need the compute queues' host lists and their preludes made of
-/// that type, and no move to or from a state of the graphics stages
-/// (targets, depth, pixel-shader reads) on them. The waits between the
-/// queues are fence waits, which a compute queue takes as they are.
-pub(crate) const COMPUTE_TYPE: D3D12_COMMAND_LIST_TYPE = D3D12_COMMAND_LIST_TYPE_DIRECT;
+/// The type of host queue [`COMPUTE`]: a second direct queue, which the card
+/// runs in turns with the graphics queue, or with [`compute_queue`] a
+/// compute queue, which it runs at the same time as the console does. Then
+/// the lists of the title's compute queues, their preludes and the lists
+/// behind them are made of that type ([`list_kind`]). The waits between the
+/// queues are fence waits, which either type takes as they are.
+pub(crate) fn compute_type() -> D3D12_COMMAND_LIST_TYPE {
+    if compute_queue() { D3D12_COMMAND_LIST_TYPE_COMPUTE } else { D3D12_COMMAND_LIST_TYPE_DIRECT }
+}
+
+/// Whether the title's compute queues run on a compute queue of the host's:
+/// `VCRR_COMPUTE_QUEUE`, off where it is not set. It takes about 5 ms of a
+/// frame off the graphics queue of an RTX 4060 Laptop, but the title then
+/// sends a frame in 33 pieces instead of 9, and with the processor of that
+/// laptop held at 2.4 GHz the card waits longer for them than it saves: 25.2
+/// fps against 26.0. It may win where only the card is the limit.
+pub fn compute_queue() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = vcrr_core::switch::on("VCRR_COMPUTE_QUEUE");
+        tracing::info!(
+            "host queues: the title's compute queues run on a {} queue (VCRR_COMPUTE_QUEUE)",
+            if on { "compute" } else { "second direct" }
+        );
+        on
+    })
+}
+
+/// The kind of host list (`crate::allocators`) for a title list of `kind`
+/// (`D3D12_COMMAND_LIST_TYPE`: 2 compute).
+pub(crate) fn list_kind(kind: u32) -> usize {
+    kind_for(for_kind(kind), compute_queue())
+}
+
+/// The kind of host list for host queue `queue`.
+pub(crate) fn queue_list_kind(queue: usize) -> usize {
+    kind_for(queue, compute_queue())
+}
+
+fn kind_for(queue: usize, own_type: bool) -> usize {
+    if queue == COMPUTE && own_type { crate::allocators::COMPUTE } else { crate::allocators::DIRECT }
+}
 
 /// The builds-only queue is independent of the two title queues.
-pub(crate) const T4_COMPUTE_TYPE: D3D12_COMMAND_LIST_TYPE =
-    windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE;
+pub(crate) const T4_COMPUTE_TYPE: D3D12_COMMAND_LIST_TYPE = D3D12_COMMAND_LIST_TYPE_COMPUTE;
 
 /// The title's queue kind (`D3D12_COMMAND_LIST_TYPE`: 2 compute) as the
 /// host queue its submissions run on.
@@ -461,7 +496,15 @@ pub(crate) fn line(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_one_queue;
+    use super::{COMPUTE, GRAPHICS, kind_for, parse_one_queue};
+
+    #[test]
+    fn only_the_compute_queues_lists_take_its_own_type() {
+        assert_eq!(kind_for(COMPUTE, true), crate::allocators::COMPUTE);
+        assert_eq!(kind_for(GRAPHICS, true), crate::allocators::DIRECT);
+        assert_eq!(kind_for(COMPUTE, false), crate::allocators::DIRECT);
+        assert_eq!(kind_for(GRAPHICS, false), crate::allocators::DIRECT);
+    }
 
     #[test]
     fn one_queue_flag_trims_environment_whitespace() {

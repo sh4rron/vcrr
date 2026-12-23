@@ -423,7 +423,7 @@ pub(crate) fn t4_eligible(this: This) -> bool {
 }
 
 pub(crate) fn t4_tail() -> Option<Box<crate::host::HostList>> {
-    fresh_list().or_else(|| {
+    fresh_list(crate::allocators::DIRECT).or_else(|| {
         crate::t4::rejected(crate::t4::Reject::Allocation);
         None
     })
@@ -536,32 +536,34 @@ fn spare_state() -> Box<crate::draw::State> {
         .unwrap_or_default()
 }
 
-/// A host list that has run and was given back ([`IDLE`]), if one is kept.
-fn idle_list() -> Option<Box<crate::host::HostList>> {
+/// A host list of `kind` that has run and was given back ([`IDLE`]), if one
+/// is kept: the last given back.
+fn idle_list(kind: usize) -> Option<Box<crate::host::HostList>> {
     let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
-    let Idle(list, bytes) = idle.0.pop()?;
+    let at = idle.0.iter().rposition(|Idle(list, _)| list.kind() == kind)?;
+    let Idle(list, bytes) = idle.0.swap_remove(at);
     idle.1 -= bytes;
     Some(list)
 }
 
 /// A host list open for recording on one of this thread's allocators (for
-/// the part after a cut): one that has run, or a new one.
-fn fresh_list() -> Option<Box<crate::host::HostList>> {
-    match idle_list() {
+/// the part after a cut) of `kind`: one that has run, or a new one.
+fn fresh_list(kind: usize) -> Option<Box<crate::host::HostList>> {
+    match idle_list(kind) {
         Some(list) => {
             list.open();
             Some(list)
         }
-        None => crate::host::host().and_then(|h| h.new_list().ok().map(Box::new)),
+        None => crate::host::host().and_then(|h| h.new_list_of(kind).ok().map(Box::new)),
     }
 }
 
 /// A closed host list on no allocator, for a title list whose host side a
 /// submission takes: the title's next call on its list is a reset, which
-/// opens it on the thread that records ([`reset`]). One that has run, or a
-/// new one.
-pub(crate) fn spare_list() -> Option<Box<crate::host::HostList>> {
-    idle_list().or_else(|| crate::host::host().and_then(|h| h.new_closed_list().ok().map(Box::new)))
+/// opens it on the thread that records ([`reset`]). One of `kind` that has
+/// run, or a new one.
+pub(crate) fn spare_list(kind: usize) -> Option<Box<crate::host::HostList>> {
+    idle_list(kind).or_else(|| crate::host::host().and_then(|h| h.new_closed_list_of(kind).ok().map(Box::new)))
 }
 
 thread_local! {
@@ -716,7 +718,7 @@ fn cut(this: This, wait: ValueWait) {
         list.gate.push(wait);
         return;
     }
-    let Some(fresh) = fresh_list() else {
+    let Some(fresh) = fresh_list(current.kind()) else {
         // shortcut: without a new host list the wait stands before the part
         // it was recorded in.
         static ONCE: std::sync::Once = std::sync::Once::new();
@@ -813,7 +815,7 @@ fn end_at_write(this: This, address: u64, what: Written, bytes: usize) {
         return;
     }
     defer_write_on(current, address, what, bytes);
-    let Some(fresh) = fresh_list() else {
+    let Some(fresh) = fresh_list(current.kind()) else {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             tracing::warn!(
@@ -904,12 +906,12 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
             }
             continue;
         }
-        let Some(fresh) = spare_list() else {
-            continue;
-        };
         // SAFETY: one of our lists, closed and submitted: nothing records
         // into it until the title resets it.
         let list = unsafe { &mut *this.cast_mut().cast::<List>() };
+        let Some(fresh) = spare_list(crate::queues::list_kind(list.kind)) else {
+            continue;
+        };
         let Some(host) = list.host.replace(fresh) else {
             continue;
         };
@@ -1006,12 +1008,12 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
             order.extend(start..end);
             continue;
         }
-        let Some(fresh) = spare_list() else {
-            continue;
-        };
         // SAFETY: one of our lists, closed and submitted: nothing records
         // into it until the title resets it.
         let list = unsafe { &mut *this.cast_mut().cast::<List>() };
+        let Some(fresh) = spare_list(crate::queues::list_kind(list.kind)) else {
+            continue;
+        };
         let Some(host) = list.host.replace(fresh) else {
             continue;
         };
@@ -1129,7 +1131,7 @@ fn new_list(
         pipeline_shadow: [0; 8],
         newer: [0; 256],
         uploads: Default::default(),
-        host: crate::host::host().and_then(|h| match h.new_list() {
+        host: crate::host::host().and_then(|h| match h.new_list_of(crate::queues::list_kind(kind)) {
             Ok(list) => Some(Box::new(list)),
             Err(e) => {
                 tracing::warn!(error = %e, "command lists: no host command list");

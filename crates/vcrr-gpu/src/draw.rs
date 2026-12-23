@@ -4648,6 +4648,10 @@ impl State {
         self.input_vertex = None;
         self.input_index = None;
         self.host_input.clear();
+        if list.kind() == crate::allocators::COMPUTE {
+            // A compute list has none of the fixed-function state below.
+            return;
+        }
         if self.topology_set {
             emit_topology_dedup(list, &mut self.sent, self.topology);
         }
