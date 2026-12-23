@@ -86,7 +86,7 @@ use windows::Win32::Graphics::Direct3D12::{
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R11G11B10_FLOAT,
     DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16G16_TYPELESS,
-    DXGI_FORMAT_R32G32_TYPELESS, DXGI_FORMAT_R32G32_UINT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R32_UINT,
+    DXGI_FORMAT_R32G32_TYPELESS, DXGI_FORMAT_R32G32_UINT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R8_UINT, DXGI_FORMAT_R16_UINT,
 };
 
 const PAGE: usize = 64 << 10;
@@ -820,7 +820,9 @@ fn keep_apart(
 /// mirror. The same goes for what the water and glass guides read then (`crate::rrwater`,
 /// `crate::rrglass`), the water's depth, the rays' distances and words and the glass layer: every
 /// writable texture of the scene's size in their formats. Overwritten, they put a water surface
-/// over the whole picture.
+/// over the whole picture. And for the small integers the scene's passes keep for each pixel
+/// (R8_UINT, R16_UINT), which the raw reflections still need: with the layout a 960x608 render size
+/// gets, no opaque surface had reflections, chrome was black and paint was dull.
 fn guide_targets(descs: &[D3D12_RESOURCE_DESC]) -> Vec<bool> {
     let target = |d: &D3D12_RESOURCE_DESC| {
         d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
@@ -851,6 +853,8 @@ fn guide_targets(descs: &[D3D12_RESOURCE_DESC]) -> Vec<bool> {
                     | DXGI_FORMAT_R16G16_TYPELESS
                     | DXGI_FORMAT_R32G32_UINT
                     | DXGI_FORMAT_R32G32_TYPELESS
+                    | DXGI_FORMAT_R8_UINT
+                    | DXGI_FORMAT_R16_UINT
             )
     };
     descs.iter().map(|d| scene(d) && (target(d) || of_a_surface(d))).collect()
@@ -1966,6 +1970,9 @@ mod tiled_tests {
             (DXGI_FORMAT_R16G16_FLOAT, uav),
             (DXGI_FORMAT_R32_UINT, uav),
             (DXGI_FORMAT_R32G32_UINT, uav),
+            // What the reflections of opaque surfaces need.
+            (DXGI_FORMAT_R8_UINT, rt),
+            (DXGI_FORMAT_R16_UINT, rt),
         ];
         let mut with = descs.clone();
         with.extend(late.map(|(format, flags)| of(format, flags, 1712, 960)));
