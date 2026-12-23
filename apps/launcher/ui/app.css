@@ -139,6 +139,8 @@ h4 { margin: 0; }
 .lang-pick { margin-top: 36px; }
 .step .card { width: 100%; text-align: left; }
 .actions { display: flex; gap: 10px; align-items: center; width: 100%; margin-top: 28px; }
+/* Buttons at the end of a settings row: only as wide as they are, the text gets the rest. */
+.row > .actions { width: auto; margin-top: 0; flex: none; }
 .actions.center { justify-content: center; }
 .actions.left { justify-content: flex-start; margin-top: 12px; }
 .spacer { flex: 1; }
@@ -319,7 +321,7 @@ h4 { margin: 0; }
 .page-head h1 { margin: 0 0 4px; font-size: 28px; }
 .page-head .lede { margin: 0; grid-column: 1; }
 .page-head > .btn, .page-head .head-actions { grid-column: 2; grid-row: 1 / span 2; }
-.head-actions { display: flex; gap: 8px; }
+.head-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 
 /* Home */
 .hero { position: relative; border-radius: 22px; overflow: hidden; margin-top: 14px; padding: 34px 36px 32px; background: var(--surface); box-shadow: var(--shadow-card); }
