@@ -7,6 +7,7 @@
 
 
 mod d2;
+mod host_multiplies;
 mod lds_preload;
 mod load_vec;
 mod mesh_fold;
@@ -294,40 +295,6 @@ pub(crate) struct Module {
 }
 
 impl Module {
-    /// TEMP-HIST (local analysis only): per-kind instruction counts.
-    pub(crate) fn temp_histogram(&self) -> String {
-        let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
-        let mut phis = 0usize;
-        for b in &self.blocks {
-            phis += b.phis.len();
-            for &i in &b.body {
-                let key = match &self.insts[i as usize].op {
-                    Op::Call(f, args) => {
-                        let n = &self.funcs[*f as usize].name;
-                        let code = args.first().map(|a| format!("{a:?}")).unwrap_or_default();
-                        format!("call {n} {code}")
-                    }
-                    op => format!("{op:?}").split(['(', ',']).next().unwrap_or("").to_string()
-                        + match op {
-                            Op::Bin(b, ..) => format!(" {b:?} {:?}", self.types[self.insts[i as usize].ty.0 as usize]),
-                            Op::Cmp(p, a, _) => format!(" {p} {:?}", self.types[self.type_of(*a).0 as usize]),
-                            Op::Select(c, ..) => format!(" {:?}", self.types[self.insts[i as usize].ty.0 as usize]).to_string() + if matches!(c, V::Inst(_)) { "" } else { " constcond" },
-                            Op::Cast(c, ..) => format!(" {c:?}"),
-                            _ => String::new(),
-                        }
-                        .as_str(),
-                };
-                *counts.entry(key).or_default() += 1;
-            }
-        }
-        let total: usize = counts.values().sum();
-        let mut out = format!("blocks {} phis {} insts {}\n", self.blocks.len(), phis, total);
-        for (k, n) in counts {
-            out += &format!("{n:6} {k}\n");
-        }
-        out
-    }
-
     pub(super) fn note_store_handle(&mut self, handle: V, stores: super::StoreProvenance) {
         let entry = self.store_handles.entry(handle).or_insert_with(super::StoreProvenance::no_stores);
         if *entry != stores {

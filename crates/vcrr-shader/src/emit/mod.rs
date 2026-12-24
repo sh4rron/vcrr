@@ -109,6 +109,7 @@ pub mod sites;
 mod const_fold;
 pub use const_fold::{ConstAssumption, ConstAssumptions, ConstKind, translate_with_const_assumptions};
 mod container;
+mod costly;
 mod counted;
 mod f16native;
 #[cfg(any(feature = "host", all(test, windows)))]
@@ -2335,6 +2336,17 @@ pub fn e3_mesh_fold_dyn_enabled() -> bool {
 
 pub fn with_e3_mesh_fold_dyn<R>(on: bool, f: impl FnOnce() -> R) -> R {
     with_opt_override(&E3_MESH_FOLD_DYN_OVR, on, f)
+}
+
+/// Whether legacy multiplies and multiply-adds take the form an NVIDIA card runs well
+/// (`Module::host_multiplies`). `VCRR_HOST_MULTIPLIES=0` turns it off, 1 is the multiplies alone,
+/// 2 the multiply-adds alone.
+pub(crate) fn host_multiplies() -> u32 {
+    static MASK: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    let mask = *MASK.get_or_init(|| {
+        std::env::var("VCRR_HOST_MULTIPLIES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(3)
+    });
+    if host_nvidia() { mask } else { 0 }
 }
 
 /// Epoch-3 Lever #2: Monotone exponent-interval lattice + Bitwuzla-verified `FMad` contraction.

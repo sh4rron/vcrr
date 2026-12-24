@@ -1326,11 +1326,13 @@ impl Shader {
             stores
         });
         let (passes, rewrote) = self.optimise_for_finish();
-        // TEMP-HIST (local analysis only)
-        if let Ok(want) = std::env::var("TEMP_HIST")
-            && want.split(',').any(|h| u64::from_str_radix(h, 16).ok() == Some(super::by_hash::current_hash()))
-        {
-            let _ = std::fs::write(format!("E:/Build/xlate/hist-{}-{:016x}.txt", std::env::var("TEMP_HIST_TAG").unwrap_or_default(), super::by_hash::current_hash()), self.m.temp_histogram());
+        let which = super::host_multiplies();
+        if which != 0 && super::costly::costly(super::by_hash::current_hash()) && passes & super::bitcode::opt::FOLD != 0 {
+            // Position, clip and cull distance, depth.
+            let exact = |kind| matches!(kind, 3 | 6 | 7 | 17..=19);
+            let exact: Vec<u32> = (0u32..).zip(&self.outputs).filter(|(_, o)| exact(o.kind)).map(|(id, _)| id).collect();
+            self.m.host_multiplies(which, &exact);
+            self.m.verify_after("host multiplies");
         }
         if let Some(stores) = stores {
             stores.merge(&self.m.store_provenance());

@@ -182,6 +182,9 @@ pub fn run(
     if let Some(n) = std::env::var("VCRR_HOST_MAX_WAVE").ok().and_then(|v| v.parse().ok()) {
         vcrr_shader::emit::set_host_max_wave(n);
     }
+    if std::env::var("VCRR_HOST_NVIDIA").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true")) {
+        vcrr_shader::emit::set_host_nvidia(true);
+    }
     let dll = validate.then(Validator::default_path).flatten();
     if validate {
         Validator::load(dll.as_deref()).map_err(anyhow::Error::msg)?;

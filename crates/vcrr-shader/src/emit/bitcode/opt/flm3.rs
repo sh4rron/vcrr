@@ -666,6 +666,11 @@ impl Module {
     }
 
     /// Whether float value `v` is provably non-zero (`v != ±0.0`, assuming finite).
+    /// Whether `v` is a number of at least zero wherever it is computed.
+    pub(crate) fn never_negative(&self, v: V) -> bool {
+        self.is_nonneg_float_g(v, 8, None)
+    }
+
     pub(crate) fn is_nonzero_float(&self, v: V, depth: u32, guard: Option<V>) -> bool {
         self.is_nonzero_float_g(v, depth, guard.map(|cond| Guard { cond, want: true }))
     }
