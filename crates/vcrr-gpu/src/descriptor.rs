@@ -1779,6 +1779,19 @@ pub(crate) fn log_read_record_stats(always: bool) {
     }
 }
 
+/// Asks the processor for what [`read_record`] at `handle` will read, without waiting for it: the
+/// stripe's sequence, which a writer on another core took away as a rule, and the record.
+/// `handle` need not be a slot.
+#[inline]
+pub(crate) fn expect_record(handle: u64) {
+    use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+    // SAFETY: a prefetch reads nothing the program sees, and no address of it faults.
+    unsafe {
+        _mm_prefetch::<_MM_HINT_T0>((&raw const *stripe(handle)).cast());
+        _mm_prefetch::<_MM_HINT_T0>(handle as *const i8);
+    }
+}
+
 /// Takes a coherent 32-byte snapshot of a view slot as 4 `u64` words.
 #[inline]
 pub(crate) fn record_words(handle: u64) -> [u64; 4] {

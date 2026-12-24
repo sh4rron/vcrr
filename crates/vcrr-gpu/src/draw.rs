@@ -8759,6 +8759,10 @@ impl State {
         built.entries.clear();
         built.bytes.clear();
         let count = tablefill::entries(described, &mut built.entries)?;
+        // Every path below reads the records one after the other.
+        for e in built.entries.iter().take(RECORDS_AHEAD) {
+            crate::descriptor::expect_record(handle(e & tablefill::INDEX));
+        }
         const SHAPE: u32 = tablefill::INDEX | 3 << tablefill::CLASS_SHIFT;
         let expected_words = count.max(1) as usize;
         let shape_ok = built.entries.len() == built.before.len()
@@ -11431,6 +11435,10 @@ enum TableRecord {
     Legacy(u64),
     Snapshot([u64; 4]),
 }
+
+/// How many records of a table are asked for before the first is read: more would push each
+/// other out of the first cache again.
+const RECORDS_AHEAD: usize = 48;
 
 impl TableRecord {
     #[inline(never)]
