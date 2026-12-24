@@ -2587,12 +2587,18 @@ fn table_constants(
     // closed (announced before, and the list's submission goes behind their
     // copies). The ask for its refresh moves no bytes: the submission reads
     // it as the list's read of that memory.
+    // (The thread's kept answer, as a rule: per-frame constants lie at another address for each
+    // draw, so the memo has none of them and would only fill up with their copies.)
     if crate::heapfeed::holds(address, u64::from(size))
-        && let Some(shadow) = memo.find(address, u64::from(size), Asker::Constants)
+        && let Some(shadow) = match crate::shadow::fed_kept(address, u64::from(size)) {
+            Some(fed) => Some(fed),
+            None => memo.find(address, u64::from(size), Asker::Constants),
+        }
         && shadow.fed()
     {
         if let Some(units) = host.heap_view(address, size) {
             shadow.refresh(list, address, u64::from(size), Ask::sized(Who::TableCbv, u64::from(size)));
+            #[cfg(feature = "diagnostics")]
             crate::host::CONSTANTS_IN_PLACE.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
             drawstat::add(drawstat::CONSTANTS_OFF_256, u64::from(!address.is_multiple_of(256)));
@@ -8866,7 +8872,9 @@ impl State {
             let input = match sorted.as_ref().map_or(SortedEntry::Unread, |sorted| sorted.entry(i, host.title_null(), built, &mut changed)) {
                 SortedEntry::Listed => continue,
                 SortedEntry::Read(record) => record,
-                SortedEntry::Unread => read_record(k),
+                // Read here once: what the word is made of below is the record the list
+                // keeps beside it, and each read asks for the stripe's sequence twice.
+                SortedEntry::Unread => read_record(k).snapshot(),
             };
             let record = input.words();
             if let Some(hash) = &mut memo_probe {
@@ -11449,6 +11457,14 @@ impl TableRecord {
             Self::Snapshot(crate::descriptor::record_words(handle))
         } else {
             Self::Legacy(handle)
+        }
+    }
+
+    /// The record by its words, read now unless they were.
+    fn snapshot(self) -> Self {
+        match self {
+            Self::Legacy(handle) => Self::Snapshot(crate::descriptor::record_words(handle)),
+            read => read,
         }
     }
 
