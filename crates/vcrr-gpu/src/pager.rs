@@ -97,7 +97,10 @@
 //! the loan is for. With no figures of the card nothing is lent and
 //! nothing held. A map refused after its loans (a
 //! later chunk that finds no room, the arena not open) takes them back
-//! ([`Locked::unlend`]): only what is handed out stays lent. Once the pause
+//! ([`Locked::unlend`]): only what is handed out stays lent. The ceiling is
+//! no wall: a pause that goes on refusing for the card's room would end in
+//! the title's own break, so after [`GIVE_WAY_MS`] of it the ceiling rises
+//! ([`Locked::give_way`]). Once the pause
 //! is over the budget goes back to the lowered one at every hand-out and
 //! release: at once where the pause held it under, with the use where it
 //! lent past ([`repaid`]), never under the use.
@@ -200,6 +203,18 @@ static CEILING: AtomicU64 = AtomicU64::new(0);
 /// The count of looks at the card ([`crate::cardmem::room`]) that
 /// [`CEILING`] was last set at.
 static CEILING_LOOK: AtomicU64 = AtomicU64::new(0);
+/// When the streaming pause held now first refused a hand-out since it last
+/// gave way, in ms ([`Locked::give_way`]); 0 while it refused none.
+static REFUSED_AT: AtomicU64 = AtomicU64::new(0);
+/// What the pause's ceiling may not go under since it gave way
+/// ([`Locked::give_way`]), in bytes; 0 while it did not.
+static FLOOR: AtomicU64 = AtomicU64::new(0);
+/// How long a streaming pause refuses hand-outs for the card's room before
+/// it gives way, in ms: the title breaks about a second and a half into a
+/// pause that lets nothing in.
+const GIVE_WAY_MS: u64 = 100;
+/// How much the ceiling rises each time.
+const GIVE_WAY_STEP: u64 = 256 << 20;
 /// Loans made since the start ([`Locked::lend`]).
 static LOANS: AtomicU64 = AtomicU64::new(0);
 /// What was said in the streaming pause held now ([`SAID_LENT`],
@@ -209,6 +224,7 @@ static PAUSE_ACTIVE: AtomicBool = AtomicBool::new(false);
 const SAID_LENT: u8 = 1;
 const SAID_HELD: u8 = 2;
 const SAID_BLIND: u8 = 4;
+const SAID_WAY: u8 = 8;
 /// Whether a storage read the layer serves, not finished, writes `[at, at +
 /// len)` (`vcrr_hle` dstorage `destination_in_flight`).
 static IN_FLIGHT: OnceLock<fn(usize, usize) -> bool> = OnceLock::new();
@@ -659,8 +675,12 @@ impl Locked {
             }
             Pause::Held { ceiling, room } => (ceiling, room),
         };
-        let Some(to) = loan(self.used(), asked, self.budget(), ceiling) else {
-            return false;
+        let to = match loan(self.used(), asked, self.budget(), ceiling) {
+            Some(to) => to,
+            None => match self.give_way(asked, ceiling, clock_ms()) {
+                Some(to) => to,
+                None => return false,
+            },
         };
         if PAUSE_SAID.fetch_or(SAID_LENT, Relaxed) & SAID_LENT == 0 {
             tracing::info!(
@@ -679,6 +699,45 @@ impl Locked {
         true
     }
 
+    /// The pause refuses a hand-out of `asked` bytes for the card's room
+    /// (`ceiling`). For [`GIVE_WAY_MS`] that stands, as the title may give
+    /// back what it holds. A pause that goes on refusing past that is the
+    /// title waiting for what never comes, which it ends by breaking (int3
+    /// at title+0x2279daa): the ceiling then rises by [`GIVE_WAY_STEP`], up
+    /// to the title's own budget, and the budget with it, and again after as
+    /// long. The system moves what does not fit on the card to the PC's
+    /// memory: a slow load, and the use falls back once the pause is over.
+    /// The new budget, or `None` while the refusal stands.
+    fn give_way(&self, asked: u64, ceiling: u64, now: u64) -> Option<u64> {
+        let since = REFUSED_AT.load(Relaxed);
+        if since == 0 {
+            REFUSED_AT.store(now.max(1), Relaxed);
+            return None;
+        }
+        if now.saturating_sub(since) < GIVE_WAY_MS {
+            return None;
+        }
+        let used = self.used();
+        let own = OWN.load(Relaxed);
+        let floor = ceiling.max(used).saturating_add(GIVE_WAY_STEP).min(own) & !0xFFFF;
+        if used.checked_add(asked)? > floor {
+            return None;
+        }
+        REFUSED_AT.store(0, Relaxed);
+        FLOOR.store(floor, Relaxed);
+        CEILING.store(floor, Relaxed);
+        if PAUSE_SAID.fetch_or(SAID_WAY, Relaxed) & SAID_WAY == 0 {
+            tracing::info!(
+                "streamed memory: the title's streaming pause was refused memory for {GIVE_WAY_MS} ms with {} MB of \
+                 its pool in use and no room on the card: it may go up to {} MB, past the card's room, so that the \
+                 title does not take its streaming for deadlocked",
+                used >> 20,
+                floor >> 20
+            );
+        }
+        Some(floor.max(self.budget()))
+    }
+
     /// The most the pool may hold in the title's streaming pause
     /// ([`loan_ceiling`]), by the card's `room` at the `look` a settle took
     /// ([`crate::cardmem::room`]): set at the pause's first hand-out or
@@ -689,7 +748,8 @@ impl Locked {
     /// again with the use grown since would count that growth twice before
     /// the card shows it, so only a new look moves the ceiling, and only
     /// down: the pool's own loads, once on the card, take from the room what
-    /// they add to the use, and leave the sum where it was.
+    /// they add to the use, and leave the sum where it was. Never under what
+    /// the pause gave way to ([`Locked::give_way`]).
     fn pause_ceiling(&self, look: u64, room: u64) -> u64 {
         let ceiling = CEILING.load(Relaxed);
         if ceiling != 0 && CEILING_LOOK.load(Relaxed) == look {
@@ -697,7 +757,7 @@ impl Locked {
         }
         let used = self.used();
         let fresh = loan_ceiling(used, OWN.load(Relaxed), Some(room));
-        let ceiling = if ceiling == 0 { fresh } else { ceiling.min(fresh).max(used) };
+        let ceiling = if ceiling == 0 { fresh } else { ceiling.min(fresh).max(used) }.max(FLOOR.load(Relaxed));
         CEILING.store(ceiling, Relaxed);
         CEILING_LOOK.store(look, Relaxed);
         ceiling
@@ -751,10 +811,16 @@ impl Locked {
             if was_paused {
                 self.1.set(true);
             }
-            if CEILING.load(Relaxed) == 0 && budget == lowered && PAUSE_SAID.load(Relaxed) == 0 {
+            if CEILING.load(Relaxed) == 0
+                && budget == lowered
+                && PAUSE_SAID.load(Relaxed) == 0
+                && REFUSED_AT.load(Relaxed) == 0
+            {
                 return Pause::Off;
             }
             CEILING.store(0, Relaxed);
+            FLOOR.store(0, Relaxed);
+            REFUSED_AT.store(0, Relaxed);
             if PAUSE_SAID.swap(0, Relaxed) != 0 {
                 tracing::info!(
                     loans = LOANS.load(Relaxed),
@@ -800,6 +866,14 @@ impl Locked {
         }
         Pause::Held { ceiling, room }
     }
+}
+
+/// The time [`Locked::give_way`] goes by, in ms (the tests' own there).
+fn clock_ms() -> u64 {
+    #[cfg(test)]
+    return tests::T_CLOCK.load(Relaxed);
+    #[cfg(not(test))]
+    crate::host::now_ms()
 }
 
 /// The title's streaming pause as a settle found it ([`Locked::settle`]):
@@ -2499,6 +2573,9 @@ mod tests {
         static TITLE_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
+    /// The clock of [`Locked::give_way`] in the tests: it stands still.
+    pub(super) static T_CLOCK: AtomicU64 = AtomicU64::new(1000);
+
     /// Installs the title of statics (once), holds the tests that use it
     /// one at a time, and sets its pool at `used` of a budget lowered to
     /// `lowered` from 3977 MB, out of any pause, with nothing lent, and a
@@ -2525,6 +2602,9 @@ mod tests {
         OWN.store(3977 * MIB, Relaxed);
         LOWERED.store(lowered, Relaxed);
         CEILING.store(0, Relaxed);
+        FLOOR.store(0, Relaxed);
+        REFUSED_AT.store(0, Relaxed);
+        T_CLOCK.store(1000, Relaxed);
         LOANS.store(0, Relaxed);
         PAUSE_SAID.store(0, Relaxed);
         PAUSE_ACTIVE.store(false, Relaxed);
@@ -2747,6 +2827,52 @@ mod tests {
         T_USED.store(1900 * MIB, Relaxed);
         t.settle();
         assert_eq!(CEILING.load(Relaxed), 0);
+        assert_eq!(T_BUDGET.load(Relaxed), 2000 * MIB);
+    }
+
+    /// The crash of 8 GB cards at the loads of the opening (int3 at
+    /// title+0x2279daa): a pause with a full card held the pool at its use
+    /// for good, and the title broke. The refusal now stands for a moment
+    /// only, then the ceiling rises step by step to the title's own budget,
+    /// and all of it is over with the pause.
+    #[test]
+    fn a_pause_that_goes_on_refusing_gives_way() {
+        let _serial = title_of_statics(2589 * MIB, 3000 * MIB);
+        T_PAUSE.store(STREAMING_PAUSE, Relaxed);
+        crate::cardmem::set_room(Some(0));
+        let t = Locked::take();
+        assert!(!t.lend(4 * MIB), "the first refusal stands");
+        assert_eq!(T_BUDGET.load(Relaxed), 2589 * MIB);
+        T_CLOCK.store(1000 + GIVE_WAY_MS - 1, Relaxed);
+        assert!(!t.lend(4 * MIB), "and so do those right after it");
+        T_CLOCK.store(1000 + GIVE_WAY_MS, Relaxed);
+        assert!(t.lend(4 * MIB));
+        assert_eq!(T_BUDGET.load(Relaxed), 2845 * MIB);
+        // A new look with no room does not take it back.
+        crate::cardmem::set_room(Some(0));
+        t.settle();
+        assert_eq!(T_BUDGET.load(Relaxed), 2845 * MIB);
+        // Full again: the same again, up to the title's own budget.
+        let mut now = T_CLOCK.load(Relaxed);
+        for budget in [3101, 3357, 3613, 3869, 3977] {
+            T_USED.store(T_BUDGET.load(Relaxed), Relaxed);
+            assert!(!t.lend(4 * MIB));
+            now += GIVE_WAY_MS;
+            T_CLOCK.store(now, Relaxed);
+            assert!(t.lend(4 * MIB));
+            assert_eq!(T_BUDGET.load(Relaxed), budget * MIB);
+        }
+        T_USED.store(3977 * MIB, Relaxed);
+        assert!(!t.lend(4 * MIB));
+        T_CLOCK.store(now + 10 * GIVE_WAY_MS, Relaxed);
+        assert!(!t.lend(4 * MIB), "never past the title's own budget");
+        // Over: the lowered budget, and the next pause starts afresh.
+        T_PAUSE.store(0, Relaxed);
+        T_USED.store(2000 * MIB, Relaxed);
+        t.settle();
+        assert_eq!(T_BUDGET.load(Relaxed), 3000 * MIB);
+        T_PAUSE.store(STREAMING_PAUSE, Relaxed);
+        assert!(!t.lend(1200 * MIB));
         assert_eq!(T_BUDGET.load(Relaxed), 2000 * MIB);
     }
 
