@@ -1315,6 +1315,8 @@ fn w5_e2_lds_preload_applies(p: &crate::NativeProgram) -> bool {
 }
 
 fn feed_translator_toggles(c: &Container, p: &crate::NativeProgram, f: &mut Feed) -> bool {
+    // (the stage toggles below ask for the current program's own tuning)
+    let _hash = enter_hash(hash(c));
     let mut any = false;
     if super::mesh_f16_intrinsic_sram_enabled() && w6_mesh_f16_applies(c, p) {
         f.u64(8);

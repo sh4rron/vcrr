@@ -4510,14 +4510,23 @@ pub(super) fn uldc_flat_for(stage: HwStage) -> bool {
     super::flat_table_uldc_enabled() && uldc_stage_allowed(stage)
 }
 
+/// How many constant buffers a pixel program may take to root CBVs: the program's own `promo_cap`
+/// ([`tune_table`](super::by_hash::tune_table)), else `VCRR_GFX_ULDC_PS_S2_CAP`. A root CBV costs
+/// processor time at each draw and saves card time at each pixel, so the table names programs that
+/// cover the screen in a few draws.
+fn ps_promo_cap() -> u8 {
+    super::by_hash::tune_table::current_tune().and_then(|t| t.promo_cap).unwrap_or_else(super::e3_gfx_uldc_ps_s2_cap)
+}
+
 pub(super) fn uldc_promo_for(stage: HwStage) -> bool {
     if super::promo_cbv_uldc_override() == Some(false) {
         return false;
     }
     if stage != HwStage::Cs && super::e3_gfx_uldc_s3_enabled() {
-        // Asymmetric graphics ULDC policy: PS gets space3 + space2 (cap 0..=4 via VCRR_GFX_ULDC_PS_S2_CAP);
-        // MS/VS stay at space3-only (space2 cap 0) to avoid extra per-draw root-CBV traffic.
-        return stage == HwStage::Ps && super::e3_gfx_uldc_ps_s2_cap() > 0;
+        // Asymmetric graphics ULDC policy: PS gets space3 + space2 (cap 0..=4 via VCRR_GFX_ULDC_PS_S2_CAP,
+        // or the program's own `promo_cap`); MS/VS stay at space3-only (space2 cap 0) to avoid extra
+        // per-draw root-CBV traffic.
+        return stage == HwStage::Ps && ps_promo_cap() > 0;
     }
     let cs_s3 = super::uldc_cs_s3_only_enabled();
     let cs_s2 = super::uldc_cs_s2_only_enabled();
@@ -4543,7 +4552,7 @@ fn select_promo_cbvs(
     let mut stage_cap = tune_cap.map_or(stage_max, |c| usize::from(c).min(stage_max));
     if x.native.stage != HwStage::Cs && super::e3_gfx_uldc_s3_enabled() {
         stage_cap = if x.native.stage == HwStage::Ps {
-            stage_cap.min(usize::from(super::e3_gfx_uldc_ps_s2_cap()))
+            stage_max.min(usize::from(ps_promo_cap()))
         } else {
             0
         };

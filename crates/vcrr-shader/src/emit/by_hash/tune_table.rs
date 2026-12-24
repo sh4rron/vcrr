@@ -307,6 +307,9 @@ impl ShaderTuneVec {
         {
             self.sink_lca = None;
         }
+        if explicitly_off("VCRR_GFX_ULDC_PS_S2_CAP") && self == TUNE_PIXEL_ROOT_CBVS {
+            self.promo_cap = None;
+        }
         self
     }
 
@@ -372,6 +375,15 @@ const TUNE_WAVE_DEFAULT: ShaderTuneVec = ShaderTuneVec {
 const TUNE_MESH_BYTE_EARLY: ShaderTuneVec = ShaderTuneVec {
     byte_loop: Some(true),
     early_counts: Some(true),
+    ..ShaderTuneVec::EMPTY
+};
+
+/// A pixel program that covers the screen in one or a few draws reads its constants through root CBVs:
+/// a load through a raw view costs the card several times as much, and here there is hardly a draw to
+/// pay for the roots. (`PS_CompositeNMB` 1.5 to 0.7 ms a frame on an RTX 4060 Laptop.) Measured in one
+/// scene, so only programs with at most 2.2 draws a frame there are named.
+const TUNE_PIXEL_ROOT_CBVS: ShaderTuneVec = ShaderTuneVec {
+    promo_cap: Some(4),
     ..ShaderTuneVec::EMPTY
 };
 
@@ -469,6 +481,88 @@ const STATIC_TUNE_TABLE: &[(u64, ShaderTuneVec)] = &[
     (0xf9fd_1dbc_92f3_28cf, TUNE_MESH_BYTE_EARLY),
     (0xfe66_0f2d_6d57_de76, TUNE_MESH_BYTE_EARLY),
     (0xff2a_fa5e_9a46_0ff0, TUNE_MESH_BYTE_EARLY),
+    (0x04c0_3f1f_bca6_e95a, TUNE_PIXEL_ROOT_CBVS),
+    (0x06d3_8306_01dd_8413, TUNE_PIXEL_ROOT_CBVS),
+    (0x06d8_cea6_aafd_5613, TUNE_PIXEL_ROOT_CBVS),
+    (0x075c_6a67_f1dd_7356, TUNE_PIXEL_ROOT_CBVS),
+    (0x0ae8_7df5_7872_cddb, TUNE_PIXEL_ROOT_CBVS),
+    (0x0d95_a0ce_b34f_c6f1, TUNE_PIXEL_ROOT_CBVS),
+    (0x0f46_93d5_6bb6_3abc, TUNE_PIXEL_ROOT_CBVS),
+    (0x1442_4944_0a4b_420e, TUNE_PIXEL_ROOT_CBVS),
+    (0x15c3_4c90_6ac8_b908, TUNE_PIXEL_ROOT_CBVS),
+    (0x1b33_8d68_503d_71f4, TUNE_PIXEL_ROOT_CBVS),
+    (0x1b76_b94a_7050_f184, TUNE_PIXEL_ROOT_CBVS),
+    (0x1cc6_73b9_ca0a_7f9b, TUNE_PIXEL_ROOT_CBVS),
+    (0x1cd9_bc63_4417_a981, TUNE_PIXEL_ROOT_CBVS),
+    (0x1d4d_2029_c33a_d76f, TUNE_PIXEL_ROOT_CBVS),
+    (0x2a0f_f05e_1e1f_df16, TUNE_PIXEL_ROOT_CBVS),
+    (0x2de5_53a0_8b3f_5873, TUNE_PIXEL_ROOT_CBVS),
+    (0x2ebf_ffa3_1d7a_2ec9, TUNE_PIXEL_ROOT_CBVS),
+    (0x3978_91dd_3959_7b0b, TUNE_PIXEL_ROOT_CBVS),
+    (0x3989_71d1_222d_8f95, TUNE_PIXEL_ROOT_CBVS),
+    (0x3ded_2304_30ee_2590, TUNE_PIXEL_ROOT_CBVS),
+    (0x4273_011b_1144_6435, TUNE_PIXEL_ROOT_CBVS),
+    (0x488b_c9fa_4573_23b5, TUNE_PIXEL_ROOT_CBVS),
+    (0x48e7_4d16_cbfa_45e3, TUNE_PIXEL_ROOT_CBVS),
+    (0x49ad_ec10_5943_fef3, TUNE_PIXEL_ROOT_CBVS),
+    (0x4ef7_f52b_61ea_7cb6, TUNE_PIXEL_ROOT_CBVS),
+    (0x5086_93ca_e88b_ae04, TUNE_PIXEL_ROOT_CBVS),
+    (0x5460_ce5f_3b92_5eee, TUNE_PIXEL_ROOT_CBVS),
+    (0x5ad3_a82b_1c3c_c63a, TUNE_PIXEL_ROOT_CBVS),
+    (0x6118_bc6c_af96_212f, TUNE_PIXEL_ROOT_CBVS),
+    (0x61d4_7169_dce5_3a3b, TUNE_PIXEL_ROOT_CBVS),
+    (0x6227_ed69_7ccd_4b95, TUNE_PIXEL_ROOT_CBVS),
+    (0x6318_f669_e4f1_7d65, TUNE_PIXEL_ROOT_CBVS),
+    (0x65ff_39a8_ba36_44f8, TUNE_PIXEL_ROOT_CBVS),
+    (0x6695_d7f5_e3f6_d351, TUNE_PIXEL_ROOT_CBVS),
+    (0x6800_ca45_31a4_15e8, TUNE_PIXEL_ROOT_CBVS),
+    (0x7364_4c6a_0b7b_5b35, TUNE_PIXEL_ROOT_CBVS),
+    (0x791a_92af_b55b_daf6, TUNE_PIXEL_ROOT_CBVS),
+    (0x7c29_df0d_7759_34be, TUNE_PIXEL_ROOT_CBVS),
+    (0x8048_618c_97eb_cf51, TUNE_PIXEL_ROOT_CBVS),
+    (0x818a_9a0e_c6a5_3abb, TUNE_PIXEL_ROOT_CBVS),
+    (0x823f_ea58_47ec_6d4d, TUNE_PIXEL_ROOT_CBVS),
+    (0x8751_a6c8_6d96_574a, TUNE_PIXEL_ROOT_CBVS),
+    (0x87e1_b24c_2ba5_f304, TUNE_PIXEL_ROOT_CBVS),
+    (0x9198_0dc1_2cb0_969a, TUNE_PIXEL_ROOT_CBVS),
+    (0x92b0_b849_091e_5555, TUNE_PIXEL_ROOT_CBVS),
+    (0x9454_2f36_dc21_e7db, TUNE_PIXEL_ROOT_CBVS),
+    (0x94d2_8115_1ca5_8b4f, TUNE_PIXEL_ROOT_CBVS),
+    (0x9717_5c2c_1a21_4a2f, TUNE_PIXEL_ROOT_CBVS),
+    (0x98bd_9f9a_e5f9_c7e3, TUNE_PIXEL_ROOT_CBVS),
+    (0x9ab9_6b7a_002d_6ac8, TUNE_PIXEL_ROOT_CBVS),
+    (0x9b75_e0fb_dd13_c3aa, TUNE_PIXEL_ROOT_CBVS),
+    (0x9c08_9a8d_8d27_6cb7, TUNE_PIXEL_ROOT_CBVS),
+    (0xa09d_cf11_2c93_45a7, TUNE_PIXEL_ROOT_CBVS),
+    (0xa1f0_8b8b_7d51_4a39, TUNE_PIXEL_ROOT_CBVS),
+    (0xa2f4_056b_2111_5d43, TUNE_PIXEL_ROOT_CBVS),
+    (0xa401_4e68_9a65_90f7, TUNE_PIXEL_ROOT_CBVS),
+    (0xa5a7_9f92_5460_d149, TUNE_PIXEL_ROOT_CBVS),
+    (0xa7cf_e758_751c_20aa, TUNE_PIXEL_ROOT_CBVS),
+    (0xa81e_f4e3_589a_e3fa, TUNE_PIXEL_ROOT_CBVS),
+    (0xa9a0_b814_cd93_8ec0, TUNE_PIXEL_ROOT_CBVS),
+    (0xa9f8_1cb2_7f8a_cf70, TUNE_PIXEL_ROOT_CBVS),
+    (0xaad4_5a3a_bf2d_d14e, TUNE_PIXEL_ROOT_CBVS),
+    (0xb084_b0f9_4910_ed53, TUNE_PIXEL_ROOT_CBVS),
+    (0xb30b_0ce5_2e51_bc0c, TUNE_PIXEL_ROOT_CBVS),
+    (0xb335_d563_3b1e_d53f, TUNE_PIXEL_ROOT_CBVS),
+    (0xb75f_06ee_ffbb_a0d3, TUNE_PIXEL_ROOT_CBVS),
+    (0xb8e4_a3f9_8d0d_271e, TUNE_PIXEL_ROOT_CBVS),
+    (0xc19a_0b6c_544d_5e78, TUNE_PIXEL_ROOT_CBVS),
+    (0xc8df_7216_c69c_ecbd, TUNE_PIXEL_ROOT_CBVS),
+    (0xca34_c264_c930_ef2f, TUNE_PIXEL_ROOT_CBVS),
+    (0xd141_233c_6ef2_9641, TUNE_PIXEL_ROOT_CBVS),
+    (0xd45b_2b89_640b_f050, TUNE_PIXEL_ROOT_CBVS),
+    (0xd485_16f2_83cc_78d9, TUNE_PIXEL_ROOT_CBVS),
+    (0xdfa5_3500_ff12_2e4e, TUNE_PIXEL_ROOT_CBVS),
+    (0xe070_816c_3b88_9df0, TUNE_PIXEL_ROOT_CBVS),
+    (0xe122_9681_3da2_1b07, TUNE_PIXEL_ROOT_CBVS),
+    (0xea86_89d4_263d_085e, TUNE_PIXEL_ROOT_CBVS),
+    (0xeb85_ee57_dc64_978f, TUNE_PIXEL_ROOT_CBVS),
+    (0xee8a_4445_86df_e30d, TUNE_PIXEL_ROOT_CBVS),
+    (0xf51f_7e1b_e64e_6e9e, TUNE_PIXEL_ROOT_CBVS),
+    (0xf987_c560_98b9_faff, TUNE_PIXEL_ROOT_CBVS),
+    (0xfef8_be53_b868_d7db, TUNE_PIXEL_ROOT_CBVS),
 ];
 
 #[derive(Default)]
@@ -1037,7 +1131,7 @@ mod tests {
     fn clean_101_table_loads_all_exact_overrides() {
         let table = parse_tune_json(include_str!("../../../shader_tune_table_w4.json")).unwrap();
         assert!(table.prefix32.is_empty());
-        assert_eq!(table.exact.len(), 92);
+        assert_eq!(table.exact.len(), 174);
         let meshes = table.exact.values().filter(|t| t.byte_loop == Some(true) && t.early_counts == Some(true));
         assert_eq!(meshes.count(), 78);
         assert_eq!(table.exact.values().filter(|t| t.pressure_hoist == Some(false)).count(), 10);
@@ -1339,6 +1433,28 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_covering_pixel_program_takes_root_cbvs_and_no_other_does() {
+        use crate::HwStage::{Ms, Ps, Vs};
+        use crate::emit::{by_hash::enter_hash, lower::uldc_promo_for, with_e3_gfx_uldc_ps_s2_cap, with_e3_gfx_uldc_s3};
+        with_e3_gfx_uldc_s3(true, || {
+            with_e3_gfx_uldc_ps_s2_cap(0, || {
+                let composite = 0x6318_f669_e4f1_7d65;
+                assert_eq!(tune_for(composite), Some(TUNE_PIXEL_ROOT_CBVS));
+                {
+                    let _hash = enter_hash(composite);
+                    assert!(uldc_promo_for(Ps));
+                    assert!(!uldc_promo_for(Vs) && !uldc_promo_for(Ms), "only pixel programs");
+                }
+                let _hash = enter_hash(0x1111_2222_3333_4444);
+                assert!(!uldc_promo_for(Ps), "a program nobody named keeps the raw views");
+                with_e3_gfx_uldc_ps_s2_cap(2, || assert!(uldc_promo_for(Ps)));
+            });
+        });
+        let off = TUNE_PIXEL_ROOT_CBVS.yielding_to(|var| var == "VCRR_GFX_ULDC_PS_S2_CAP");
+        assert!(off.is_empty(), "VCRR_GFX_ULDC_PS_S2_CAP=0 turns the table's off too");
+    }
+
+    #[test]
     fn static_tune_table_matches_packaging_json_1_to_1() {
         let packaging_raw = include_str!("../../../../../packaging/shader_tune_table.json");
         let crate_raw = include_str!("../../../shader_tune_table_w4.json");
@@ -1346,7 +1462,7 @@ mod tests {
 
         let parsed = parse_tune_json(packaging_raw).expect("packaging shader_tune_table.json must parse");
         assert!(parsed.prefix32.is_empty());
-        assert_eq!(STATIC_TUNE_TABLE.len(), 92);
+        assert_eq!(STATIC_TUNE_TABLE.len(), 174);
         assert_eq!(parsed.exact.len(), STATIC_TUNE_TABLE.len());
 
         let mut seen = HashMap::default();
@@ -1366,7 +1482,7 @@ mod tests {
     }
 
     #[test]
-    fn three_entry_next_to_exe_json_falls_back_to_all_92_static_entries_with_yielding() {
+    fn three_entry_next_to_exe_json_falls_back_to_every_static_entries_with_yielding() {
         let scratch = FreshDir::new();
         let exe = scratch.0.join("vcrr.exe");
         let next_to = scratch.0.join(TUNE_JSON_NEXT_TO_EXE);
@@ -1410,7 +1526,7 @@ mod tests {
         }
         assert_eq!(full.lookup(0x1111_2222_3333_4444), None);
 
-        // Absent JSON next to exe also resolves all 92 static entries and applies yielding_to.
+        // Absent JSON next to exe also resolves all static entries and applies yielding_to.
         let absent_exe = scratch.0.join("empty_dir").join("vcrr.exe");
         let static_only_yielded = load_table(None, Some(&absent_exe), |var| var == "VCRR_E3_DEMAND_SINK");
         assert!(static_only_yielded.exact.is_empty());
@@ -1486,7 +1602,7 @@ mod tests {
             assert_eq!(tbl.lookup(hash), Some(expected), "hash {hash:016x}");
         }
 
-        // Missing or corrupt named file falls back to all 92 static entries (yielded).
+        // Missing or corrupt named file falls back to all static entries (yielded).
         let missing_path = scratch.0.join("does_not_exist.json");
         let corrupt_path = scratch.0.join("corrupt.json");
         std::fs::write(&corrupt_path, "{").unwrap();
@@ -1500,7 +1616,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_zero_or_off_disables_all_92_static_entries() {
+    fn explicit_zero_or_off_disables_every_static_entries() {
         let scratch = FreshDir::new();
         let exe = scratch.0.join("vcrr.exe");
         std::fs::write(
