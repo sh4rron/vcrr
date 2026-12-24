@@ -262,6 +262,7 @@ impl App {
         let mut s = s;
         s.preset_pending = false;
         s.upscaler_moved = true;
+        s.soft_shadows_moved = true;
         s.pending_mode.clear();
         s.pending_framegen = None;
         self.store(s).is_ok()
@@ -284,6 +285,26 @@ impl App {
             }
         }
         s.upscaler_moved = true;
+        let _ = self.store(s);
+    }
+
+    /// Once after an update from before 0.6.0: the soft shadows of a preset that wrote `low`
+    /// (`presets::moved_soft_shadows`). Waits as [`App::move_upscaler`] does.
+    fn move_soft_shadows(&self) {
+        let mut s = self.settings();
+        if s.soft_shadows_moved || s.preset_pending {
+            return;
+        }
+        if let Some(p) = presets::by_id(&s.preset) {
+            let Some(ini) = self.title_ini() else { return };
+            let now = title::get(&ini, "shadow_soft_shadows");
+            if let Some(new) = presets::moved_soft_shadows(p, self.hw.vram_gb, now.as_deref())
+                && title::set(&ini, "untested", &[("shadow_soft_shadows", new)]).is_err()
+            {
+                return;
+            }
+        }
+        s.soft_shadows_moved = true;
         let _ = self.store(s);
     }
 
@@ -1288,6 +1309,7 @@ fn start_game(handle: AppHandle, app: Arc<App>) -> Res<()> {
             app.apply_title_lines();
         }
         app.move_upscaler();
+        app.move_soft_shadows();
         app.backup_saves("play");
         for d in [app.cache_folder(), app.data_folder()] {
             let _ = std::fs::create_dir_all(d);
@@ -1623,6 +1645,7 @@ fn main() {
         game_end: Mutex::new(None),
     });
     app.move_upscaler();
+    app.move_soft_shadows();
     {
         // Community presence (in game, Spotify): a sleeping thread until the page signs in.
         let app = Arc::clone(&app);

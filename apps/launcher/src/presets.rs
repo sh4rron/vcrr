@@ -45,6 +45,10 @@ pub struct Pick {
 /// profile, for cards with 4 GB of video memory: the title's own `low` of each. All of them are
 /// lines of [`PS5_PRO_GRAPHICS`] too, so every other preset takes them back.
 ///
+/// `shadow_soft_shadows` is at `medium`: at `low` the water loses its green around the camera, at no
+/// gain (33.6 to 34.3 ms a frame at `low`, 33.9 at `medium`, 33.6 at `high`: PS5 Pro, 1440p, an
+/// RTX 4060 Laptop).
+///
 /// Not among them: `lighting_quality`, `global_illumination_quality` and `reflection_quality`. At
 /// `low` the light on door frames, railings and metal sparkles from frame to frame (1.1% of the
 /// picture's 8 px blocks flash, against 0.02% with these three left to the title).
@@ -57,7 +61,7 @@ pub const LOW_GRAPHICS: &[(&str, &str)] = &[
     ("shadow_grass_shadows", "low"), ("water_lighting_quality", "low"), ("water_simulation_quality", "low"),
     ("water_surface_wave_sim_quality", "low"), ("timecycle_quality", "low"), ("bvh_quality", "low"),
     ("mirror_quality", "low"), ("directional_shadow_quality", "low"), ("local_shadow_quality", "low"),
-    ("shadow_soft_shadows", "low"),
+    ("shadow_soft_shadows", "medium"),
 ];
 
 /// The title's own settings (`settings.ini`'s `[untested]`) of the PS5 Pro preset: high and
@@ -75,7 +79,7 @@ pub const PS5_PRO_GRAPHICS: &[(&str, &str)] = &[
     ("map_msaa", "on"), ("vrs_enabled", "off"), ("timecycle_quality", "medium"), ("bvh_quality", "ultra"),
     ("rt_directional_shadows", "low"), ("rt_lod_light_shadows", "on"), ("rt_dynamic_shadows", "on"),
     ("global_illumination_quality", "high"), ("reflection_quality", "high"), ("mirror_quality", "high"),
-    ("directional_shadow_quality", "medium"), ("local_shadow_quality", "low"), ("shadow_soft_shadows", "low"),
+    ("directional_shadow_quality", "medium"), ("local_shadow_quality", "low"), ("shadow_soft_shadows", "high"),
     ("directional_screen_space_shadow_quality", "2"), ("async_compute_enabled", "off"),
 ];
 
@@ -150,6 +154,14 @@ pub fn by_id(id: &str) -> Option<&'static Preset> {
 pub fn moved_upscaler(p: &Preset, nvidia: bool, vram_gb: f64, now: Option<&str>) -> Option<&'static str> {
     let (_, new) = title_lines(p, nvidia, vram_gb, false, None, None)[0];
     (new == "dlss-rr" && now.is_some_and(|n| n.eq_ignore_ascii_case("dlss"))).then_some(new)
+}
+
+/// The soft shadows a preset picked before 0.6.0 is moved to: PS5 Pro and Low wrote `low`, at which
+/// the water is dark around the camera, and an update leaves the title's `settings.ini` alone.
+/// Anything but that `low` was chosen and stays.
+pub fn moved_soft_shadows(p: &Preset, vram_gb: f64, now: Option<&str>) -> Option<&'static str> {
+    let (_, new) = *graphics_lines(p, vram_gb).iter().find(|(k, _)| *k == "shadow_soft_shadows")?;
+    (new != "default" && now.is_some_and(|n| n.eq_ignore_ascii_case("low"))).then_some(new)
 }
 
 /// The width and height of a size of [`crate::options::RESOLUTIONS`].
@@ -467,6 +479,22 @@ mod tests {
             for chosen in [None, Some("default"), Some("fsr"), Some("xess"), Some("off"), Some("dlss-rr")] {
                 assert_eq!(moved_upscaler(p, true, 8.0, chosen), None, "{id} {chosen:?}");
             }
+        }
+    }
+
+    #[test]
+    fn no_preset_darkens_the_water_and_an_update_takes_the_old_line_back() {
+        for p in &PRESETS {
+            for vram in [3.9, 7.8, 16.0] {
+                assert!(!graphics_lines(p, vram).contains(&("shadow_soft_shadows", "low")), "{} {vram}", p.id);
+            }
+        }
+        let (pro, low, x) = (by_id("ps5-pro").unwrap(), by_id("low").unwrap(), by_id("series-x").unwrap());
+        assert_eq!(moved_soft_shadows(pro, 7.8, Some("low")), Some("high"));
+        assert_eq!(moved_soft_shadows(low, 3.9, Some("Low")), Some("medium"));
+        assert_eq!(moved_soft_shadows(x, 7.8, Some("low")), None, "that preset never wrote it");
+        for chosen in [None, Some("default"), Some("medium"), Some("high"), Some("ultra")] {
+            assert_eq!(moved_soft_shadows(pro, 7.8, chosen), None, "{chosen:?}");
         }
     }
 }

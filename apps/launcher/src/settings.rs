@@ -66,6 +66,9 @@ pub struct Settings {
     /// The upscaler of a preset picked before 0.5.0 was looked at (`presets::moved_upscaler`):
     /// done once, so plain DLSS chosen later stays.
     pub upscaler_moved: bool,
+    /// The soft shadows of a preset picked before 0.6.0 were looked at (`presets::moved_soft_shadows`),
+    /// once too.
+    pub soft_shadows_moved: bool,
     /// BLAKE3 of the `vcrr.exe` last started: another one means an update.
     pub vcrr_hash: Option<String>,
 }
@@ -95,6 +98,7 @@ impl Default for Settings {
             cache_dir: String::new(),
             wizard_done: false,
             upscaler_moved: false,
+            soft_shadows_moved: false,
             vcrr_hash: None,
         }
     }
@@ -243,6 +247,7 @@ mod tests {
         );
         assert!(loaded.wizard_done);
         assert!(!loaded.upscaler_moved);
+        assert!(!loaded.soft_shadows_moved);
         assert_eq!(loaded.vcrr_hash.as_deref(), Some("oldhash"));
     }
 
