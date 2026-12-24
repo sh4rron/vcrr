@@ -960,7 +960,7 @@ fn four_way_lighting_runs_the_producer_first_when_both_tasks_are_queued() {
 
 thread_local! {
     static TLS_DYN_HOISTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static TLS_B_BLOCKED_US: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static TLS_BLOCKED_US: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 fn lpt_dynamic_pop_enabled() -> bool {
@@ -1198,9 +1198,7 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
                             if is_ready {
                                 let fn_ptr = ((phase + 0x08) as *const usize).read();
                                 let pid = ((phase + 0x1C) as *const u32).read();
-                                if phase == (&raw const P11_B_PHASE) as usize
-                                    && !P11_READY_FAST.load(Ordering::Acquire)
-                                {
+                                if held_back(phase) {
                                     0
                                 } else {
                                     let ema = if use_ema {
@@ -1210,7 +1208,7 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
                                         0
                                     };
                                     if ema > 0 {
-                                        ema
+                                        ema + awaited_us(phase, base, fn_ptr)
                                     } else if phase == (&raw const PART_A2_PHASE) as usize {
                                         6_000
                                     } else if phase == (&raw const PART_B_PHASE) as usize {
@@ -1385,6 +1383,63 @@ extern "system" fn lpt_unlock_and_wake(mutex: usize) -> usize {
     release_then_flush(|| unlock_fn(mutex), lpt_flush_pending_wakes)
 }
 
+/// How long the part takes that cannot begin before `phase` is done: a task goes ahead of the
+/// others by when the last of what hangs on it could be done, not by its own length.
+fn awaited_us(phase: usize, base: usize, fn_ptr: usize) -> u32 {
+    let split = SPLIT_4WAY_ACTIVE_THIS_FRAME.load(Ordering::Acquire);
+    let ours = [(&raw const PART_A2_PHASE) as usize, (&raw const PART_B_PHASE) as usize, (&raw const PART_C_PHASE) as usize];
+    if split && fn_ptr.wrapping_sub(base) == 0x015B_4AA0 && !ours.contains(&phase) {
+        LPT_EMA_US[EMA_LIGHT_C].load(Ordering::Relaxed)
+    } else {
+        0
+    }
+}
+
+/// Moves the `j`th waiting task of the ring to its head; the others keep their order.
+///
+/// # Safety
+/// The queue's lock is held, and at least `j + 1` tasks wait.
+unsafe fn to_head(ring: *mut usize, read_idx: usize, j: usize) {
+    // SAFETY: by contract; the ring has 128 places.
+    unsafe {
+        let task = ring.add((read_idx + 1 + j) & 127).read();
+        for k in (1..=j).rev() {
+            ring.add((read_idx + 1 + k) & 127).write(ring.add((read_idx + k) & 127).read());
+        }
+        ring.add((read_idx + 1) & 127).write(task);
+    }
+}
+
+/// Lets the oldest task that can begin go ahead of a head that would only stand still.
+///
+/// # Safety
+/// The queue's lock is held, and `count` tasks wait.
+unsafe fn step_over_held_back(ring: *mut usize, read_idx: usize, count: usize, base: usize) {
+    // SAFETY: by contract; a queued task begins with its phase, and a null one ends the lot.
+    unsafe {
+        let head = ring.add((read_idx + 1) & 127).read();
+        if !held_back((head as *const usize).read()) {
+            return;
+        }
+        for j in 1..count {
+            let task = ring.add((read_idx + 1 + j) & 127).read();
+            if task == 0 {
+                return;
+            }
+            if lpt_eval_phase((task as *const usize).read(), base, false, false).0 {
+                return to_head(ring, read_idx, j);
+            }
+        }
+    }
+}
+
+/// Whether a part we split off a phase would stand still if a worker took it now, waiting for
+/// another part's worker: that worker does the frame's other tasks meanwhile.
+fn held_back(phase: usize) -> bool {
+    (phase == (&raw const P11_B_PHASE) as usize && !P11_READY_FAST.load(Ordering::Acquire))
+        || (phase == (&raw const PART_C_PHASE) as usize && !light_part_c_free())
+}
+
 /// Computes the ready status and EMA/seed weight (microseconds) for a queued phase object.
 #[inline]
 unsafe fn lpt_eval_phase(phase: usize, base: usize, use_ema: bool, weigh_blocked: bool) -> (bool, u32) {
@@ -1397,7 +1452,7 @@ unsafe fn lpt_eval_phase(phase: usize, base: usize, use_ema: bool, weigh_blocked
             true
         } else {
             (*(dep_sem as *const std::sync::atomic::AtomicI32)).load(Ordering::Acquire) < 0
-        }) && (phase != (&raw const P11_B_PHASE) as usize || P11_READY_FAST.load(Ordering::Acquire));
+        }) && !held_back(phase);
         if !ready && !weigh_blocked {
             return (false, 0);
         }
@@ -1410,7 +1465,7 @@ unsafe fn lpt_eval_phase(phase: usize, base: usize, use_ema: bool, weigh_blocked
             0
         };
         let w = if ema > 0 {
-            ema
+            ema + awaited_us(phase, base, fn_ptr)
         } else if phase == (&raw const PART_A2_PHASE) as usize {
             6_000
         } else if phase == (&raw const PART_B_PHASE) as usize {
@@ -1478,9 +1533,11 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
                 TLS_DYN_HOISTED.with(|c| c.set(true));
                 return res;
             }
-            PopCredit::Fifo => return res,
-            PopCredit::MayHoist if !lpt_dynamic_pop_enabled() => return res,
-            PopCredit::MayHoist => {}
+            PopCredit::MayHoist if lpt_dynamic_pop_enabled() => {}
+            PopCredit::Fifo | PopCredit::MayHoist => {
+                step_over_held_back(ring, read_idx, count, base);
+                return res;
+            }
         }
 
         const DYN_HEAVY_US: u32 = 3_000;
@@ -1550,14 +1607,7 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
         let should_hoist = best_j > 0
             && (prioritize_producer || !head_ready || (best_w >= DYN_HEAVY_US && best_w > head_w));
         if should_hoist {
-            let best_ptr = ring.add((read_idx + 1 + best_j) & 127).read();
-            // Rotate ring[0..=best_j] right by 1 so all remaining tasks preserve exact FIFO order.
-            for k in (1..=best_j).rev() {
-                let src = (read_idx + 1 + k - 1) & 127;
-                let dst = (read_idx + 1 + k) & 127;
-                ring.add(dst).write(ring.add(src).read());
-            }
-            ring.add(slot0).write(best_ptr);
+            to_head(ring, read_idx, best_j);
             ACTIVE_DYN_HOISTED.fetch_add(1, Ordering::AcqRel);
             TLS_DYN_HOISTED.with(|c| c.set(true));
             if !head_ready {
@@ -1661,6 +1711,18 @@ enum ThreeWaySync {
     Past46,
     Past47,
     Full,
+}
+
+impl ThreeWaySync {
+    /// Whether what Part C waits for in this mode, beside Part A1, has happened.
+    fn met(self) -> bool {
+        match self {
+            ThreeWaySync::None => true,
+            ThreeWaySync::Past46 => PAST_46_FAST.load(Ordering::Acquire),
+            ThreeWaySync::Past47 => PAST_47_FAST.load(Ordering::Acquire),
+            ThreeWaySync::Full => PART_A_DONE_FAST.load(Ordering::Acquire) && PART_B_DONE_FAST.load(Ordering::Acquire),
+        }
+    }
 }
 
 fn lighting_3way_sync() -> ThreeWaySync {
@@ -1943,39 +2005,45 @@ fn light_wait_past_46() {
     let my_epoch = TLS_LIGHT_EPOCH.with(|c| c.get());
     let prof = lighting_prof_enabled();
     let phase_log = vcrr_core::phase::enabled();
-    let time_wait = prof || phase_log || a2_first_enabled();
-    let start = time_wait.then(light_prof_now_us);
+    let start = light_prof_now_us();
     let mut g = LIGHT_SYNC.0.lock().unwrap_or_else(|e| e.into_inner());
     while g.0 == my_epoch && !g.1 {
         g = LIGHT_SYNC.1.wait(g).unwrap_or_else(|e| e.into_inner());
     }
     drop(g);
-    if let Some(start) = start {
-        let elapsed = light_prof_now_us().saturating_sub(start);
-        TLS_B_BLOCKED_US.with(|wait| wait.set(wait.get().saturating_add(elapsed)));
-        if prof {
-            LIGHT_PROF_B_WAIT_US.fetch_add(elapsed, Ordering::Relaxed);
-        }
-        if phase_log {
-            vcrr_core::phase::subrender_role_wait(elapsed);
-        }
+    let elapsed = light_prof_now_us().saturating_sub(start);
+    TLS_BLOCKED_US.with(|wait| wait.set(wait.get().saturating_add(elapsed)));
+    if prof {
+        LIGHT_PROF_B_WAIT_US.fetch_add(elapsed, Ordering::Relaxed);
+    }
+    if phase_log {
+        vcrr_core::phase::subrender_role_wait(elapsed);
     }
 }
 
+/// Whether [`light_wait_part_c`] would return at once.
+fn light_part_c_free() -> bool {
+    PART_A1_DONE.load(Ordering::Acquire) && lighting_3way_sync().met()
+}
+
 fn light_wait_part_c() {
+    if light_part_c_free() {
+        return;
+    }
+    let start = light_prof_now_us();
+    light_wait_part_c_blocked();
+    let elapsed = light_prof_now_us().saturating_sub(start);
+    TLS_BLOCKED_US.with(|wait| wait.set(wait.get().saturating_add(elapsed)));
+}
+
+fn light_wait_part_c_blocked() {
     light_wait_part_a1(A1_WAIT_CAP);
     let mode = lighting_3way_sync();
     if mode == ThreeWaySync::None {
         return;
     }
     let t0 = if lighting_prof_enabled() { light_prof_now_us() } else { 0 };
-    let ready_fast = || match mode {
-        ThreeWaySync::None => true,
-        ThreeWaySync::Past46 => PAST_46_FAST.load(Ordering::Acquire),
-        ThreeWaySync::Past47 => PAST_47_FAST.load(Ordering::Acquire),
-        ThreeWaySync::Full => PART_A_DONE_FAST.load(Ordering::Acquire) && PART_B_DONE_FAST.load(Ordering::Acquire),
-    };
-    if !ready_fast() {
+    if !mode.met() {
         let my_epoch = TLS_LIGHT_EPOCH.with(|c| c.get());
         let mut g = LIGHT_SYNC.0.lock().unwrap_or_else(|e| e.into_inner());
         while g.0 == my_epoch
@@ -2946,8 +3014,8 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
         };
         vcrr_core::phase::set_subrender_role(role);
     }
-    if light_kind == 2 {
-        TLS_B_BLOCKED_US.with(|wait| wait.set(0));
+    if matches!(light_kind, 2 | 3) {
+        TLS_BLOCKED_US.with(|wait| wait.set(0));
     }
     if light_kind == 1 && is_4way {
         light_claim_part_a1();
@@ -2963,8 +3031,9 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
     }
     if track_ema {
         if let Some(slot) = ema_slot {
-            let elapsed = if is_4way && light_kind == 2 && a2_first_enabled() {
-                dt.saturating_sub(TLS_B_BLOCKED_US.with(std::cell::Cell::get))
+            // (A task that stood still is no longer than it works.)
+            let elapsed = if matches!(light_kind, 2 | 3) {
+                dt.saturating_sub(TLS_BLOCKED_US.with(std::cell::Cell::get))
             } else {
                 dt
             };
@@ -3926,6 +3995,24 @@ mod light_order_tests {
     use super::*;
     use std::time::Duration;
 
+    #[test]
+    fn a_head_that_would_stand_still_is_stepped_over() {
+        // Tasks point at their phases; a phase whose first word is 0 waits for nothing. (Part C's readiness is the other test's.)
+        let free = [0usize; 8];
+        let mut tasks = [free.as_ptr() as usize; 4];
+        let mut ring = [0usize; 128];
+        for (place, task) in [126, 127, 0, 1].into_iter().zip(tasks.iter_mut()) {
+            ring[place] = (&raw mut *task) as usize;
+        }
+        let was = ring;
+        // SAFETY: the ring is this test's, and four tasks wait from place 126 on.
+        unsafe { step_over_held_back(ring.as_mut_ptr(), 125, 4, 0) };
+        assert_eq!(ring, was, "a head that can begin keeps its place");
+        // SAFETY: as above.
+        unsafe { to_head(ring.as_mut_ptr(), 125, 2) };
+        assert_eq!([ring[126], ring[127], ring[0], ring[1]], [was[0], was[126], was[127], was[1]]);
+    }
+
     /// One test: the split's state is the process's.
     #[test]
     fn part_c_waits_for_part_a1_and_a_missing_one_costs_no_hang() {
@@ -3937,6 +4024,20 @@ mod light_order_tests {
         let epoch = light_sync_reset(true);
         TLS_LIGHT_EPOCH.with(|c| c.set(epoch));
         assert!(!light_wait_part_a1(Duration::from_millis(1)));
+        // Meanwhile the workers leave Part C in the queue, and nothing else.
+        let (b, c) = ((&raw const PART_B_PHASE) as usize, (&raw const PART_C_PHASE) as usize);
+        assert!(held_back(c) && !held_back(b));
+        light_signal_past_46();
+        assert!(held_back(c), "Part A1 still holds the render targets");
+        light_signal_part_a1_done();
+        assert!(!held_back(c));
+        // A1's place in the queue counts C, which cannot begin before it is done.
+        LPT_EMA_US[EMA_LIGHT_C].store(5_400, Ordering::Relaxed);
+        SPLIT_4WAY_ACTIVE_THIS_FRAME.store(true, Ordering::Release);
+        assert_eq!(awaited_us(1, 0, 0x015B_4AA0), 5_400);
+        assert_eq!([awaited_us(1, 0, 0x0125_8AD0), awaited_us(b, 0, 0x015B_4AA0), awaited_us(c, 0, 0x015B_4AA0)], [0; 3]);
+        SPLIT_4WAY_ACTIVE_THIS_FRAME.store(false, Ordering::Release);
+        assert_eq!(awaited_us(1, 0, 0x015B_4AA0), 0);
         // A1 runs: waited for past the cap, until it is done.
         let epoch = light_sync_reset(true);
         light_claim_part_a1();
