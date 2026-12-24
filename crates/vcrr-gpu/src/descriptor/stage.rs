@@ -2478,7 +2478,16 @@ fn range(view: &View) -> Option<(u64, u64)> {
     }
 }
 
-/// Sweeps up to `ceil(allocated / 4)` allocated pages of `table` starting at
+/// How a sweep goes: a quarter of the pages for views idle [`IDLE_FRAMES`]
+/// frames, or every page for all that neither this frame nor the one before
+/// it used.
+#[derive(Clone, Copy)]
+enum Pace {
+    Quarter,
+    Whole,
+}
+
+/// Sweeps up to `ceil(allocated / 4)` ([`Pace::Quarter`]) or all allocated pages of `table` starting at
 /// `*cursor` (wrapping around `0..PAGES`), collecting expired `Ended::Kept`
 /// entries into `retired` outside `e.kept` locks while synchronizing
 /// `ranged.remove()` under `e.kept` only when `kept.range.is_some()`.
@@ -2488,13 +2497,17 @@ fn sweep_table_incremental(
     let_go: N,
     cursor: &AtomicUsize,
     now: u64,
+    pace: Pace,
     retired: &mut Vec<Ended>,
 ) -> usize {
     let alloc_count = table.0.iter().filter(|p| p.get().is_some()).count();
     if alloc_count == 0 {
         return 0;
     }
-    let budget = alloc_count.div_ceil(4);
+    let (budget, idle) = match pace {
+        Pace::Quarter => (alloc_count.div_ceil(4), IDLE_FRAMES),
+        Pace::Whole => (alloc_count, 1),
+    };
     let start = cursor.load(Relaxed) % PAGES;
     let mut swept = 0usize;
     let mut next_cursor = start;
@@ -2508,7 +2521,7 @@ fn sweep_table_incremental(
                 continue;
             }
             let key = e.key.load(Acquire);
-            if key != 0 && (used + IDLE_FRAMES >= now || e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_err()) {
+            if key != 0 && (used + idle >= now || e.key.compare_exchange(key, 0, AcqRel, Relaxed).is_err()) {
                 continue;
             }
             if key != 0 {
@@ -2555,13 +2568,30 @@ pub(crate) fn sweep() {
     if frame < last + SWEEP_FRAMES || SWEPT.compare_exchange(last, frame, Relaxed, Relaxed).is_err() {
         return;
     }
+    sweep_with(frame, Pace::Quarter, [&TABLE_CURSOR, &PLACED_CURSOR]);
+}
+
+/// [`sweep`] at once, over everything, for every view the last two frames did
+/// not use: for memory that is to go now. What a view shows is held by it, and
+/// the frames [`sweep`] goes by do not pass while the card has more in it
+/// than it has room for: 1.2 GB of a replaced alias pool stayed 17 to 40
+/// seconds at two frames a second, which is what made it two frames.
+pub(crate) fn sweep_whole() {
+    sweep_with(crate::frame::current(), Pace::Whole, [&AtomicUsize::new(0), &AtomicUsize::new(0)]);
+}
+
+fn sweep_with(frame: u64, pace: Pace, [table_cursor, placed_cursor]: [&AtomicUsize; 2]) {
     let now = frame + 1;
+    let idle = match pace {
+        Pace::Quarter => IDLE_FRAMES,
+        Pace::Whole => 1,
+    };
     let mut retired: Vec<Ended> = Vec::new();
     for (table, ranged, let_go, cursor) in [
-        (&TABLE, &RANGED, N::LetGo, &TABLE_CURSOR),
-        (&PLACED_TABLE, &RANGED_ENTRIES, N::LetGoPlaced, &PLACED_CURSOR),
+        (&TABLE, &RANGED, N::LetGo, table_cursor),
+        (&PLACED_TABLE, &RANGED_ENTRIES, N::LetGoPlaced, placed_cursor),
     ] {
-        sweep_table_incremental(table, ranged, let_go, cursor, now, &mut retired);
+        sweep_table_incremental(table, ranged, let_go, cursor, now, pace, &mut retired);
     }
     for shared in &SHARED {
         // (Retired and let go after the locks, batched with table sweeps.)
@@ -2570,7 +2600,7 @@ pub(crate) fn sweep() {
         if let Some(shared) = shared.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             let idle: Vec<u64> = shared
                 .iter()
-                .filter(|(_, view)| view.used.load(Relaxed) + IDLE_FRAMES < now)
+                .filter(|(_, view)| view.used.load(Relaxed) + idle < now)
                 .map(|(key, _)| *key)
                 .collect();
             gone.extend(idle.iter().filter_map(|key| shared.remove(key)));
@@ -2658,6 +2688,38 @@ fn sweep_mines(frame: u64) {
             let mut mine = mine.lock().unwrap_or_else(|e| e.into_inner());
             heap.free.lock().unwrap_or_else(|e| e.into_inner()).append(&mut mine.slots);
         }
+    }
+}
+
+#[cfg(test)]
+mod pace_tests {
+    use super::*;
+
+    /// Memory that is to go now is not held by views until frames pass: a
+    /// whole sweep ends every view the last two frames did not use, on all
+    /// pages, where the paced one leaves them for [`IDLE_FRAMES`] frames.
+    #[test]
+    fn a_whole_sweep_ends_what_the_last_frames_did_not_use() {
+        static T: Table = Table([const { OnceLock::new() }; PAGES]);
+        let pages = 9;
+        for p in 0..pages {
+            for (n, used) in [(1, 10), (2, 11), (3, 12)] {
+                let e = T.entry((p * PAGE + n) as u32).unwrap();
+                e.used.store(used, Relaxed);
+                e.key.store(1, Relaxed);
+            }
+        }
+        let left = |used: u64| {
+            let entries = (0..pages).flat_map(|p| (1..4).map(move |n| p * PAGE + n));
+            entries.filter(|&i| T.made(i as u32).unwrap().used.load(Relaxed) == used).count()
+        };
+        let ranged = Mutex::new(None);
+        let cursor = AtomicUsize::new(0);
+        let mut retired = Vec::new();
+        sweep_table_incremental(&T, &ranged, N::LetGo, &cursor, 12, Pace::Quarter, &mut retired);
+        assert_eq!([left(10), left(11), left(12)], [pages; 3]);
+        sweep_table_incremental(&T, &ranged, N::LetGo, &cursor, 12, Pace::Whole, &mut retired);
+        assert_eq!([left(10), left(11), left(12)], [0, pages, pages]);
     }
 }
 

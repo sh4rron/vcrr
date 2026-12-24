@@ -75,6 +75,7 @@ use std::sync::atomic::{
 use std::sync::{Arc, Mutex};
 
 use windows::Win32::Graphics::Direct3D12::{
+    ID3D12Fence, ID3D12GraphicsCommandList, ID3D12CommandAllocator, D3D12_RESOURCE_STATE_COMMON, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_FENCE_FLAG_NONE,
     D3D12_FEATURE_D3D12_OPTIONS, D3D12_FEATURE_DATA_D3D12_OPTIONS, D3D12_HEAP_DESC, D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
     D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES, D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES, D3D12_HEAP_FLAG_NONE,
     D3D12_HEAP_FLAGS, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER,
@@ -140,6 +141,8 @@ struct Layout {
     /// (`crate::regions::pool_placements`).
     placement: u64,
     heaps: Vec<ID3D12Heap>,
+    /// Its textures have tiles of the heap ([`Where::Tiled`]).
+    tiled: bool,
     places: HashMap<usize, Place>,
 }
 
@@ -147,6 +150,7 @@ struct Layout {
 /// reservation. Nothing is placed in its heaps any more.
 struct Replaced {
     placement: u64,
+    tiled: bool,
     /// Held here so that a resource placed in one is known by it
     /// ([`heap_of`]): no other heap has its address meanwhile.
     heaps: Vec<ID3D12Heap>,
@@ -166,9 +170,9 @@ struct Ended {
 
 /// The looks made for the slots of a replaced layout, the second this long
 /// after the first and each later one that much longer after the one before:
-/// the last is 45 seconds after the first.
-const LOOKS: u64 = 10;
-const LOOK_AGAIN_MS: u64 = 1000;
+/// the last is 42 seconds after the first.
+const LOOKS: u64 = 21;
+const LOOK_AGAIN_MS: u64 = 200;
 
 #[derive(Default)]
 struct State {
@@ -188,7 +192,7 @@ impl State {
     /// not in `live`, are replaced.
     fn replace(&mut self, placement: u64, live: &[(usize, usize)]) {
         for l in self.layouts.extract_if(.., |l| l.placement < placement || !live.contains(&l.range)) {
-            self.replaced.push(Replaced { placement: l.placement, heaps: l.heaps, slots: 0, looks: 0, due: 0 });
+            self.replaced.push(Replaced { placement: l.placement, tiled: l.tiled, heaps: l.heaps, slots: 0, looks: 0, due: 0 });
         }
     }
 
@@ -480,7 +484,7 @@ mod replaced_tests {
 
     /// A state with a layout per (range, placement); no heaps.
     fn laid_out(layouts: &[((usize, usize), u64)]) -> State {
-        let layout = |&(range, placement): &_| Layout { range, placement, heaps: Vec::new(), places: HashMap::new() };
+        let layout = |&(range, placement): &_| Layout { range, placement, heaps: Vec::new(), tiled: false, places: HashMap::new() };
         State { layouts: layouts.iter().map(layout).collect(), ..Default::default() }
     }
 
@@ -520,9 +524,24 @@ mod replaced_tests {
         // Its slots let go of two resources; the third is still there.
         assert!(s.looked(500, |_| Some(2), |_| 1).is_empty());
         assert_eq!((s.replaced[0].slots, s.replaced[0].looks, s.replaced[0].due), (2, 1, 500 + LOOK_AGAIN_MS));
-        let ended = s.looked(1500, |_| Some(1), |_| 0);
+        let ended = s.looked(500 + LOOK_AGAIN_MS, |_| Some(1), |_| 0);
         assert_eq!(ended.iter().map(|e| (e.left, e.layout.slots, e.layout.looks)).collect::<Vec<_>>(), [(0, 3, 2)]);
         assert_eq!(placements(&s).1, []);
+    }
+
+    /// The pool placed again for the same settings takes the heap it had
+    /// (a second one beside it was more than an 8 GB card holds): the
+    /// newest that has room, not one far too large, not placed ones'.
+    #[test]
+    fn a_new_layout_takes_over_the_heap_of_the_one_before() {
+        const MB: u64 = 1 << 20;
+        let had = [(true, 1, 1216 * MB), (true, 1, 1152 * MB), (false, 1, 1216 * MB), (true, 3, 1216 * MB)];
+        let pick = |needed: u64| pick_spare(had.iter().copied(), needed);
+        assert_eq!(pick(1136 * MB), Some(1));
+        assert_eq!(pick(1185 * MB), Some(0));
+        assert_eq!(pick(1217 * MB), None);
+        assert_eq!(pick(500 * MB), None);
+        assert_eq!(pick_spare(std::iter::empty::<(bool, usize, u64)>().collect::<Vec<_>>().into_iter(), 1), None);
     }
 
     /// What goes on holding a heap is looked for a number of times, ever
@@ -539,7 +558,7 @@ mod replaced_tests {
             assert_eq!(s.replaced[0].due, now + look * LOOK_AGAIN_MS);
             now = s.replaced[0].due;
         }
-        assert_eq!(now, 45_000);
+        assert_eq!(now, 42_000);
         let ended = s.looked(now, of_first, |_| 1);
         assert_eq!(ended.iter().map(|e| (e.layout.placement, e.layout.looks, e.left)).collect::<Vec<_>>(), [(1, LOOKS, 1)]);
         assert_eq!(placements(&s).1, [2]);
@@ -604,7 +623,8 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<Where> {
         if s.refused.contains(&(range.0, range.1, placement)) {
             return None;
         }
-        match lay_out(&s.members, range, placement) {
+        let (members, replaced) = (&s.members, &mut s.replaced);
+        match lay_out(members, range, placement, |bytes| take_spare(replaced, bytes)) {
             Ok(layout) => {
                 s.layouts.push(layout);
                 s.publish();
@@ -700,9 +720,81 @@ pub(crate) fn map(resource: &ID3D12Resource, heap: &ID3D12Heap, tiles: &TileMap)
     true
 }
 
+/// A heap a layout took over ([`take_spare`]), to be filled with zeros as a
+/// new one is: its textures are read as such before the title writes them.
+struct Wipe(ID3D12Heap);
+// SAFETY: D3D12 objects are free-threaded.
+unsafe impl Send for Wipe {}
+static WIPES: Mutex<Vec<Wipe>> = Mutex::new(Vec::new());
+
+/// What a wipe's list uses, until its fence is reached.
+struct Wiping {
+    fence: ID3D12Fence,
+    _list: (ID3D12GraphicsCommandList, ID3D12CommandAllocator),
+    _buffers: [ID3D12Resource; 2],
+}
+// SAFETY: as above.
+unsafe impl Send for Wiping {}
+static WIPING: Mutex<Vec<Wiping>> = Mutex::new(Vec::new());
+static WIPING_ANY: AtomicBool = AtomicBool::new(false);
+
+/// The zeros copied from: made anew by the runtime, so zero.
+const ZEROS: u64 = 16 << 20;
+
+/// Fills `heap` with zeros on the graphics queue, ahead of what is sent next.
+fn wipe(host: &crate::host::Host, heap: &ID3D12Heap) -> windows::core::Result<Wiping> {
+    // SAFETY: plain calls on live objects; what the list uses is kept until its fence is reached.
+    unsafe {
+        let bytes = heap.GetDesc().SizeInBytes;
+        let mut whole: Option<ID3D12Resource> = None;
+        host.device.CreatePlacedResource(heap, 0, &buffer_desc(bytes), D3D12_RESOURCE_STATE_COMMON, None, &mut whole)?;
+        let mut zeros: Option<ID3D12Resource> = None;
+        host.device.CreateCommittedResource(
+            &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+            D3D12_HEAP_FLAG_NONE,
+            &buffer_desc(ZEROS),
+            D3D12_RESOURCE_STATE_COMMON,
+            None,
+            &mut zeros,
+        )?;
+        let gone = || windows::core::Error::from(windows::Win32::Foundation::E_POINTER);
+        let (whole, zeros) = (whole.ok_or_else(gone)?, zeros.ok_or_else(gone)?);
+        let allocator: ID3D12CommandAllocator = host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
+        let list: ID3D12GraphicsCommandList = host.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
+        for at in (0..bytes).step_by(ZEROS as usize) {
+            list.CopyBufferRegion(&whole, at, &zeros, 0, ZEROS.min(bytes - at));
+        }
+        list.Close()?;
+        let fence: ID3D12Fence = host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
+        let mut signalled = Ok(());
+        host.tiles_send(false, |queue| {
+            queue.ExecuteCommandLists(&[Some(windows::core::Interface::cast(&list).expect("a list is a list"))]);
+            signalled = queue.Signal(&fence, 1);
+        });
+        signalled?;
+        Ok(Wiping { fence, _list: (list, allocator), _buffers: [whole, zeros] })
+    }
+}
+
 pub(crate) fn send(host: &crate::host::Host) {
+    if WIPING_ANY.load(Relaxed) {
+        let mut wiping = WIPING.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: plain queries of fences of ours.
+        wiping.retain(|w| unsafe { w.fence.GetCompletedValue() } == 0);
+        WIPING_ANY.store(!wiping.is_empty(), Relaxed);
+    }
     if !MAPPINGS_DUE.swap(false, Acquire) {
         return;
+    }
+    let wipes = std::mem::take(&mut *WIPES.lock().unwrap_or_else(|e| e.into_inner()));
+    for Wipe(heap) in wipes {
+        match wipe(host, &heap) {
+            Ok(w) => {
+                WIPING.lock().unwrap_or_else(|e| e.into_inner()).push(w);
+                WIPING_ANY.store(true, Relaxed);
+            }
+            Err(e) => tracing::warn!(error = %e, "alias pool: the heap taken over could not be filled with zeros"),
+        }
     }
     let mappings = std::mem::take(&mut *MAPPINGS.lock().unwrap_or_else(|e| e.into_inner()));
     if mappings.is_empty() {
@@ -1048,7 +1140,47 @@ fn kind(desc: &D3D12_RESOURCE_DESC) -> usize {
 
 /// The layout of reservation `range`, the pool's `placement`th, for
 /// `members` (module comment).
-fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: u64) -> Result<Layout, Why> {
+/// A tiled layout's heap is a multiple of this, so that the next layout,
+/// a few megabytes more or less for the same settings, fits into it.
+const TILED_HEAP_STEP: u64 = 64 << 20;
+
+/// Which of the replaced layouts' heaps (tiled, heaps, bytes of the first)
+/// a tiled layout of `needed` bytes takes over: the newest with room and
+/// not a quarter of it left over.
+fn pick_spare(replaced: impl DoubleEndedIterator<Item = (bool, usize, u64)> + ExactSizeIterator, needed: u64) -> Option<usize> {
+    replaced
+        .enumerate()
+        .rev()
+        .find(|&(_, (tiled, heaps, bytes))| tiled && heaps == 1 && bytes >= needed && bytes - needed <= bytes / 4)
+        .map(|(i, _)| i)
+}
+
+/// The heap of a layout the title replaced, for the layout made now, and
+/// zeros put into it before the first tiles of it are mapped ([`send`]).
+///
+/// The heap goes on being held by views of the layout before for a while.
+/// A second one beside it is 1.2 GB more than an 8 GB card has: Windows
+/// moves what the card works with into the PC's memory and does not bring
+/// it back, and three frames a second stayed long after the old heap was
+/// freed. The title is done with the old layout (it freed the reservation),
+/// so its memory can be the new one's; what still shows an old texture
+/// keeps an object with tiles, not memory.
+fn take_spare(replaced: &mut Vec<Replaced>, needed: u64) -> Option<ID3D12Heap> {
+    // SAFETY: plain queries of live heaps.
+    let bytes = |r: &Replaced| r.heaps.first().map_or(0, |heap| unsafe { heap.GetDesc() }.SizeInBytes);
+    let at = pick_spare(replaced.iter().map(|r| (r.tiled, r.heaps.len(), bytes(r))).collect::<Vec<_>>().into_iter(), needed)?;
+    let heap = replaced.remove(at).heaps.pop()?;
+    WIPES.lock().unwrap_or_else(|e| e.into_inner()).push(Wipe(heap.clone()));
+    MAPPINGS_DUE.store(true, Release);
+    Some(heap)
+}
+
+fn lay_out(
+    members: &BTreeMap<usize, Member>,
+    range: (usize, usize),
+    placement: u64,
+    spare: impl FnOnce(u64) -> Option<ID3D12Heap>,
+) -> Result<Layout, Why> {
     let host = crate::host::host().ok_or(Why::NoHeap)?;
     let pages = crate::regions::pool_pages(range.0, range.1).ok_or(Why::Busy)?;
     // (The pages come in address order.)
@@ -1248,15 +1380,24 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     };
     let mut heaps: Vec<ID3D12Heap> = Vec::new();
     let mut held = 0u64;
+    let mut spare = Some(spare).filter(|_| tiled && one_heap);
+    let mut again = false;
     for (n, there) in placed.iter().enumerate() {
         let top = there.iter().map(|p| p.1).max().unwrap_or(0).max(PAGE as u64).next_multiple_of(PAGE as u64);
         let alignment = there.iter().map(|p| ones.get(p.2).map_or(PAGE as u64, |o| o.alignment)).max().unwrap_or(PAGE as u64);
         let desc = D3D12_HEAP_DESC {
-            SizeInBytes: top.next_multiple_of(alignment),
+            SizeInBytes: top.next_multiple_of(if tiled { alignment.max(TILED_HEAP_STEP) } else { alignment }),
             Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
             Alignment: alignment,
             Flags: flags[n],
         };
+        if let Some(heap) = spare.take().and_then(|spare| spare(top)) {
+            again = true;
+            // SAFETY: a plain query of a live heap.
+            held += unsafe { heap.GetDesc() }.SizeInBytes;
+            heaps.push(heap);
+            continue;
+        }
         let mut heap: Option<ID3D12Heap> = None;
         // SAFETY: plain creation.
         let made = unsafe { host.device.CreateHeap(&desc, &mut heap) };
@@ -1280,10 +1421,11 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     LAST[2].store(held, Relaxed);
     let saved_mb = baseline_held.saturating_sub(held) >> 20;
     tracing::info!(
-        "{said}: shared in {} MB of {} heap(s) of {} (baseline {} MB, saved {} MB), {why}",
+        "{said}: shared in {} MB of {} heap(s) of {}{} (baseline {} MB, saved {} MB), {why}",
         held >> 20,
         heaps.len(),
         if tiled { "tiles" } else { "placed resources" },
+        if again { ", the placement's before" } else { "" },
         baseline_held >> 20,
         saved_mb,
     );
@@ -1294,7 +1436,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         .enumerate()
         .map(|(i, (o, tiles))| (o.address, Place { heap: o.heap, offset: offsets[i], desc: o.desc, tiles, alone: alone[i] }))
         .collect();
-    Ok(Layout { range, placement, heaps, places })
+    Ok(Layout { range, placement, heaps, tiled, places })
 }
 
 /// Evaluates one deterministic placement `(order, max_overlap_fit)` for

@@ -13208,6 +13208,8 @@ impl Host {
             self.settle(submitted, WHY_POOL);
             crate::descriptor::remake_placed_in(&slots, &heaps)
         };
+        // The kept views of the lists show its textures too.
+        crate::descriptor::stage::sweep_whole();
         crate::poolheap::replaced_looked(now, &heaps, &let_go);
     }
 
