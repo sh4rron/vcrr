@@ -224,7 +224,7 @@ VCRR stands on the work of these projects and the people behind them. Thank you.
 - **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors (`GPL-3.0-or-later`).
 - **[Darner](https://github.com/tyr0nsur/Darner)** and contributors (`GPL-3.0-or-later`): DualSense, button prompts, `nv-profile`, HDR10 and more.
 - **[VODKA](https://github.com/skuza-oss/vodka)** by skuza and contributors (`GPL-3.0-or-later`): a fellow fork whose performance work showed the way.
-- **BEER** (`GPL-3.0-or-later`): Ray Reconstruction guide pipeline research, size-segregated texture pool ideas, and heat-haze shader stripping reference.
+- **BEER** (`GPL-3.0-or-later`): newer shader optimiser passes and shadow rules (its own and those of the projects it credits), Ray Reconstruction guide pipeline research, size-segregated texture pool ideas, and heat-haze shader stripping reference.
 - **SFL-Larp** by skodar (`GPL-3.0`): Streamline frame generation pacing insights.
 - **CoinTosser** by skodar (`GPL-3.0`): when a multiply needs its zero test, and which sums stay unfused.
 - **Nightlight Fix** by crsN (`GPL-3.0-or-later`): lit rooms behind windows and further reaching globe lamps at night.

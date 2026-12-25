@@ -3322,7 +3322,7 @@ mod wavec_flm3_tests {
         let eps = m.f32(1e-6f32.to_bits());
         let clamped = make_binary(&mut m, b, 35, x, eps); // FMax(x, 1e-6)
         let lg_clamped = make_unary(&mut m, b, 23, clamped); // Log(max(x, 1e-6))
-        let lg_raw = make_unary(&mut m, b, 23, x); // Log(x) — unbounded, may be -Inf/NaN
+        let lg_raw = make_unary(&mut m, b, 23, x); // Log(x): unbounded, may be -Inf/NaN
 
         // Always-ON sound taint check proves Log(max(x, 1e-6)) finite, while Log(x) stays tainted.
         assert!(!m.may_produce_nonfinite(lg_clamped, 64, None));
