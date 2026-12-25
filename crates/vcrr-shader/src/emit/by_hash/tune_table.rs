@@ -381,7 +381,8 @@ const TUNE_MESH_BYTE_EARLY: ShaderTuneVec = ShaderTuneVec {
 /// A pixel program that covers the screen in one or a few draws reads its constants through root CBVs:
 /// a load through a raw view costs the card several times as much, and here there is hardly a draw to
 /// pay for the roots. (`PS_CompositeNMB` 1.5 to 0.7 ms a frame on an RTX 4060 Laptop.) Measured in one
-/// scene, so only programs with at most 2.2 draws a frame there are named.
+/// scene, so only programs with at most 2.2 draws a frame there are named, and six with 1 to 8 draws
+/// that cover much of it (0.2 ms a frame together).
 const TUNE_PIXEL_ROOT_CBVS: ShaderTuneVec = ShaderTuneVec {
     promo_cap: Some(4),
     ..ShaderTuneVec::EMPTY
@@ -488,6 +489,7 @@ const STATIC_TUNE_TABLE: &[(u64, ShaderTuneVec)] = &[
     (0x0ae8_7df5_7872_cddb, TUNE_PIXEL_ROOT_CBVS),
     (0x0d95_a0ce_b34f_c6f1, TUNE_PIXEL_ROOT_CBVS),
     (0x0f46_93d5_6bb6_3abc, TUNE_PIXEL_ROOT_CBVS),
+    (0x11f0_5e25_425b_af60, TUNE_PIXEL_ROOT_CBVS),
     (0x1442_4944_0a4b_420e, TUNE_PIXEL_ROOT_CBVS),
     (0x15c3_4c90_6ac8_b908, TUNE_PIXEL_ROOT_CBVS),
     (0x1b33_8d68_503d_71f4, TUNE_PIXEL_ROOT_CBVS),
@@ -516,6 +518,8 @@ const STATIC_TUNE_TABLE: &[(u64, ShaderTuneVec)] = &[
     (0x65ff_39a8_ba36_44f8, TUNE_PIXEL_ROOT_CBVS),
     (0x6695_d7f5_e3f6_d351, TUNE_PIXEL_ROOT_CBVS),
     (0x6800_ca45_31a4_15e8, TUNE_PIXEL_ROOT_CBVS),
+    (0x6a95_a0dd_f9ce_7d21, TUNE_PIXEL_ROOT_CBVS),
+    (0x7115_e46a_79c7_8f98, TUNE_PIXEL_ROOT_CBVS),
     (0x7364_4c6a_0b7b_5b35, TUNE_PIXEL_ROOT_CBVS),
     (0x791a_92af_b55b_daf6, TUNE_PIXEL_ROOT_CBVS),
     (0x7c29_df0d_7759_34be, TUNE_PIXEL_ROOT_CBVS),
@@ -526,6 +530,7 @@ const STATIC_TUNE_TABLE: &[(u64, ShaderTuneVec)] = &[
     (0x87e1_b24c_2ba5_f304, TUNE_PIXEL_ROOT_CBVS),
     (0x9198_0dc1_2cb0_969a, TUNE_PIXEL_ROOT_CBVS),
     (0x92b0_b849_091e_5555, TUNE_PIXEL_ROOT_CBVS),
+    (0x939c_feb9_40ab_3530, TUNE_PIXEL_ROOT_CBVS),
     (0x9454_2f36_dc21_e7db, TUNE_PIXEL_ROOT_CBVS),
     (0x94d2_8115_1ca5_8b4f, TUNE_PIXEL_ROOT_CBVS),
     (0x9717_5c2c_1a21_4a2f, TUNE_PIXEL_ROOT_CBVS),
@@ -554,6 +559,7 @@ const STATIC_TUNE_TABLE: &[(u64, ShaderTuneVec)] = &[
     (0xd141_233c_6ef2_9641, TUNE_PIXEL_ROOT_CBVS),
     (0xd45b_2b89_640b_f050, TUNE_PIXEL_ROOT_CBVS),
     (0xd485_16f2_83cc_78d9, TUNE_PIXEL_ROOT_CBVS),
+    (0xd9fc_b8a4_425f_c59b, TUNE_PIXEL_ROOT_CBVS),
     (0xdfa5_3500_ff12_2e4e, TUNE_PIXEL_ROOT_CBVS),
     (0xe070_816c_3b88_9df0, TUNE_PIXEL_ROOT_CBVS),
     (0xe122_9681_3da2_1b07, TUNE_PIXEL_ROOT_CBVS),
@@ -561,6 +567,7 @@ const STATIC_TUNE_TABLE: &[(u64, ShaderTuneVec)] = &[
     (0xeb85_ee57_dc64_978f, TUNE_PIXEL_ROOT_CBVS),
     (0xee8a_4445_86df_e30d, TUNE_PIXEL_ROOT_CBVS),
     (0xf51f_7e1b_e64e_6e9e, TUNE_PIXEL_ROOT_CBVS),
+    (0xf7e1_d1eb_6ccd_3923, TUNE_PIXEL_ROOT_CBVS),
     (0xf987_c560_98b9_faff, TUNE_PIXEL_ROOT_CBVS),
     (0xfef8_be53_b868_d7db, TUNE_PIXEL_ROOT_CBVS),
 ];
@@ -1131,7 +1138,7 @@ mod tests {
     fn clean_101_table_loads_all_exact_overrides() {
         let table = parse_tune_json(include_str!("../../../shader_tune_table_w4.json")).unwrap();
         assert!(table.prefix32.is_empty());
-        assert_eq!(table.exact.len(), 174);
+        assert_eq!(table.exact.len(), 180);
         let meshes = table.exact.values().filter(|t| t.byte_loop == Some(true) && t.early_counts == Some(true));
         assert_eq!(meshes.count(), 78);
         assert_eq!(table.exact.values().filter(|t| t.pressure_hoist == Some(false)).count(), 10);
@@ -1462,7 +1469,7 @@ mod tests {
 
         let parsed = parse_tune_json(packaging_raw).expect("packaging shader_tune_table.json must parse");
         assert!(parsed.prefix32.is_empty());
-        assert_eq!(STATIC_TUNE_TABLE.len(), 174);
+        assert_eq!(STATIC_TUNE_TABLE.len(), 180);
         assert_eq!(parsed.exact.len(), STATIC_TUNE_TABLE.len());
 
         let mut seen = HashMap::default();
