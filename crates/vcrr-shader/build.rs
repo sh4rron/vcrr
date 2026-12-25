@@ -36,6 +36,7 @@ const SOURCES: &[&str] = &[
     "emit/bitcode/opt/pressure.rs",
     "emit/bitcode/opt/resolve_reads.rs",
     "emit/bitcode/opt/retry.rs",
+    "emit/bitcode/opt/roomy_addresses.rs",
     "emit/bitcode/opt/sm120_picks.rs",
     "emit/bitcode/opt/trial.rs",
     "emit/bitcode/opt/use_recompute.rs",

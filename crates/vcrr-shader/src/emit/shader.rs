@@ -1588,6 +1588,9 @@ impl Shader {
             let exact: Vec<u32> = (0u32..).zip(&self.outputs).filter(|(_, o)| exact(o.kind)).map(|(id, _)| id).collect();
             self.m.host_multiplies(which, &exact);
             self.m.verify_after("host multiplies");
+            if which & 4 != 0 && self.m.roomy_addresses() {
+                self.m.verify_after("roomy addresses");
+            }
         }
         let table = super::table_views() && super::costly::views_from_table(super::by_hash::current_hash()) && {
             let raw = [self.m.i32(11), self.m.i32(0)];

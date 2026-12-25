@@ -59,6 +59,7 @@ mod mesh_fold_v2;
 mod pressure;
 mod resolve_reads;
 mod retry;
+mod roomy_addresses;
 mod trial;
 mod use_recompute;
 mod wavec_barriers;
