@@ -2138,10 +2138,14 @@ pub(crate) fn memory_line() {
                 census.released, census.released_bytes >> 20,
             )
         }).join(", ");
+        let card_heaps = crate::heaps::card_use()
+            .map(|(kind, bytes, free)| format!("{kind:?} {} MiB, {} free", bytes >> 20, free >> 20))
+            .join(", ");
         let (slab_heaps, slab_bytes, slab_bound_bytes, slab_live_or_pending, slab_released) = crate::copyslab::summary();
         let (mips_idle_blocks, mips_idle_bytes, mips_trimmed_blocks) = crate::mips::read_pool_summary();
         tracing::info!(
             pc_heaps = %pc_heaps,
+            card_heaps = %card_heaps,
             hostmem = %crate::hostmem::summary_line(),
             slab_heaps,
             slab_bytes,

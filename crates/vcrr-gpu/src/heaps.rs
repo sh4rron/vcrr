@@ -134,12 +134,12 @@ fn card_heap_size(kind: Kind, dedicated: u64) -> u64 {
             _ => unreachable!("PC heaps handled above"),
         };
     }
+    // Under 10 GB: what the heaps hold free is what the card lacks (in the city on 8 GB, 360 MB
+    // of 2130 with heaps of 64, 16, 8 and 8 MiB, and the card 200 MB over its budget).
     match kind {
-        Kind::Card if dedicated < TINY_CARD => 32 << 20,
-        Kind::Card => 64 << 20,
-        Kind::CardTiles => 16 << 20,
-        Kind::CardSlabs | Kind::CardRtTiles if dedicated < TINY_CARD => 2 << 20,
-        Kind::CardSlabs | Kind::CardRtTiles => 8 << 20,
+        Kind::Card => 32 << 20,
+        Kind::CardTiles => 8 << 20,
+        Kind::CardSlabs | Kind::CardRtTiles => 2 << 20,
         _ => unreachable!("PC heaps handled above"),
     }
 }
@@ -657,6 +657,15 @@ pub(crate) fn card_census() -> [(Kind, u64, u64, usize); CARD_KINDS.len()] {
     })
 }
 
+/// The bytes of each kind of card heap, and of them the free ones.
+pub(crate) fn card_use() -> [(Kind, u64, u64); CARD_KINDS.len()] {
+    let pools = pools();
+    CARD_KINDS.map(|kind| {
+        let heaps = || pools[kind as usize].heaps.iter().flatten();
+        (kind, heaps().map(|h| h.size).sum(), heaps().map(|h| h.free_bytes).sum())
+    })
+}
+
 /// On each PC pool, live heaps include empty spares. Released figures are cumulative.
 #[derive(Default)]
 pub(crate) struct PcCensus {
@@ -935,7 +944,7 @@ mod tests {
                     assert_eq!(heap_size(kind, vram), bytes);
                 }
             }
-            assert_eq!(heap_size(Kind::Card, 8 << 30), 64 << 20);
+            assert_eq!(heap_size(Kind::Card, 8 << 30), 32 << 20);
             assert_eq!(heap_size(Kind::Card, 24 << 30), 128 << 20);
             return;
         }
@@ -1184,14 +1193,13 @@ mod lifetime_heap_tests {
     fn heap_sizes_and_piece_limits_follow_physical_vram() {
         let tiny = 6 << 30;
         let small = 8 << 30;
-        for (kind, tiny_mib, small_mib) in [
-            (Kind::Card, 32, 64), (Kind::CardSlabs, 2, 8),
-            (Kind::CardTiles, 16, 16), (Kind::CardRtTiles, 2, 8),
-        ] {
+        for (kind, mib) in
+            [(Kind::Card, 32), (Kind::CardSlabs, 2), (Kind::CardTiles, 8), (Kind::CardRtTiles, 2)]
+        {
             assert_eq!(kind.resolved(tiny), kind);
-            assert_eq!(card_heap_size(kind, tiny), tiny_mib << 20);
-            assert_eq!(card_heap_size(kind, small), small_mib << 20);
-            let cap = if kind == Kind::CardSlabs { tiny_mib << 20 } else { tiny_mib << 19 };
+            assert_eq!(card_heap_size(kind, tiny), mib << 20);
+            assert_eq!(card_heap_size(kind, small), mib << 20);
+            let cap = if kind == Kind::CardSlabs { mib << 20 } else { mib << 19 };
             assert_eq!(piece_len(kind, cap, card_heap_size(kind, tiny)), Some(cap));
             assert_eq!(piece_len(kind, cap + 1, card_heap_size(kind, tiny)), None);
         }
