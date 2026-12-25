@@ -277,14 +277,11 @@ fn startup_rr_shader_gate() -> bool {
 }
 
 fn rr_rt_blend_configured() -> bool {
-    static CONFIGURED: OnceLock<bool> = OnceLock::new();
-    *CONFIGURED.get_or_init(|| {
-        vcrr_shader::emit::parse_rr_rt_blend(std::env::var("VCRR_RR_RT_BLEND").ok().as_deref()).is_some()
-    })
+    vcrr_shader::emit::rr_rt_blend() != vcrr_shader::emit::RrRtBlend::Off
 }
 
 fn rr_rt_blend_active() -> bool {
-    !vcrr_shader::emit::rr_rt_blend_excluded_hashes().is_empty()
+    vcrr_shader::emit::rr_shader_gate() && rr_rt_blend_configured()
 }
 
 fn rr_toggle_notice(
@@ -2983,8 +2980,7 @@ mod rr_tests {
         assert!(!vcrr_shader::emit::latch_rr_shader_gate(true));
         assert!(!vcrr_shader::emit::rr_shader_gate());
         assert!(!rr_rt_blend_active());
-        assert_eq!(vcrr_shader::emit::rr_rt_blend_for(Some(0.0), vcrr_shader::emit::rr_shader_gate()), None);
-        assert!(vcrr_shader::emit::rr_rt_blend_excluded_hashes().is_empty());
+        assert!(!vcrr_shader::emit::rr_stripped(0x71883e40620a567a));
         ask_upscaler(None);
 
         for _ in 0..120 {

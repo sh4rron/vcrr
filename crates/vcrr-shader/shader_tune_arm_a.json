@@ -1,0 +1,117 @@
+{
+  "schema": "vcrr.shader_tune_table.v1",
+  "version": 1,
+  "note": "Arm SHADER-TUNE: the shared repo's per-program optimiser profiles (measured there on an RTX 4080 at native 4K), written in our knobs. Approximate: their profiles name passes (cross-block CSE, descriptor hoisting, rematerialisation) that ours has as licm_mode, d2_deschoist and load_vec_span only; programs whose winner needs rematerialisation are left out. Each row's note is their measured card time.",
+  "shaders": {
+    "922e1d0ee1e19a85": {
+      "knobs": {
+        "wave_mode": "Default",
+        "licm_mode": "Off",
+        "d2_deschoist": "Off"
+      },
+      "note": "NoHoist, 1.310 to 0.895 ms (keeps our wave default)"
+    },
+    "919bafe017d59512": {
+      "knobs": {
+        "licm_mode": "Off",
+        "d2_deschoist": "Off",
+        "load_vec_span": 192
+      },
+      "note": "NoHoistWide, 0.660 to 0.621 ms"
+    },
+    "1c8165626a581de4": {
+      "knobs": {
+        "licm_mode": "Off",
+        "d2_deschoist": "Off"
+      },
+      "note": "NoHoist, 0.328 to 0.297 ms"
+    },
+    "5b6eed17c131f881": {
+      "knobs": {
+        "licm_mode": "Off",
+        "d2_deschoist": "Off",
+        "load_vec_span": 192
+      },
+      "note": "NoHoistWide, 0.196 to 0.170 ms"
+    },
+    "21e71a8255a23fba": {
+      "knobs": {
+        "licm_mode": "Off",
+        "d2_deschoist": "Off"
+      },
+      "note": "NoHoist, ps 0.595 to 0.545 ms"
+    },
+    "e5a6ec7657990b89": {
+      "knobs": {
+        "licm_mode": "Off",
+        "d2_deschoist": "Off",
+        "load_vec_span": 192
+      },
+      "note": "NoHoistWide, ps 0.350 to 0.338 ms"
+    },
+    "407e2119439e40e1": {
+      "knobs": {
+        "load_vec_span": 192
+      },
+      "note": "WideLoads, hair clear 0.310 to 0.156 ms"
+    },
+    "9be0368502fe75a0": {
+      "knobs": {
+        "load_vec_span": 192
+      },
+      "note": "WideLoads, 0.123 to 0.068 ms"
+    },
+    "6695d7f5e3f6d351": {
+      "knobs": {
+        "load_vec_span": 192
+      },
+      "note": "WideLoads, ps 0.394 to 0.362 ms"
+    },
+    "7a071f906f98311b": {
+      "knobs": {
+        "load_vec_span": 192
+      },
+      "note": "WideLoads, 0.458 to 0.445 ms"
+    },
+    "5a51983c7d66607b": {
+      "knobs": {
+        "load_vec_span": 192
+      },
+      "note": "WideLoads, 0.160 to 0.146 ms"
+    },
+    "d9978c76c746d809": {
+      "knobs": {
+        "load_vec_span": 192
+      },
+      "note": "WideLoads, 0.129 to 0.120 ms"
+    },
+    "b6df66af105d8b2d": {
+      "knobs": {
+        "d2_deschoist": "HandlesOnly",
+        "load_vec_span": 192
+      },
+      "note": "LoopOnlyDescWide, 0.135 to 0.097 ms"
+    },
+    "cf7a9d328289d2a8": {
+      "knobs": {
+        "d2_deschoist": "HandlesOnly",
+        "load_vec_span": 192
+      },
+      "note": "LoopOnlyDescWide, 0.095 to 0.071 ms"
+    },
+    "bba90b2f0ff2eada": {
+      "knobs": {
+        "d2_deschoist": "HandlesOnly",
+        "load_vec_span": 192
+      },
+      "note": "LoopOnlyDescWide, 0.756 to 0.727 ms"
+    },
+    "94d281151ca58b4f": {
+      "knobs": {
+        "d2_deschoist": "HandlesOnly",
+        "load_vec_span": 192
+      },
+      "note": "LoopOnlyDescWide, ps 0.518 to 0.481 ms"
+    }
+  }
+}

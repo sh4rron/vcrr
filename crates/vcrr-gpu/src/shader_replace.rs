@@ -274,7 +274,7 @@ struct Interface {
 }
 
 fn entry(hash: &str, stage: &str) -> Option<&'static File> {
-    if vcrr_shader::emit::rr_rt_blend_excluded_hashes().contains(&hash) {
+    if u64::from_str_radix(hash, 16).is_ok_and(vcrr_shader::emit::rr_stripped) {
         return None;
     }
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
@@ -1799,6 +1799,7 @@ pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> O
         return refuse("the program does not translate and has a spilled user-data table".to_owned());
     }
     let mut host = HostShader {
+        static_views: Vec::new(),
         stage: native.stage,
         dxil: Vec::new(),
         user_data: Vec::new(),
@@ -2205,6 +2206,7 @@ strides
     #[test]
     fn settle_tables_preserves_v1_table_abi_and_clears_legacy() {
         let make_host = || HostShader {
+            static_views: Vec::new(),
             dxil: Vec::new(),
             stage: HwStage::Ps,
             user_data: vec![UserData { index: 0, slot: 2, root: RootType::Table, dword: 0, sparse: 0 }],
@@ -2348,21 +2350,18 @@ strides
 mod rr_blend_skip_tests {
     #[test]
     fn pack_c3_skips_rr_bypassed_denoiser_hashes_only_when_rr_blend_active() {
-        let none = vcrr_shader::emit::rr_rt_blend_excluded_hashes_for(None);
-        assert!(!none.contains(&"71883e40620a567a"));
-        assert!(!none.contains(&"63381c3250b287fa"));
-        assert!(!none.contains(&"ff6fdf23ce0b9048"));
-
-        let capped = vcrr_shader::emit::rr_rt_blend_excluded_hashes_for(Some(0.5));
-        assert!(capped.contains(&"71883e40620a567a"));
-        assert!(!capped.contains(&"63381c3250b287fa"));
-        assert!(!capped.contains(&"ff6fdf23ce0b9048"));
-
-        let raw = vcrr_shader::emit::rr_rt_blend_excluded_hashes_for(Some(0.0));
-        assert!(raw.contains(&"71883e40620a567a"));
-        assert!(raw.contains(&"63381c3250b287fa"));
-        assert!(raw.contains(&"ff6fdf23ce0b9048"));
-        assert!(!raw.contains(&"002e93a6cc2aa355"));
+        use vcrr_shader::emit::{RrRtBlend, RrStrip, rr_strip};
+        const RESOLVE: u64 = 0x71883e40620a567a;
+        const FILTERS: [u64; 2] = [0x63381c3250b287fa, 0xff6fdf23ce0b9048];
+        for h in [RESOLVE, FILTERS[0], FILTERS[1]] {
+            assert_eq!(rr_strip(h, RrRtBlend::Off), None);
+        }
+        assert_eq!(rr_strip(RESOLVE, RrRtBlend::Strip(0.5)), Some(RrStrip::Temporal(0.5)));
+        assert_eq!(rr_strip(RESOLVE, RrRtBlend::Raw), Some(RrStrip::Temporal(0.0)));
+        for h in FILTERS {
+            assert_eq!(rr_strip(h, RrRtBlend::Raw), Some(RrStrip::Spatial));
+        }
+        assert_eq!(rr_strip(0x002e93a6cc2aa355, RrRtBlend::Raw), None);
     }
 }
 
@@ -2585,6 +2584,7 @@ mod sparse_layout_tests {
     pub(super) fn dense_pixel_reading_17_then_9() -> HostShader {
         let read = |index, sparse, dword| UserData { index, slot: 0, root: RootType::Table, dword, sparse };
         HostShader {
+            static_views: Vec::new(),
             stage: HwStage::Ps,
             dxil: Vec::new(),
             user_data: vec![read(0, 17, 4), read(1, 9, 6)],
@@ -2655,6 +2655,7 @@ mod flat_table_space_tests {
 
     fn pixel_with_flat_tables(places: &[(u32, u32, u8)], flat_tables: Vec<(u8, u32)>, root_srvs: Vec<u8>) -> HostShader {
         HostShader {
+            static_views: Vec::new(),
             stage: HwStage::Ps,
             dxil: Vec::new(),
             user_data: places
@@ -2758,6 +2759,7 @@ mod flat_table_space_tests {
     #[test]
     fn replaced_ps_retaining_flat_tables_maps_canon_when_sparse_fits_and_falls_back_when_wide() {
         let ms = HostShader {
+            static_views: Vec::new(),
             stage: HwStage::Ms,
             dxil: Vec::new(),
             user_data: vec![UserData { index: 0, slot: 0, root: RootType::Table, dword: 0, sparse: 8 }],

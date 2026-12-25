@@ -199,7 +199,7 @@ pub(super) fn find(p: &Program) -> (Vec<Found>, Vec<usize>) {
                     exits.sort();
                     exits.dedup();
                     let tests: Vec<String> = blocks.iter().flat_map(|&k| p.blocks[k].insts.iter()).filter(|i| node_test(i)).map(|i| format!("{:#x}", i.machine.offset)).collect();
-                    eprintln!("RT-DERIVE-WHY test {offset:#x} loop {n}: {} blocks, entries {entries:?}, exits {exits:?}, tests {tests:?}, walk {}", blocks.len(), walk_of(p, &reached, scc).is_some());
+                    tracing::info!("RT-DERIVE-WHY test {offset:#x} loop {n}: {} blocks, entries {entries:?}, exits {exits:?}, tests {tests:?}, walk {}", blocks.len(), walk_of(p, &reached, scc).is_some());
                 }
             }
             lost.push(offset);
@@ -349,7 +349,7 @@ pub(super) fn dump(hash: u64, p: &Program) {
         lines.sort();
         lines.dedup();
         for (_, line) in lines {
-            eprintln!("RT-DUMP {hash:016x} site {k}: {line}");
+            tracing::info!("RT-DUMP {hash:016x} site {k}: {line}");
         }
     }
 }
@@ -1447,7 +1447,7 @@ fn field_loads(p: &Program, found: &[Found], sites: &[super::Site]) -> Vec<Loads
             inside.sort_by_key(|l| l.0);
         }
         if !unknown.is_empty() {
-            eprintln!("RT-DERIVE-FIELD site {k}: {unknown:?}");
+            tracing::info!("RT-DERIVE-FIELD site {k}: {unknown:?}");
         }
         all.push((after, inside));
     }
@@ -2043,7 +2043,7 @@ fn report_once(hash: u64, native: &crate::NativeProgram, p: &Program) -> Vec<Str
                         }
                     }
                     lines.extend(rust(entry).lines().map(|l| format!("entry: {l}")));
-                    verdict = format!("ACCEPTED, {} sites{}", plan.len(), if extra.is_empty() { String::new() } else { format!(" (loads the checker named: {extra:x?})") });
+                    verdict = format!("ACCEPTED (NOT PROVEN: flags, mask, field kinds), {} sites{}", plan.len(), if extra.is_empty() { String::new() } else { format!(" (loads the checker named: {extra:x?})") });
                     break;
                 }
                 Err(why) => {

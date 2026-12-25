@@ -24,7 +24,7 @@
 Entry {
     hash: 0x381e_f164_94cc_782d,
     unread: &[47],
-    own_lanes: &[],
+    own_lanes: &[0x19a0, 0x2f98, 0x4fa8, 0x6600, 0x82e8, 0x9948],
     unrolled: &[],
     sites: &[
         // s6 2, past the radius: view at table +0x40 (s[24:27], loaded at 0x6d4); the root

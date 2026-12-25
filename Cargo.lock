@@ -4440,6 +4440,7 @@ version = "0.5.0"
 dependencies = [
  "blake3",
  "thiserror 2.0.21",
+ "tracing",
  "unicode-ident",
  "vcrr-tracy",
  "windows 0.62.2",

@@ -15,6 +15,7 @@
 //! ```
 
 mod fields;
+mod lane_flags;
 mod opcodes;
 mod sp3;
 
@@ -56,11 +57,63 @@ pub struct Instruction {
     pub words: Vec<u32>,
 }
 
+/// What an opcode does with the lanes of a wave, for the uniformity proof of
+/// `emit::exchanges::console_wave_uniform` (bits of [`Instruction::lane_flags`]).
+pub mod lane {
+    /// Reads or changes lane state (`v_mbcnt*`, `v_cmpx*`, `v_div_fmas*`, anything named `*lane*`,
+    /// `v_swap*`, `v_movrel*`, `v_permlane*`): its result is not the same in every lane.
+    pub const LANE_STATE: u16 = 1;
+    /// Reads its destination (`*fmac*`, `*mac_*`, `*dot*`).
+    pub const RMW_DST: u16 = 2;
+    /// One of the image reads of an explicit level (`image_load`, `_mip`, `image_sample_l*`, `image_get_resinfo`).
+    pub const IMAGE_UNIFORM: u16 = 4;
+    /// A plain `buffer_load*` (not to group memory, not atomic).
+    pub const BUFFER_LOAD: u16 = 8;
+    /// A scalar memory read (not atomic, not a store, not a clock read).
+    pub const SMEM_READ: u16 = 16;
+    /// A 16-bit destination form (`*_d16`, `*_d16_hi`) that keeps the other half.
+    pub const D16: u16 = 32;
+    pub const READFIRSTLANE: u16 = 64;
+    pub const READLANE: u16 = 128;
+    pub const WRITELANE: u16 = 256;
+    /// An opcode this table has no name for: nothing is known of it.
+    pub const UNKNOWN: u16 = 512;
+}
+
 impl Instruction {
     /// AMD's name for the opcode, if it is in our table.
     pub fn name(&self) -> Option<&'static str> {
         name(self.encoding, self.opcode)
     }
+
+    /// The [`lane`] bits of the opcode ([`lane::UNKNOWN`] alone when it has no name).
+    pub fn lane_flags(&self) -> u16 {
+        lane_flags(self.encoding, self.opcode)
+    }
+}
+
+fn lane_flags(encoding: Encoding, opcode: u16) -> u16 {
+    let (rows, op): (&[(u16, u16)], u16) = match encoding {
+        Encoding::Smem => (lane_flags::SMEM, opcode),
+        Encoding::Vop2 => (lane_flags::VOP2, opcode),
+        Encoding::Vop1 => (lane_flags::VOP1, opcode),
+        Encoding::Vopc => (lane_flags::VOPC, opcode),
+        Encoding::Vop3 => match opcode {
+            0x000..0x100 => (lane_flags::VOPC, opcode),
+            0x100..0x140 => (lane_flags::VOP2, opcode - 0x100),
+            0x180..0x200 => (lane_flags::VOP1, opcode - 0x180),
+            _ => (lane_flags::VOP3, opcode),
+        },
+        Encoding::Vop3p => (lane_flags::VOP3P, opcode),
+        Encoding::Mubuf => (lane_flags::MUBUF, opcode),
+        Encoding::Mtbuf => (lane_flags::MTBUF, opcode),
+        Encoding::Mimg => (lane_flags::MIMG, opcode),
+        _ => (&[], opcode),
+    };
+    if name(encoding, opcode).is_none() {
+        return lane::UNKNOWN;
+    }
+    rows.binary_search_by_key(&op, |r| r.0).map_or(0, |i| rows[i].1)
 }
 
 /// Decodes every instruction reachable from offset 0, sorted by offset.
@@ -426,6 +479,95 @@ fn isa(offset: usize, reason: &'static str) -> ShaderError {
 
 #[cfg(test)]
 mod tests {
+    /// The instruction-name rules `console_wave_uniform` used before the opcode table, by name.
+    fn lane_flags_by_name(group: &str, n: &str) -> u16 {
+        let mut f = 0;
+        if matches!(group, "VOP2" | "VOP1" | "VOPC" | "VOP3" | "VOP3P") {
+            if n.starts_with("v_mbcnt")
+                || n.starts_with("v_cmpx")
+                || n.starts_with("v_div_fmas")
+                || n.contains("lane")
+                || n.starts_with("v_swap")
+                || n.starts_with("v_movrel")
+                || n.starts_with("v_permlane")
+            {
+                f |= lane::LANE_STATE;
+            }
+            if n.contains("fmac") || n.contains("mac_") || n.contains("dot") {
+                f |= lane::RMW_DST;
+            }
+            if n == "v_readfirstlane_b32" {
+                f |= lane::READFIRSTLANE;
+            }
+            if n == "v_readlane_b32" {
+                f |= lane::READLANE;
+            }
+            if n.contains("writelane") {
+                f |= lane::WRITELANE;
+            }
+        }
+        if matches!(group, "MUBUF" | "MTBUF" | "MIMG") && (n.ends_with("_d16") || n.ends_with("_d16_hi")) {
+            f |= lane::D16;
+        }
+        if group == "MIMG"
+            && matches!(
+                n,
+                "image_load" | "image_load_mip" | "image_sample_lz" | "image_sample_l" | "image_sample_lz_o" | "image_get_resinfo"
+            )
+        {
+            f |= lane::IMAGE_UNIFORM;
+        }
+        if matches!(group, "MUBUF" | "MTBUF") && n.starts_with("buffer_load") && !n.contains("lds") && !n.contains("atomic") {
+            f |= lane::BUFFER_LOAD;
+        }
+        if group == "SMEM" && !(n.contains("atomic") || n.contains("store") || n.contains("time")) {
+            f |= lane::SMEM_READ;
+        }
+        f
+    }
+
+    /// Every named opcode of the tables the uniformity proof reads gives, through the opcode
+    /// table, what the instruction-name rules gave; and an opcode without a name gives `UNKNOWN`.
+    #[test]
+    fn lane_flags_equal_the_names_they_replace() {
+        let groups: [(&str, Encoding, &[(u16, &str)]); 9] = [
+            ("SMEM", Encoding::Smem, opcodes::SMEM),
+            ("VOP2", Encoding::Vop2, opcodes::VOP2),
+            ("VOP1", Encoding::Vop1, opcodes::VOP1),
+            ("VOPC", Encoding::Vopc, opcodes::VOPC),
+            ("VOP3", Encoding::Vop3, opcodes::VOP3),
+            ("VOP3P", Encoding::Vop3p, opcodes::VOP3P),
+            ("MUBUF", Encoding::Mubuf, opcodes::MUBUF),
+            ("MTBUF", Encoding::Mtbuf, opcodes::MTBUF),
+            ("MIMG", Encoding::Mimg, opcodes::MIMG),
+        ];
+        let mut checked = 0;
+        for (group, encoding, table) in groups {
+            for &(opcode, n) in table {
+                assert_eq!(lane_flags(encoding, opcode), lane_flags_by_name(group, n), "{group} {opcode:#x} {n}");
+                checked += 1;
+            }
+        }
+        // VOP3 carries the VOPC, VOP2 and VOP1 opcodes at their bases.
+        for &(opcode, n) in opcodes::VOPC {
+            assert_eq!(lane_flags(Encoding::Vop3, opcode), lane_flags_by_name("VOPC", n), "vop3 {n}");
+        }
+        for &(opcode, n) in opcodes::VOP2 {
+            assert_eq!(lane_flags(Encoding::Vop3, opcode + 0x100), lane_flags_by_name("VOP2", n), "vop3 {n}");
+        }
+        for &(opcode, n) in opcodes::VOP1 {
+            assert_eq!(lane_flags(Encoding::Vop3, opcode + 0x180), lane_flags_by_name("VOP1", n), "vop3 {n}");
+        }
+        assert!(checked > 600);
+        assert_eq!(lane_flags(Encoding::Vop2, 0x3ff), lane::UNKNOWN);
+        assert_eq!(lane_flags(Encoding::Smem, 0x3ff), lane::UNKNOWN);
+        // (spot checks of the names the proof relies on)
+        let by = |t: &[(u16, &str)], n: &str| t.iter().find(|r| r.1 == n).map(|r| r.0).unwrap();
+        assert_eq!(lane_flags(Encoding::Vop1, by(opcodes::VOP1, "v_readfirstlane_b32")), lane::LANE_STATE | lane::READFIRSTLANE);
+        assert_eq!(lane_flags(Encoding::Vop2, by(opcodes::VOP2, "v_fmac_f32")), lane::RMW_DST);
+        assert_eq!(lane_flags(Encoding::Mimg, by(opcodes::MIMG, "image_load")), lane::IMAGE_UNIFORM);
+    }
+
     use super::*;
 
     #[test]

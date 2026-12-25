@@ -1726,9 +1726,10 @@ impl Module {
 
         let mut plan: Vec<(u32, V, V, V)> = Vec::new();
         let mut planned = vec![false; n];
+        let kept = self.kept_strict_mask();
         for &(add_i, tagged_mul) in &self.legacy_mad_sites {
             let idx = add_i as usize;
-            if idx >= n || planned[idx] || !in_body[idx] || feeds_neg_domain_unary[idx] {
+            if idx >= n || planned[idx] || !in_body[idx] || feeds_neg_domain_unary[idx] || kept[idx] {
                 continue;
             }
             if !self.flm_is_float_ty(self.insts[idx].ty) {
@@ -1782,6 +1783,7 @@ impl Module {
         for (add_i, a, b, acc) in plan {
             self.insts[add_i as usize].op = Op::Call(fmad_fn, vec![op46, a, b, acc]);
         }
+        self.forget_hints(|id| planned[id as usize]);
         true
     }
 }
@@ -2268,5 +2270,74 @@ mod tests {
             matches!(s2.m.insts[ai as usize].op, Op::Call(_, ref args) if args.first().and_then(|x| s2.m.int_value(*x)) == Some(46)),
             "contracted inst must be dx.op.tertiary.f32(46)"
         );
+    }
+
+    #[test]
+    fn contract_legacy_mads_forgets_the_hint_of_a_contracted_add() {
+        use crate::emit::with_e3_fmad_contract;
+        let mut s = Shader::new(false);
+        let b = s.entry;
+        let f32t = s.t.f32;
+        let (zero, col, undef) = (s.m.i32(0), s.m.i8(0), s.m.undef(s.t.i32));
+        let input = s.op(b, "loadInput.f32", Attr::ReadNone, f32t, 4, &[zero, zero, col, undef]);
+        let unit = s.op(b, "unary.f32", Attr::ReadNone, f32t, 7, &[input]);
+        let two = s.m.f32(2.0f32.to_bits());
+        let no_bias = s.m.f32(0.0f32.to_bits());
+        let prod = s.m.bin(b, Bin::Mul, unit, two);
+        let sum = s.m.bin(b, Bin::Add, prod, input);
+        s.m.mark_legacy_mad_site(sum, prod);
+        let observed = s.m.bin(b, Bin::Add, sum, no_bias);
+        let handle = s.root_uav_handle(0);
+        let (mask, align) = (s.m.i8(1), s.m.i32(4));
+        s.op(
+            b,
+            "rawBufferStore.f32",
+            Attr::NoUnwind,
+            s.t.void,
+            140,
+            &[handle, zero, undef, observed, undef, undef, undef, mask, align],
+        );
+        s.m.terminate(b, Term::Ret);
+        assert_eq!(s.m.verify(), Ok(()));
+
+        assert!(with_e3_fmad_contract(true, || s.m.contract_legacy_mads()));
+        assert!(s.m.legacy_mad_sites.is_empty());
+        assert_eq!(s.m.verify(), Ok(()));
+    }
+
+    /// `VCRR_FMA_SPLIT`: a legacy multiply-add kept strict is never contracted into `FMad`,
+    /// even where every other condition of the contraction holds.
+    #[test]
+    fn contract_legacy_mads_leaves_a_kept_strict_sum_alone() {
+        use crate::emit::with_e3_fmad_contract;
+        let mut s = Shader::new(false);
+        let b = s.entry;
+        let f32t = s.t.f32;
+        let (zero, col, undef) = (s.m.i32(0), s.m.i8(0), s.m.undef(s.t.i32));
+        let input = s.op(b, "loadInput.f32", Attr::ReadNone, f32t, 4, &[zero, zero, col, undef]);
+        let unit = s.op(b, "unary.f32", Attr::ReadNone, f32t, 7, &[input]);
+        let two = s.m.f32(2.0f32.to_bits());
+        let no_bias = s.m.f32(0.0f32.to_bits());
+        let prod = s.m.bin(b, Bin::Mul, unit, two);
+        let sum = s.m.bin(b, Bin::Add, prod, input);
+        s.m.mark_legacy_mad_site(sum, prod);
+        s.m.keep_strict(sum);
+        let observed = s.m.bin(b, Bin::Add, sum, no_bias);
+        let handle = s.root_uav_handle(0);
+        let (mask, align) = (s.m.i8(1), s.m.i32(4));
+        s.op(
+            b,
+            "rawBufferStore.f32",
+            Attr::NoUnwind,
+            s.t.void,
+            140,
+            &[handle, zero, undef, observed, undef, undef, undef, mask, align],
+        );
+        s.m.terminate(b, Term::Ret);
+
+        assert!(!with_e3_fmad_contract(true, || s.m.contract_legacy_mads()));
+        let V::Inst(si) = sum else { unreachable!() };
+        assert!(matches!(s.m.insts[si as usize].op, Op::Bin(Bin::Add, ..)));
+        assert_eq!(s.m.verify(), Ok(()));
     }
 }

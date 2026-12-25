@@ -541,10 +541,21 @@ fn splice_inserts(body: Vec<u32>, mut inserts: Vec<(usize, u32)>) -> Vec<u32> {
 }
 
 /// Narrow `dx.op.rawBufferLoad.f32` masks to cover only extracted lanes:
-/// trailing dead lanes shrink unconditionally for all SRV/UAV raw and structured
-/// views; leading dead lanes advance the byte/element offset and remap extracts
-/// only when non-wrapping is proven.
+/// trailing dead lanes shrink for all SRV/UAV raw and structured views.
+/// Leading dead lanes are kept (SHD-F7): moving a load's offset forward to its
+/// first used lane is the shape Vcrr removed after RTX 50 drivers returned
+/// wrong values for it.
 fn narrow_raw_loads(m: &mut Module) {
+    if crate::emit::shader_fix("F7") {
+        narrow_raw_loads_keeping_leading(m);
+    } else {
+        narrow_raw_loads_shifting(m);
+    }
+}
+
+/// `VCRR_SHADER_FIXES` skips F7: the base's narrowing, which also moves a load's offset forward to its
+/// first used lane and remaps its extracts when non-wrapping is proven.
+fn narrow_raw_loads_shifting(m: &mut Module) {
     let components = raw_load_components(m);
     let mut shift_extract = HashMap::<u32, u32>::default();
     for b in 0..m.blocks.len() {
@@ -663,6 +674,47 @@ fn narrow_raw_loads(m: &mut Module) {
                 {
                     *component -= shift;
                 }
+            }
+        }
+    }
+}
+
+fn narrow_raw_loads_keeping_leading(m: &mut Module) {
+    let components = raw_load_components(m);
+    for b in 0..m.blocks.len() {
+        for &i in &m.blocks[b].body.clone() {
+            let Op::Call(f, args) = &m.insts[i as usize].op else {
+                continue;
+            };
+            if !matches!(
+                m.funcs[*f as usize].name.as_str(),
+                "dx.op.rawBufferLoad.f32" | "dx.op.rawBufferLoad.i32"
+            ) {
+                continue;
+            }
+            let [_, _, _, _, mask, _] = args[..] else {
+                continue;
+            };
+            let Some((8, old_mask)) = m.int_k(mask) else {
+                continue;
+            };
+            if !matches!(old_mask, 1 | 3 | 7 | 15) {
+                continue;
+            }
+            let Some(used) = components[i as usize] else {
+                continue;
+            };
+            if used == 0 || (u64::from(used) & !old_mask) != 0 {
+                continue;
+            }
+            let hi = 31 - used.leading_zeros();
+            let trailing_mask = (1u8 << (hi + 1)) - 1;
+            if u64::from(trailing_mask) < old_mask {
+                let new_mask_v = m.i8(trailing_mask);
+                let Op::Call(_, args) = &mut m.insts[i as usize].op else {
+                    unreachable!()
+                };
+                args[4] = new_mask_v;
             }
         }
     }
@@ -1152,7 +1204,11 @@ mod tests {
         m.call(b, sink_i, vec![st0, st4]);
 
         m.terminate(b, Term::Ret);
-        raw_loads(&mut m);
+        // This test is of the base's narrowing, which moves a load's offset forward to its first used lane; SHD-F7
+        // keeps leading lanes by default (RTX 50 drivers returned wrong values for the moved offset), so the test
+        // runs with F7 skipped (`VCRR_SHADER_FIXES=F7`). The default's behaviour is the test beside it
+        // (`narrow_tests::a_load_keeps_its_leading_lanes_and_drops_trailing_ones`).
+        crate::emit::with_fixes_skipped(&["F7"], || raw_loads(&mut m));
 
         fn args_of(m: &Module, v: V) -> &[V] {
             let V::Inst(id) = v else { panic!() };
@@ -1201,5 +1257,41 @@ mod tests {
 
         assert_eq!(m.int_k(args_of(&m, l_status)[4]), Some((8, 15)));
         m.write();
+    }
+}
+
+#[cfg(test)]
+mod narrow_tests {
+    use super::*;
+    use crate::emit::bitcode::{Attr, Cast, Term};
+    use crate::emit::shader::Shader;
+
+    /// SHD-F7: a load whose first used lane is not lane 0 keeps its offset and its extract;
+    /// only lanes after the last used one are dropped.
+    #[test]
+    fn a_load_keeps_its_leading_lanes_and_drops_trailing_ones() {
+        let mut s = Shader::new(false);
+        let b = s.entry;
+        let zero = s.m.i32(0);
+        let srv = s.root_srv_handle(1);
+        let u = s.m.undef(s.t.i32);
+        let m15 = s.m.i8(15);
+        let al4 = s.m.i32(4);
+        let ld = s.op(b, "rawBufferLoad.f32", Attr::ReadOnly, s.t.res_ret, 139, &[srv, zero, u, m15, al4]);
+        let lane2 = s.m.extract(b, ld, 2);
+        let uav = s.root_uav_handle(0);
+        let bits = s.m.cast(b, Cast::Bitcast, lane2, s.t.i32);
+        let m1 = s.m.i8(1);
+        s.op(b, "rawBufferStore.i32", Attr::NoUnwind, s.t.void, 140, &[uav, zero, u, bits, u, u, u, m1, al4]);
+        s.m.terminate(b, Term::Ret);
+
+        narrow_raw_loads(&mut s.m);
+
+        let V::Inst(load) = ld else { unreachable!() };
+        let Op::Call(_, args) = &s.m.insts[load as usize].op else { unreachable!() };
+        assert_eq!(args[2], zero, "the offset is not moved forward");
+        assert_eq!(s.m.int_k(args[4]), Some((8, 7)), "lane 3 is dropped, lanes 0 to 2 kept");
+        let V::Inst(extract) = lane2 else { unreachable!() };
+        assert!(matches!(s.m.insts[extract as usize].op, Op::Extract(_, 2)), "the extract still reads lane 2");
     }
 }

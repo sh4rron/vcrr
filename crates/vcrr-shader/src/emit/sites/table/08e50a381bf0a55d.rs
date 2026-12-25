@@ -12,7 +12,7 @@
 Entry {
     hash: 0x08e5_0a38_1bf0_a55d,
     unread: &[],
-    own_lanes: &[],
+    own_lanes: &[0x19c0, 0x19f8, 0x2fb8],
     unrolled: &[],
     sites: &[
         // s6 2: view at table +0x80 (s[24:27], loaded at 0x600); the root pointer loaded at

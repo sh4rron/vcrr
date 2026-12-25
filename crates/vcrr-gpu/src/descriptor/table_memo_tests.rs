@@ -633,6 +633,7 @@ fn shift_only_stage_copy_reused_with_promotions() {
     let translated = crate::pipeline::Translated {
         dxil: crate::pipeline::Dxil::default(),
         host: vcrr_shader::emit::HostShader {
+            static_views: Vec::new(),
             stage: vcrr_shader::HwStage::Ps,
             dxil: vec![],
             user_data: vec![],
@@ -1134,6 +1135,7 @@ fn stage_reading(named: Vec<Option<ResourceType>>, bits: Vec<u64>) -> Stage {
     let translated = crate::pipeline::Translated {
         dxil: crate::pipeline::Dxil::default(),
         host: vcrr_shader::emit::HostShader {
+            static_views: Vec::new(),
             stage: vcrr_shader::HwStage::Ps,
             dxil: vec![],
             user_data: vec![],

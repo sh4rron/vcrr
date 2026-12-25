@@ -799,6 +799,7 @@ mod tests {
             })
             .collect();
         HostShader {
+            static_views: Vec::new(),
             stage: HwStage::Cs,
             global_sampler_regs: false,
             dxil: Vec::new(),

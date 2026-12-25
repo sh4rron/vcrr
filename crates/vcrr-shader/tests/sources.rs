@@ -134,12 +134,13 @@ fn include_targets_are_data_and_path_modules_are_translator_code() {
             );
         }
     }
+    let mut included = std::collections::BTreeSet::new();
+    for from in rust_inputs() {
+        let tokens = normalize::code_tokens(&files[from]);
+        included.extend(include_targets(&tokens).map(|target| resolve(from, &target)));
+    }
     for name in data {
-        let included = rust_inputs().any(|from| {
-            let tokens = normalize::code_tokens(&files[from]);
-            include_targets(&tokens).any(|target| resolve(from, &target) == *name)
-        });
-        assert!(included, "{name} is a data source no translator code includes");
+        assert!(included.contains(*name), "{name} is a data source no translator code includes");
     }
 }
 
@@ -181,7 +182,8 @@ fn translator_digests_match_the_normalized_sources_on_disk() {
     let scoped: Vec<&str> = vcrr_shader::SCOPED_DIGESTS.iter().map(|(n, _)| *n).collect();
     assert_eq!(scoped, vcrr_shader::scoped_sources());
     for (name, digest) in vcrr_shader::SCOPED_DIGESTS {
-        let input = normalize::digest_input(normalize::SCOPED_DOMAIN, [(*name, files[*name].as_str())]);
+        let core = vcrr_shader::sources().iter().map(|&n| (n, files[n].as_str()));
+        let input = normalize::scoped_input(name, &files[*name], core);
         assert_eq!(blake3::hash(&input).as_bytes(), digest, "{name}");
     }
 }
@@ -303,4 +305,63 @@ fn finds_test_only_modules_beside_and_below_their_parent() {
     assert_eq!(test_only_modules("emit/mod.rs", decl), ["emit/tests.rs", "emit/more.rs"]);
     assert_eq!(test_only_modules("lib.rs", decl), ["tests.rs", "more.rs"]);
     assert!(test_only_modules("ir.rs", "#[cfg(test)]\nmod tests {\n}\n").is_empty());
+}
+
+#[test]
+fn a_tune_table_entries_edit_leaves_the_translator_digest() {
+    let files = all_sources();
+    let data = "emit/by_hash/tune_table_entries.rs";
+    assert!(vcrr_shader::data_sources().contains(&data));
+    let mut edited = files.clone();
+    let text = edited.get_mut(data).unwrap();
+    *text = text.replacen("&[", "&[\n    (0x0123_4567_89ab_cdef, TUNE_NO_PRESSURE_HOIST),", 1);
+    assert_ne!(edited[data], files[data]);
+    assert_eq!(translator_digest(&edited), vcrr_shader::TRANSLATOR_DIGEST);
+}
+
+#[test]
+fn tracing_log_edits_leave_shader_cache_digest_unchanged() {
+    let same = |a: &str, b: &str| {
+        normalize::normalized_without_tracing(a) == normalize::normalized_without_tracing(b)
+    };
+    assert!(same(
+        "fn open(x: u32) { tracing::info!(x, \"old log message\"); let y = x + 1; }",
+        "fn open(x: u32) { tracing::warn!(val = %x, \"rewritten message {x}\"); let y = x + 1; }"
+    ));
+    assert!(same(
+        "fn open(x: u32) { let y = x + 1; }",
+        "fn open(x: u32) { tracing::debug!(x, \"added log\"); let y = x + 1; }"
+    ));
+    assert!(same(
+        "match r { Ok(v) => v, Err(e) => { tracing::warn!(error = %e, \"msg a\"); return; } }",
+        "match r { Ok(v) => v, Err(e) => { tracing::error!(\"msg b\"); return; } }"
+    ));
+    assert!(!same(
+        "fn open(x: u32) { tracing::info!(\"msg\"); let y = x + 1; }",
+        "fn open(x: u32) { tracing::info!(\"msg\"); let y = x + 2; }"
+    ));
+}
+
+#[test]
+fn window_hooks_rekey_only_the_window_scope() {
+    fn keys(source: &str, module: &str) -> (Vec<u8>, Vec<u8>) {
+        let core = [("emit/lower.rs", source)];
+        (
+            normalize::digest_input(normalize::TRANSLATOR_DOMAIN, core),
+            normalize::scoped_input("emit/window_rooms.rs", module, core),
+        )
+    }
+    let source = "common();\n// BEGIN window shader scope\nwindow();\n// END window shader scope\n";
+    let (global, local) = keys(source, "fn window() {}");
+    let (plain, _) = keys("common();", "fn window() {}");
+    assert_eq!(global, plain);
+    let (same, edited) = keys(&source.replace("window()", "changed()"), "fn window() {}");
+    assert_eq!(global, same);
+    assert_ne!(local, edited);
+    let (same, edited) = keys(source, "fn window() { new_rule(); }");
+    assert_eq!(global, same);
+    assert_ne!(local, edited);
+    let (edited, same) = keys(&source.replace("common()", "other()"), "fn window() {}");
+    assert_ne!(global, edited);
+    assert_eq!(local, same);
 }

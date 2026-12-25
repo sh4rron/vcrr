@@ -25,7 +25,7 @@
 Entry {
     hash: 0x0fa0_a1fc_b90a_8d21,
     unread: &[],
-    own_lanes: &[],
+    own_lanes: &[0x1a98, 0x1ad0, 0x3090],
     unrolled: &[],
     sites: &[
         // s6 2: view at table +0x60 (s[24:27], loaded at 0x6d8); the root pointer loaded at

@@ -836,6 +836,7 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
         written_table_uavs.push(place);
     }
     let shader = HostShader {
+        static_views: Vec::new(),
         store_provenance: StoreProvenance { store_flags, accesses_resources, written_table_uavs },
         stage,
         dxil,
@@ -941,6 +942,7 @@ fn d3d12_shed_dxil_recreates_pso_and_matches_dispatch() {
 #[cfg(test)]
 fn title_numbered(stage: HwStage) -> HostShader {
     HostShader {
+        static_views: Vec::new(),
         stage,
         dxil: Vec::new(),
         user_data: Vec::new(),
@@ -1181,7 +1183,7 @@ mod cert_tests {
         assert_eq!(dense("on"), unset);
         assert_ne!(dense("0"), unset);
         assert_eq!(dense("off"), dense("0"));
-        assert_ne!(profile(&[("VCRR_FLM3", "1")]), unset);
+        assert_ne!(profile(&[("VCRR_FLM3", "0")]), unset);
     }
 
     #[test]

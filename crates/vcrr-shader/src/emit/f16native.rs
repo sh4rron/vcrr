@@ -101,4 +101,105 @@ mod tests {
             }
         }
     }
+
+    /// The f32 of half `h`, exactly, built in f64 (independent of both forms).
+    fn widen(h: u32) -> u32 {
+        let sign = (h & 0x8000) << 16;
+        let e = (h >> 10) & 0x1F;
+        let m = h & 0x3FF;
+        if e == 0x1F {
+            return sign | 0x7F80_0000 | m << 13;
+        }
+        let v = if e == 0 {
+            f64::from(m) * 2f64.powi(-24)
+        } else {
+            f64::from(m + 1024) * 2f64.powi(e as i32 - 25)
+        };
+        (v as f32).to_bits() | sign
+    }
+
+    /// IEEE binary16 of the f32 `x`, from its exact value in f64: to nearest
+    /// even, or toward zero (`rtz`: an overflow gives the largest half). As the
+    /// console narrows: an f32 denormal reads as zero; a NaN keeps the top of
+    /// its payload, quieted.
+    fn ieee(x: u32, rtz: bool) -> u32 {
+        let sign = (x >> 16) & 0x8000;
+        let a = x & 0x7FFF_FFFF;
+        if a > 0x7F80_0000 {
+            return sign | 0x7E00 | ((a >> 13) & 0x3FF);
+        }
+        if a == 0x7F80_0000 {
+            return sign | 0x7C00;
+        }
+        if a < 0x80_0000 {
+            return sign;
+        }
+        sign | ieee_magnitude(f64::from(f32::from_bits(a)), rtz)
+    }
+
+    /// The binary16 bits of a finite `v >= 0` (no sign), rounded once from `v`.
+    fn ieee_magnitude(v: f64, rtz: bool) -> u32 {
+        if v.is_infinite() {
+            return 0x7C00;
+        }
+        let round = |q: f64| if rtz { q.trunc() } else { q.round_ties_even() };
+        if v < 2f64.powi(-14) {
+            return round(v * 2f64.powi(24)) as u32;
+        }
+        let mut e = v.log2().floor() as i32;
+        // (log2 of a value just under a power of two may round up)
+        if 2f64.powi(e) > v {
+            e -= 1;
+        }
+        let mut m = round(v / 2f64.powi(e - 10)) as u32;
+        if m == 2048 {
+            m = 1024;
+            e += 1;
+        }
+        if e > 15 {
+            return if rtz { 0x7BFF } else { 0x7C00 };
+        }
+        ((e + 15) as u32) << 10 | (m - 1024)
+    }
+
+    /// Every half, widened, narrows back to itself in both forms; NaNs as the console's.
+    #[test]
+    fn every_half_round_trips_in_both_forms() {
+        for h in 0..=0xFFFFu32 {
+            let x = widen(h);
+            let nan = (h & 0x7FFF) > 0x7C00;
+            let want = if nan { (h & 0x8000) | 0x7E00 | (h & 0x3FF) } else { h };
+            for rtz in [false, true] {
+                assert_eq!(ieee(x, rtz), want, "reference h={h:#06x} rtz={rtz}");
+                assert_eq!(emulated(x, rtz), want, "emulation h={h:#06x} rtz={rtz}");
+                assert_eq!(short(x, rtz), want, "short h={h:#06x} rtz={rtz}");
+            }
+        }
+    }
+
+    /// A fixed sample of f32 bit patterns: every top 19 bits (sign, exponent,
+    /// top 10 mantissa bits) with the low 13 bits at the rounding edges and
+    /// two pseudo-random values.
+    fn sample() -> impl Iterator<Item = u32> {
+        const LOW: [u32; 12] = [0, 1, 0x7FF, 0x800, 0x801, 0xFFE, 0xFFF, 0x1000, 0x1001, 0x17FF, 0x1800, 0x1FFF];
+        let mut seed = 0x9E37_79B9u32;
+        (0..1u32 << 19).flat_map(move |hi| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let r = seed >> 19;
+            LOW.iter().copied().chain([r, r ^ 0x1555]).map(move |lo| hi << 13 | lo)
+        })
+    }
+
+    /// The emulation is IEEE (to nearest even and toward zero) and the short
+    /// form is the emulation, bit for bit, on the sample.
+    #[test]
+    fn sampled_f32_short_form_is_the_emulation_is_ieee() {
+        for x in sample() {
+            for rtz in [false, true] {
+                let e = emulated(x, rtz);
+                assert_eq!(e, ieee(x, rtz), "emulation vs IEEE x={x:#010x} rtz={rtz}");
+                assert_eq!(short(x, rtz), e, "short vs emulation x={x:#010x} rtz={rtz}");
+            }
+        }
+    }
 }

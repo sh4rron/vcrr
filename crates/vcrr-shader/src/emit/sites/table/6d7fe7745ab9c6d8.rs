@@ -42,7 +42,7 @@
 Entry {
     hash: 0x6d7f_e774_5ab9_c6d8,
     unread: &[],
-    own_lanes: &[],
+    own_lanes: &[0x1768, 0x3228, 0x4288, 0x5b30, 0x6e78, 0x8438],
     unrolled: &[],
     sites: &[
         // First structure, near: view at table +0x20 (s[24:27], loaded at 0x5fc); the root

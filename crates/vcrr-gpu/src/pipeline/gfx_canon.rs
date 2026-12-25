@@ -564,6 +564,7 @@ mod tests {
 
     fn reading(stage: HwStage, places: &[(u32, u32)]) -> HostShader {
         HostShader {
+            static_views: Vec::new(),
             stage,
             dxil: Vec::new(),
             user_data: places

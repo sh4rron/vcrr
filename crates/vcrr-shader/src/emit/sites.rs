@@ -90,6 +90,13 @@ pub fn counted() -> bool {
     cfg!(feature = "diagnostics")
 }
 
+/// Committed triangle source for a device-qualified translation profile.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TrianglePositions { Pool, Sm610, NvapiOp98 }
+
+pub const NVAPI_REGISTER: u32 = 127;
+pub const NVAPI_SPACE: u32 = 99;
+const HOST_NVAPI_OP98: u8 = 16;
 const HOST_INITIALIZED: u8 = 1;
 const HOST_RAY_QUERIES: u8 = 2;
 const HOST_TRIANGLE_POSITIONS: u8 = 4;
@@ -100,9 +107,15 @@ static HOST_RT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0
 
 /// Records the selected device's capabilities for RT translation.
 pub fn set_host_rt(queries: bool, triangle_positions: bool, committed_guard: bool) {
+    set_host_rt_mode(queries, if triangle_positions { TrianglePositions::Sm610 } else { TrianglePositions::Pool }, committed_guard);
+}
+
+/// Selects an explicit source. The runtime must qualify the extension before publishing it.
+pub fn set_host_rt_mode(queries: bool, positions: TrianglePositions, committed_guard: bool) {
     let bits = HOST_INITIALIZED
         | (u8::from(queries) * HOST_RAY_QUERIES)
-        | (u8::from(queries && triangle_positions) * HOST_TRIANGLE_POSITIONS)
+        | (u8::from(queries && positions == TrianglePositions::Sm610) * HOST_TRIANGLE_POSITIONS)
+        | (u8::from(queries && positions == TrianglePositions::NvapiOp98) * HOST_NVAPI_OP98)
         | (u8::from(queries && committed_guard) * HOST_COMMITTED_GUARD);
     HOST_RT.store(bits, std::sync::atomic::Ordering::Release);
 }
@@ -124,6 +137,21 @@ pub fn host_ray_queries() -> bool {
 /// Whether extended RT translations fetch triangle positions from the acceleration structure.
 pub fn triangle_positions_6_10() -> bool {
     HOST_RT.load(std::sync::atomic::Ordering::Acquire) & HOST_TRIANGLE_POSITIONS != 0
+}
+
+/// Offline translation can explicitly request the NVIDIA ABI. A device
+/// profile, including a failed or unavailable probe, always takes precedence.
+pub fn nvapi_op98() -> bool {
+    let host = HOST_RT.load(std::sync::atomic::Ordering::Acquire);
+    if host & HOST_INITIALIZED != 0 {
+        return host & HOST_NVAPI_OP98 != 0;
+    }
+    static OFFLINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFFLINE.get_or_init(|| std::env::var("VCRR_RT_NVAPI_NATIVE").is_ok_and(|v| v == "1"))
+}
+
+pub(crate) fn has_vertex_consumers(hash: u64) -> bool {
+    table().iter().any(|e| e.hash == hash && e.sites.iter().any(Site::needs_triangle_vertices))
 }
 
 /// Guard all committed queries on affected Intel devices.
@@ -529,6 +557,13 @@ impl Site {
         }
     }
 
+    /// Every member writes the same committed field registers. A corner load at
+    /// the join may be listed on a different member from the one that traced.
+    pub(crate) fn needs_triangle_vertices(&self) -> bool {
+        let consumes = |s: &Site| s.loads.iter().any(|&(_, f)| matches!(f, Field::TriangleVertex(_)));
+        consumes(self) || self.group_sites().into_iter().any(consumes)
+    }
+
     /// The other sites of its group, where the site is one of the table's (found by its
     /// place) or of the entry the site finder is having checked; none for a site made
     /// elsewhere (the tests').
@@ -641,6 +676,7 @@ thread_local! {
 
 mod derive;
 mod local;
+pub mod sun_shadows;
 
 /// Programs in the table.
 pub const PROGRAMS: usize = ENTRIES.len() + local::MAX;
@@ -2229,8 +2265,18 @@ fn exec_within(p: &Program, defs: &HashMap<Value, (usize, usize)>, u: Value, r: 
     }
 }
 
+/// Whether the tables' lists of lane-local first-lane reads apply. Default ON;
+/// `VCRR_RT_OWN_LANES=0` leaves every read as the first lane's (the translation before the lists).
+fn own_lanes_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("VCRR_RT_OWN_LANES").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no")))
+}
+
 /// Whether the substituted entry makes this first-lane read lane-local.
 pub(crate) fn own_lane_read(ordinal: u32, offset: usize) -> bool {
+    if !own_lanes_on() {
+        return false;
+    }
     let mut first = 0;
     for entry in table() {
         let end = first + entry.sites.len() as u32;
@@ -2392,6 +2438,10 @@ fn first_lane_check(site: &Site, body: &Body, p: &Program, w: &[bool], range: &R
                 return Err(format!(
                     "body: the first lane's read at {o:#x} reads a record of the candidate's geometry and is read other than as a scalar load's offset"
                 ));
+            }
+            if geometry {
+                // (no proof, see above: the sites that rely on it are named)
+                tracing::info!("RT-SITE: the first lane's read at {o:#x} relies on a geometry record pick (no proof)");
             }
         }
     }
@@ -5333,7 +5383,7 @@ pub fn report_offline(c: &crate::Container, native: &crate::NativeProgram, p: &P
         derive::dump(hash, p);
         for line in derive::report(hash, native, p) {
             if derive == 1 {
-                eprintln!("RT-DERIVE {hash:016x}: {line}");
+                tracing::info!("RT-DERIVE {hash:016x}: {line}");
             } else if let Some(verdict) = line.strip_prefix("check: the entry as found: ") {
                 println!("sites {hash:016x}: {verdict}");
             }
@@ -5366,13 +5416,32 @@ fn loops_kept(native: &crate::NativeProgram, p: &Program, q: &Program) -> bool {
 
 /// One line about program `hash` in the log.
 pub(crate) fn note(hash: u64, what: &str) {
-    eprintln!("RT-HOST {hash:016x}: {what}");
+    tracing::info!("RT-HOST {hash:016x}: {what}");
 }
 
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The six reflection tables name their lane-local first-lane reads, so a glass reflection's
+    /// per-lane picks stay per lane (`VCRR_RT_OWN_LANES=0` takes them from the first lane again).
+    #[test]
+    fn the_reflection_tables_list_their_own_lane_reads() {
+        for (hash, first, count) in [
+            (0x08e5_0a38_1bf0_a55d_u64, 0x19c0, 3),
+            (0x0fa0_a1fc_b90a_8d21, 0x1a98, 3),
+            (0x381e_f164_94cc_782d, 0x19a0, 6),
+            (0x41d9_4341_5588_0e8a, 0x1620, 14),
+            (0x6d7f_e774_5ab9_c6d8, 0x1768, 6),
+            (0x8e5d_070d_8d47_93ea, 0x18b8, 6),
+        ] {
+            let e = table().iter().find(|e| e.hash == hash).unwrap_or_else(|| panic!("{hash:016x} not in the table"));
+            assert_eq!(e.own_lanes.len(), count, "{hash:016x}");
+            assert_eq!(e.own_lanes[0], first, "{hash:016x}");
+            assert!(e.own_lanes.windows(2).all(|w| w[0] < w[1]), "{hash:016x} sorted");
+        }
+    }
 
     const BODY: Body = Body {
         c: 0x100,
@@ -5777,8 +5846,8 @@ mod tests {
     }
 
     /// The lanes' own reads an entry lists lie in its sites' candidate bodies; the loops it
-    /// takes pass by pass lie after its walks. Only the shadow programs at a quarter and an
-    /// eighth list any.
+    /// takes pass by pass lie after its walks. The shadow programs at a quarter and an
+    /// eighth list some, and the six reflection programs.
     #[test]
     fn own_lanes_lie_in_bodies() {
         for e in table() {
@@ -5790,7 +5859,22 @@ mod tests {
             }
         }
         let listing: Vec<u64> = table().iter().filter(|e| !e.own_lanes.is_empty() || !e.unrolled.is_empty()).map(|e| e.hash).collect();
-        assert_eq!(listing, [0x0e64_f14f_ae06_0d04, 0x96cc_b14e_f981_fd85, 0xcaf9_6a32_2914_5fa6]);
+        let mut want = [
+            0x0e64_f14f_ae06_0d04,
+            0x96cc_b14e_f981_fd85,
+            0xcaf9_6a32_2914_5fa6,
+            // The six reflection V-buffer programs: each lane's own vertex-buffer picks.
+            0x08e5_0a38_1bf0_a55d,
+            0x0fa0_a1fc_b90a_8d21,
+            0x381e_f164_94cc_782d,
+            0x41d9_4341_5588_0e8a,
+            0x6d7f_e774_5ab9_c6d8,
+            0x8e5d_070d_8d47_93ea,
+        ];
+        let mut listing = listing;
+        want.sort_unstable();
+        listing.sort_unstable();
+        assert_eq!(listing, want);
     }
 
     /// A first lane's read the entry makes the lane's own: a vector instruction's operand in the

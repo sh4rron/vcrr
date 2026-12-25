@@ -200,7 +200,11 @@ impl Validator {
             let mut status = 0;
             let get_status: unsafe extern "system" fn(Object, *mut Hresult) -> Hresult =
                 method(result, 3);
-            get_status(result, &mut status);
+            let hr = get_status(result, &mut status);
+            if hr < 0 {
+                release(result);
+                return Err(format!("GetStatus failed: {hr:#x}"));
+            }
             let mut text = String::new();
             if status < 0 {
                 let mut errors: Object = std::ptr::null_mut();

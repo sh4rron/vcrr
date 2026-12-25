@@ -653,7 +653,8 @@ pub(super) fn emit(
 
 pub(super) fn or_lut(joined: Result<Vec<V>, String>, lut: &[V], hash: u64) -> Vec<V> {
     joined.unwrap_or_else(|why| {
-        eprintln!("HDR-JOIN {hash:016x}: not joined: {why}");
+        super::hdr_join::count_fallback(super::hdr_join::Fallback::JoinFailed);
+        tracing::info!("HDR-JOIN {hash:016x}: not joined: {why}");
         lut.to_vec()
     })
 }

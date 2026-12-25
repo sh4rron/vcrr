@@ -14,19 +14,33 @@ const SOURCES: &[&str] = &[
     "emit/bitcode/d2.rs",
     "emit/bitcode/heap_views.rs",
     "emit/bitcode/host_multiplies.rs",
+    "emit/bitcode/d2/vote_lut.rs",
     "emit/bitcode/lds_preload.rs",
     "emit/bitcode/load_vec.rs",
     "emit/bitcode/opt.rs",
+    "emit/bitcode/opt/blackwell_reg.rs",
     "emit/bitcode/opt/bounded_loops.rs",
     "emit/bitcode/opt/cbv_remat.rs",
+    "emit/bitcode/opt/certain_loads.rs",
     "emit/bitcode/opt/finite_legacy_mul.rs",
     "emit/bitcode/opt/flm3.rs",
     "emit/bitcode/opt/flm_bounds.rs",
     "emit/bitcode/opt/gfx_flow.rs",
+    "emit/bitcode/opt/guarded.rs",
     "emit/bitcode/opt/guarded_facts.rs",
     "emit/bitcode/opt/half_lanes.rs",
+    "emit/bitcode/opt/hot4k.rs",
+    "emit/bitcode/opt/lds_init.rs",
+    "emit/bitcode/opt/loop_guard_break.rs",
+    "emit/bitcode/opt/phi_forwarders.rs",
     "emit/bitcode/opt/pressure.rs",
+    "emit/bitcode/opt/resolve_reads.rs",
+    "emit/bitcode/opt/retry.rs",
+    "emit/bitcode/opt/sm120_picks.rs",
     "emit/bitcode/opt/trial.rs",
+    "emit/bitcode/opt/use_recompute.rs",
+    "emit/bitcode/opt/use_recompute/measured.rs",
+    "emit/bitcode/opt/wavec_barriers.rs",
     "emit/bitcode/opt/bitcode_passes.rs",
     "emit/bitcode/pairs.rs",
     "emit/bitcode/pass.rs",
@@ -45,7 +59,7 @@ const SOURCES: &[&str] = &[
     "emit/halves.rs",
     "emit/interphigh.rs",
     "emit/lower.rs",
-    "emit/window_rooms.rs",
+    "emit/lower/quad_perm.rs",
     "emit/store_provenance.rs",
     "emit/made.rs",
     "emit/meshcounts.rs",
@@ -58,6 +72,7 @@ const SOURCES: &[&str] = &[
     "emit/tile_balance.rs",
     "emit/wave.rs",
     "gfx10/fields.rs",
+    "gfx10/lane_flags.rs",
     "gfx10/mod.rs",
     "gfx10/opcodes.rs",
     "gfx10/sp3.rs",
@@ -86,9 +101,16 @@ const SCOPED_SOURCES: &[&str] = &[
     "emit/heat_haze.rs",
     "emit/rr_raw.rs",
     "emit/lower/reflection_color.rs",
+    "emit/sites/sun_shadows.rs",
+    "emit/sun_alpha.rs",
+    "emit/sun_rr.rs",
+    "emit/window_rooms.rs",
+    "emit/nine_mean.rs",
+    "emit/lamp_list.rs",
 ];
 
 const DATA_SOURCES: &[&str] = &[
+    "emit/bitcode/opt/blackwell_cliff_table.rs",
     "emit/join/hdr_join.ll",
     "emit/by_hash/alike.rs",
     "emit/by_hash/batched_lane_reads.rs",
@@ -98,12 +120,12 @@ const DATA_SOURCES: &[&str] = &[
     "emit/by_hash/code.rs",
     "emit/by_hash/constants_in_place.rs",
     "emit/by_hash/counted_views.rs",
+    "emit/by_hash/cube_arrays.rs",
     "emit/by_hash/defrag_scan.rs",
     "emit/by_hash/exchanged_adds.rs",
     "emit/by_hash/fog_tile_bounds.rs",
     "emit/by_hash/hair_shadows.rs",
     "emit/by_hash/half_wave_lds.rs",
-    "emit/by_hash/idle_lds_reads.rs",
     "emit/by_hash/idle_raw_loads.rs",
     "emit/by_hash/lds_bytes.rs",
     "emit/by_hash/loops_open.rs",
@@ -116,6 +138,7 @@ const DATA_SOURCES: &[&str] = &[
     "emit/by_hash/sound_legacy_muls.rs",
     "emit/by_hash/stripped_gone.rs",
     "emit/by_hash/tiled_shadow_pairs.rs",
+    "emit/by_hash/tune_table_entries.rs",
     "emit/by_hash/whole.rs",
     "emit/sites/table.rs",
     "emit/sites/table/002e93a6cc2aa355.rs",
@@ -185,11 +208,15 @@ const DATA_SOURCES: &[&str] = &[
 ];
 
 const AUX_SOURCES: &[&str] = &[
+    "emit/bitcode/cbuffer_rows.rs",
     "emit/buffer_tests.rs",
+    "emit/by_hash/wide_tiles_tests.rs",
     "emit/execz_tests.rs",
     "emit/host.rs",
+    "emit/partial_wave_tests.rs",
     "emit/sites/derive.rs",
     "emit/sites/local.rs",
+    "emit/user_zero_rows_tests.rs",
     "emit/validator.rs",
     "ir/tests.rs",
 ];
@@ -245,9 +272,8 @@ fn emit_translator_digest() {
     out.push_str("#[doc = \"Digest of each scoped source ([`scoped_sources`]), fed only for the programs it can apply to.\"]\npub const SCOPED_DIGESTS: &[(&str, [u8; 32])] = &[");
     for &name in SCOPED_SOURCES {
         let text = read_listed(&src, name);
-        let digest = blake3::hash(&normalize::digest_input(
-            normalize::SCOPED_DOMAIN,
-            [(name, text.as_str())],
+        let digest = blake3::hash(&normalize::scoped_input(
+            name, &text, core.iter().map(|(n, t)| (*n, t.as_str())),
         ));
         write!(out, "({name:?}, {}),", byte_array(digest.as_bytes())).unwrap();
     }

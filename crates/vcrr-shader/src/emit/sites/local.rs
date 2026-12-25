@@ -14,7 +14,8 @@ pub(super) const MAX: usize = 64;
 /// Whether only the files' entries are used (`VCRR_SITES_LOCAL_ONLY=1`: the listed table set
 /// aside, to try the finder's entries for programs the table lists).
 pub(super) fn only() -> bool {
-    std::env::var_os("VCRR_SITES_LOCAL").is_some_and(|d| !d.is_empty())
+    cfg!(feature = "diagnostics")
+        && std::env::var_os("VCRR_SITES_LOCAL").is_some_and(|d| !d.is_empty())
         && std::env::var("VCRR_SITES_LOCAL_ONLY").is_ok_and(|v| v.trim() == "1")
 }
 
@@ -306,10 +307,22 @@ pub(super) fn parse(text: &str) -> Result<Entry, String> {
 
 /// The entries of the files in `VCRR_SITES_LOCAL` (`<16 hex digits>.sites`, the program's hash),
 /// in the order of their hashes: at most [`MAX`], none for a program `listed` already.
+///
+/// Only a diagnostics build reads them: the checker proves an entry against the program but not
+/// its flags, its mask or a field's kind, so a file's entry is a developer's, not a player's.
 pub(super) fn load(listed: &dyn Fn(u64) -> bool) -> Vec<Entry> {
     let Some(dir) = std::env::var_os("VCRR_SITES_LOCAL").filter(|d| !d.is_empty()) else { return Vec::new() };
-    let Ok(read) = std::fs::read_dir(&dir) else {
-        eprintln!("RT-LOCAL: VCRR_SITES_LOCAL: the folder {} cannot be read", std::path::Path::new(&dir).display());
+    if !cfg!(feature = "diagnostics") {
+        tracing::warn!("RT-LOCAL: VCRR_SITES_LOCAL is set and not read: local entries are for diagnostics builds");
+        return Vec::new();
+    }
+    load_from(std::path::Path::new(&dir), listed)
+}
+
+/// [`load`] from a folder, whatever the build.
+fn load_from(dir: &std::path::Path, listed: &dyn Fn(u64) -> bool) -> Vec<Entry> {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        tracing::warn!("RT-LOCAL: VCRR_SITES_LOCAL: the folder {} cannot be read", dir.display());
         return Vec::new();
     };
     let mut files: Vec<(u64, std::path::PathBuf)> = read
@@ -325,20 +338,24 @@ pub(super) fn load(listed: &dyn Fn(u64) -> bool) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::new();
     for (h, path) in files {
         if listed(h) {
-            eprintln!("RT-LOCAL {h:016x}: not read: the program is in the table");
+            tracing::info!("RT-LOCAL {h:016x}: not read: the program is in the table");
             continue;
         }
         if out.len() == MAX {
-            eprintln!("RT-LOCAL {h:016x}: not read: {MAX} entries from files already");
+            tracing::warn!("RT-LOCAL {h:016x}: not read: {MAX} entries from files already");
             continue;
         }
         match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| parse(&t)) {
             Ok(e) if e.hash == h => {
-                eprintln!("RT-LOCAL {h:016x}: {} sites read from {}", e.sites.len(), path.display());
+                tracing::info!(
+                    "RT-LOCAL {h:016x}: {} sites read from {}; accepted by the checker, NOT PROVEN: flags, mask, field kinds",
+                    e.sites.len(),
+                    path.display()
+                );
                 out.push(e);
             }
-            Ok(e) => eprintln!("RT-LOCAL {h:016x}: not read: the file's entry is for {:016x}", e.hash),
-            Err(why) => eprintln!("RT-LOCAL {h:016x}: not read: {why}"),
+            Ok(e) => tracing::warn!("RT-LOCAL {h:016x}: not read: the file's entry is for {:016x}", e.hash),
+            Err(why) => tracing::warn!("RT-LOCAL {h:016x}: not read: {why}"),
         }
     }
     out
@@ -359,7 +376,7 @@ pub(super) fn write(hash: u64, text: &str, notes: &[String]) {
     t.push('\n');
     let path = dir.join(format!("{hash:016x}.sites"));
     if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, t)) {
-        eprintln!("RT-LOCAL {hash:016x}: not written to {}: {e}", path.display());
+        tracing::warn!("RT-LOCAL {hash:016x}: not written to {}: {e}", path.display());
     }
     // (an earlier run's refusal no longer stands)
     let _ = std::fs::remove_file(dir.join(format!("{hash:016x}.refused.txt")));
@@ -411,6 +428,25 @@ mod tests {
             read += 1;
         }
         assert_eq!(read, super::super::LISTED.len());
+    }
+
+    /// The folder reader reads a valid file (in any build: the gate is in `load`).
+    #[test]
+    fn a_folder_of_entries_is_read_and_unlisted_programs_only() {
+        let e = &super::super::LISTED[0];
+        let dir = std::env::temp_dir().join(format!("vcrr-sites-local-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{:016x}.sites", e.hash)), super::super::derive::rust(e)).unwrap();
+        assert_eq!(load_from(&dir, &|_| false).len(), 1);
+        assert!(load_from(&dir, &|h| h == e.hash).is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Without the diagnostics feature the variable names a folder that is not read.
+    #[cfg(not(feature = "diagnostics"))]
+    #[test]
+    fn a_player_build_reads_no_local_entries() {
+        assert!(!only());
     }
 
     /// A text that is not an entry is refused with a reason, not read in part.

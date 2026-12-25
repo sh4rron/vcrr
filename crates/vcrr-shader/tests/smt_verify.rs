@@ -1263,7 +1263,7 @@ fn prove_c1_pow2_residue_non_aliasing_and_store_commutativity() {
 
 #[test]
 fn prove_quad_live_2x_quad_op_swap_xy_butterfly_equivalence() {
-    // R4 #4: 2x quadOp(SwapX/SwapY) butterfly equals 4x quadReadLaneAt OR
+    // R4 Harbor #4: 2x quadOp(SwapX/SwapY) butterfly equals 4x quadReadLaneAt OR
     // for every lane l in {0,1,2,3}, including helper lanes (`x[l] = ite(is_helper[l], 0, live[l])`).
     let s = Solver::new(TIMEOUT_MS);
     let mut x = [std::ptr::null_mut(); 4];
@@ -1295,7 +1295,7 @@ fn prove_quad_live_2x_quad_op_swap_xy_butterfly_equivalence() {
     }
     s.assert(any_diff);
     s.assert_unsat(
-        "R4 #4 quad_live SwapX/SwapY butterfly",
+        "R4 Harbor #4 quad_live SwapX/SwapY butterfly",
         &[("x0", x[0]), ("x1", x[1]), ("x2", x[2]), ("x3", x[3])],
     );
 }

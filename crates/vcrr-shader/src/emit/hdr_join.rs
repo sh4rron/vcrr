@@ -3,6 +3,44 @@
 use crate::gfx10::{Fields, NULL, Operand};
 use crate::ir::{Inst, Program, Reg, Value};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Why an HDR join was left out and the SDR picture kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fallback {
+    /// A finder did not find its site in the program (`logged`).
+    SiteNotFound,
+    /// The composite's HDR flag is absent.
+    CompositeFlagAbsent,
+    /// The native dither flag is absent.
+    DitherFlagAbsent,
+    /// The join could not be built (`join::or_lut`).
+    JoinFailed,
+    /// The shoulder's factor or the transfer mode has no value.
+    ShoulderValueMissing,
+}
+
+impl Fallback {
+    pub const ALL: [Fallback; 5] = [
+        Fallback::SiteNotFound,
+        Fallback::CompositeFlagAbsent,
+        Fallback::DitherFlagAbsent,
+        Fallback::JoinFailed,
+        Fallback::ShoulderValueMissing,
+    ];
+}
+
+static FALLBACKS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// Counts one fall-back, next to the line that logs it.
+pub(super) fn count_fallback(why: Fallback) {
+    FALLBACKS[why as usize].fetch_add(1, Ordering::Relaxed);
+}
+
+/// How often each fall-back has happened in this process, in `Fallback::ALL` order.
+pub fn fallback_counts() -> [(Fallback, u64); 5] {
+    Fallback::ALL.map(|why| (why, FALLBACKS[why as usize].load(Ordering::Relaxed)))
+}
 
 pub const PROGRAMS: &[u64] = &[
     0x7c64_9c42_2f62_08e4,
@@ -118,7 +156,8 @@ pub(super) fn sites(p: &Program, hash: u64) -> Sites {
                 lut.hdr_flag = sites.hdr_flag;
                 sites.lut = (lut.hdr_flag.is_some()).then_some(lut);
                 if lut.hdr_flag.is_none() {
-                    eprintln!("HDR-JOIN {hash:016x}: not joined: composite HDR flag is absent");
+                    count_fallback(Fallback::CompositeFlagAbsent);
+                    tracing::info!("HDR-JOIN {hash:016x}: not joined: composite HDR flag is absent");
                 }
             }
         }
@@ -148,7 +187,10 @@ pub(super) fn sites(p: &Program, hash: u64) -> Sites {
 
 fn logged<T>(hash: u64, result: Result<T, &'static str>) -> Option<T> {
     result
-        .map_err(|why| eprintln!("HDR-JOIN {hash:016x}: not joined: {why}"))
+        .map_err(|why| {
+            count_fallback(Fallback::SiteNotFound);
+            tracing::info!("HDR-JOIN {hash:016x}: not joined: {why}")
+        })
         .ok()
 }
 
@@ -455,7 +497,8 @@ fn find_blit(code: &Code, hash: u64) -> Result<Blit, &'static str> {
         None
     };
     if hash == BLITS[1] && dither_flag.is_none() {
-        eprintln!("HDR-JOIN {hash:016x}: not joined: native dither flag is absent");
+        count_fallback(Fallback::DitherFlagAbsent);
+        tracing::info!("HDR-JOIN {hash:016x}: not joined: native dither flag is absent");
     }
     Ok(Blit {
         shoulder,

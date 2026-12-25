@@ -23,7 +23,7 @@
 Entry {
     hash: 0x8e5d_070d_8d47_93ea,
     unread: &[47],
-    own_lanes: &[],
+    own_lanes: &[0x18b8, 0x2ea0, 0x4eb0, 0x6508, 0x81f0, 0x9850],
     unrolled: &[],
     sites: &[
         // s6 2, past the radius: view at table +0x20 (s[24:27], loaded at 0x5fc); the root

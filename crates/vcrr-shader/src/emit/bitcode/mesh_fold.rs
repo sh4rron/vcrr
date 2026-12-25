@@ -1,4 +1,4 @@
-//! `W14-MESH-WORKGROUP-FOLD` (`Gitea#5441` / `5a5ba4452d`, cache tag `(8, 65)`):
+//! `W14-MESH-WORKGROUP-FOLD` (cache tag `(8, 65)`):
 //! Folds a `32 * passes`-thread (`64`, `96`, or `128` lanes) mesh shader whose lanes
 //! never interact (no LDS, no barriers, no quad ops, no cross-lane wave ops other than
 //! `waveReadLaneFirst`, no memory writes, constant `setMeshOutputCounts`) into a single
@@ -730,6 +730,16 @@ use crate::det::HashMap;
             && mesh_write_indices
                 .iter()
                 .all(|v| matches!(v, V::Inst(id) if tid_insts.contains(id)));
+
+        // Both output counts constant and zero: the capped trip count is 0, and the zero-trip
+        // rewrite below leaves a loop value pointing at a block that is no longer its
+        // predecessor. Refuse the fold before the module is touched.
+        if dynamic_trips
+            && let (Some(vc), Some(pc)) = (self.int_value(v_arg), self.int_value(p_arg))
+            && (vc.max(pc) as u32).min(passes * 32) == 0
+        {
+            return None;
+        }
 
         // 5. Partition block 0 and cut_blk into prologue (`keep_*`) vs loop body (`move_*`).
         //    In block 0 (when cut_blk == 0) we also keep waveReadLaneFirst inside body if
@@ -1670,5 +1680,48 @@ mod tests {
         let mut bad_tid = make_mesh(128, 1, false, false, false, false, true);
         assert!(!with_e3_mesh_fold_dyn(true, || with_w14_mesh_workgroup_fold(true, || bad_tid.try_fold_mesh_wave32(FOLD))));
         assert_eq!(bad_tid.threads, Some([128, 1, 1]));
+    }
+
+    #[test]
+    fn e3_mesh_fold_dyn_refuses_constant_zero_counts_and_stays_well_formed() {
+        use crate::emit::lower::TEST_HOST_WAVE32;
+        use crate::emit::with_e3_mesh_fold_dyn;
+        struct ResetWave(Option<bool>);
+        impl Drop for ResetWave {
+            fn drop(&mut self) {
+                TEST_HOST_WAVE32.set(self.0);
+            }
+        }
+        let _guard = ResetWave(TEST_HOST_WAVE32.replace(Some(true)));
+        // The mesh shader of `make_mesh`, but with setMeshOutputCounts(0, 0) and every output
+        // write indexed by the thread id, so the dynamic trip count is the only path left.
+        let mut s = make_mesh(128, 1, false, false, false, false, false);
+        let b = s.entry;
+        let z = s.m.i32(0);
+        let tid = s.m.blocks[b]
+            .body
+            .iter()
+            .copied()
+            .find(|&id| matches!(s.m.insts[id as usize].op, super::super::Op::Call(..)))
+            .map(super::super::V::Inst)
+            .expect("the thread id call");
+        let counts = s.m.blocks[b]
+            .body
+            .iter()
+            .copied()
+            .find(|&id| matches!(&s.m.insts[id as usize].op,
+                super::super::Op::Call(f, _) if s.m.funcs[*f as usize].name == "dx.op.setMeshOutputCounts"))
+            .expect("the counts call");
+        if let super::super::Op::Call(_, args) = &mut s.m.insts[counts as usize].op {
+            args[1] = z;
+            args[2] = z;
+        }
+        let void = s.t.void;
+        s.op(b, "emitIndices", Attr::NoUnwind, void, 169, &[tid, z, z, z]);
+        let before = s.m.blocks.len();
+        assert!(!with_e3_mesh_fold_dyn(true, || with_w14_mesh_workgroup_fold(true, || s.try_fold_mesh_wave32(FOLD))));
+        assert_eq!(s.threads, Some([128, 1, 1]));
+        assert_eq!(s.m.blocks.len(), before, "a refused fold adds no blocks");
+        assert!(s.m.well_formed().is_ok(), "{:?}", s.m.well_formed().err());
     }
 }

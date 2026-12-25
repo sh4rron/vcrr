@@ -175,6 +175,7 @@ impl SinkLcaMode {
 pub(crate) enum DemandSinkMode {
     Off,
     ExitLoadsOnly,
+    CertainLoads,
 }
 
 impl DemandSinkMode {
@@ -182,6 +183,7 @@ impl DemandSinkMode {
         match self {
             Self::Off => 1,
             Self::ExitLoadsOnly => 2,
+            Self::CertainLoads => 3,
         }
     }
 
@@ -189,6 +191,7 @@ impl DemandSinkMode {
         match s {
             "Off" | "off" => Some(Self::Off),
             "ExitLoadsOnly" | "exit_loads_only" => Some(Self::ExitLoadsOnly),
+            "CertainLoads" | "certain_loads" => Some(Self::CertainLoads),
             _ => None,
         }
     }
@@ -294,6 +297,9 @@ impl ShaderTuneVec {
         if explicitly_off("VCRR_E3_DEMAND_SINK") && self.demand_sink == Some(DemandSinkMode::ExitLoadsOnly) {
             self.demand_sink = None;
         }
+        if explicitly_off("VCRR_SINK_CERTAIN_LOADS") && self.demand_sink == Some(DemandSinkMode::CertainLoads) {
+            self.demand_sink = None;
+        }
         if explicitly_off("VCRR_E3_MESH_FOLD_DYN")
             && matches!(self.mesh_fold, Some(MeshFoldMode::V1DynTrip | MeshFoldMode::V2UniformHoist))
         {
@@ -389,189 +395,12 @@ const TUNE_PIXEL_ROOT_CBVS: ShaderTuneVec = ShaderTuneVec {
 };
 
 /// Verified compiled-in tune entries baked from `packaging/shader_tune_table.json` (verified 1:1 by unit test).
-const STATIC_TUNE_TABLE: &[(u64, ShaderTuneVec)] = &[
-    (0x5e19_7ce9_5da2_d6ad, TUNE_NO_HOIST_SHORT_F16),
-    (0x6697_dff1_5287_e544, TUNE_NO_HOIST_SHORT_F16),
-    (0x9938_c251_a313_fe28, TUNE_DEMAND_SINK_192),
-    (0x8bbc_bda6_008e_aa37, TUNE_NO_PRESSURE_HOIST),
-    (0xb375_6505_5f2f_7d3b, TUNE_NO_PRESSURE_HOIST),
-    (0x4cde_9067_81d9_b043, TUNE_NO_PRESSURE_HOIST),
-    (0xc5d4_ff74_b695_d1f2, TUNE_NO_PRESSURE_HOIST),
-    (0x5277_115a_95ef_db8d, TUNE_NO_PRESSURE_HOIST),
-    (0x5392_b014_66c6_d1cf, TUNE_NO_PRESSURE_HOIST),
-    (0x11bf_217a_d13e_dd7c, TUNE_NO_PRESSURE_HOIST),
-    (0xcc6d_ef90_58a4_bc0a, TUNE_NO_PRESSURE_HOIST),
-    (0x5630_e9f8_8a7b_f24d, TUNE_NO_PRESSURE_HOIST),
-    (0xa29e_f015_ff98_409c, TUNE_NO_PRESSURE_HOIST),
-    (0x922e_1d0e_e1e1_9a85, TUNE_WAVE_DEFAULT),
-    (0x090e_fc0c_ef5e_b988, TUNE_MESH_BYTE_EARLY),
-    (0x0b15_0579_54f1_321e, TUNE_MESH_BYTE_EARLY),
-    (0x0f50_af1b_e363_3c5d, TUNE_MESH_BYTE_EARLY),
-    (0x14c0_0e88_8b4d_f658, TUNE_MESH_BYTE_EARLY),
-    (0x1645_1b58_7a42_9a6b, TUNE_MESH_BYTE_EARLY),
-    (0x1c0f_661c_9c0e_ea75, TUNE_MESH_BYTE_EARLY),
-    (0x1da5_c483_6082_6443, TUNE_MESH_BYTE_EARLY),
-    (0x1fa9_3fce_a486_9fa8, TUNE_MESH_BYTE_EARLY),
-    (0x21bd_0083_6e1d_fae5, TUNE_MESH_BYTE_EARLY),
-    (0x26d1_6674_15d4_754b, TUNE_MESH_BYTE_EARLY),
-    (0x2ace_cda8_040b_3e85, TUNE_MESH_BYTE_EARLY),
-    (0x2ee0_26ab_4e20_bbd5, TUNE_MESH_BYTE_EARLY),
-    (0x2f1e_044d_7a49_d13f, TUNE_MESH_BYTE_EARLY),
-    (0x38d7_a05a_71b6_88dd, TUNE_MESH_BYTE_EARLY),
-    (0x3a08_7a87_f2a2_ad3c, TUNE_MESH_BYTE_EARLY),
-    (0x3ce1_5f2b_d17b_699c, TUNE_MESH_BYTE_EARLY),
-    (0x4174_6154_e104_5330, TUNE_MESH_BYTE_EARLY),
-    (0x45f0_8139_6c2c_59ba, TUNE_MESH_BYTE_EARLY),
-    (0x5515_7e53_6826_fe12, TUNE_MESH_BYTE_EARLY),
-    (0x5611_868d_9668_1884, TUNE_MESH_BYTE_EARLY),
-    (0x5f76_8f03_3823_d36b, TUNE_MESH_BYTE_EARLY),
-    (0x656f_dcac_1e85_f2ea, TUNE_MESH_BYTE_EARLY),
-    (0x6651_6eaa_ae26_1850, TUNE_MESH_BYTE_EARLY),
-    (0x6841_73d6_c107_fe4f, TUNE_MESH_BYTE_EARLY),
-    (0x69f8_0c99_0358_862a, TUNE_MESH_BYTE_EARLY),
-    (0x6b21_ace6_e559_fae0, TUNE_MESH_BYTE_EARLY),
-    (0x719b_0891_b412_3ed6, TUNE_MESH_BYTE_EARLY),
-    (0x736b_337d_48bc_0c57, TUNE_MESH_BYTE_EARLY),
-    (0x7df9_3cf7_3545_c643, TUNE_MESH_BYTE_EARLY),
-    (0x7f7b_42a2_1c8e_68e3, TUNE_MESH_BYTE_EARLY),
-    (0x8228_bad3_c320_157c, TUNE_MESH_BYTE_EARLY),
-    (0x8258_5ef9_bcdc_4f9f, TUNE_MESH_BYTE_EARLY),
-    (0x8973_6274_90ff_e1a2, TUNE_MESH_BYTE_EARLY),
-    (0x8977_1a8c_9b01_b095, TUNE_MESH_BYTE_EARLY),
-    (0x899b_c578_934b_c5be, TUNE_MESH_BYTE_EARLY),
-    (0x89a6_2261_7919_c92a, TUNE_MESH_BYTE_EARLY),
-    (0x8c0c_0024_c3c5_57dc, TUNE_MESH_BYTE_EARLY),
-    (0x8ded_0d53_f8c5_1e1f, TUNE_MESH_BYTE_EARLY),
-    (0x8f69_0b0f_5dbb_ce02, TUNE_MESH_BYTE_EARLY),
-    (0x9037_76ba_469c_8bac, TUNE_MESH_BYTE_EARLY),
-    (0x9214_ed39_1b7f_8483, TUNE_MESH_BYTE_EARLY),
-    (0x93b7_1eca_ee34_1239, TUNE_MESH_BYTE_EARLY),
-    (0x98f8_0c44_e029_ee25, TUNE_MESH_BYTE_EARLY),
-    (0x9aff_566c_a0fa_7c98, TUNE_MESH_BYTE_EARLY),
-    (0x9b33_0a4c_15bc_3e97, TUNE_MESH_BYTE_EARLY),
-    (0x9bfc_2a16_c35c_b95b, TUNE_MESH_BYTE_EARLY),
-    (0x9dba_6712_6e05_1d99, TUNE_MESH_BYTE_EARLY),
-    (0x9e35_84ab_cc81_9e6c, TUNE_MESH_BYTE_EARLY),
-    (0x9fac_e328_4b08_13a6, TUNE_MESH_BYTE_EARLY),
-    (0xa6a6_702e_5c2a_8ba9, TUNE_MESH_BYTE_EARLY),
-    (0xa8e5_e4f0_2080_1f78, TUNE_MESH_BYTE_EARLY),
-    (0xaa01_7fca_6b1f_eb21, TUNE_MESH_BYTE_EARLY),
-    (0xab56_a3ca_a428_829c, TUNE_MESH_BYTE_EARLY),
-    (0xab86_c58d_fc01_72fa, TUNE_MESH_BYTE_EARLY),
-    (0xadc5_c689_b055_2cc2, TUNE_MESH_BYTE_EARLY),
-    (0xbad2_9c92_addf_a881, TUNE_MESH_BYTE_EARLY),
-    (0xc0f0_db84_d228_f441, TUNE_MESH_BYTE_EARLY),
-    (0xc18c_d310_64bf_3032, TUNE_MESH_BYTE_EARLY),
-    (0xc5ff_a556_ab92_6155, TUNE_MESH_BYTE_EARLY),
-    (0xc82b_7a0b_51f8_f8a9, TUNE_MESH_BYTE_EARLY),
-    (0xc881_e543_ae1c_b529, TUNE_MESH_BYTE_EARLY),
-    (0xc894_89af_d89e_e7f0, TUNE_MESH_BYTE_EARLY),
-    (0xcbb0_b60f_b1cb_40a9, TUNE_MESH_BYTE_EARLY),
-    (0xd62b_c405_f614_313a, TUNE_MESH_BYTE_EARLY),
-    (0xd70d_71e1_01ff_8672, TUNE_MESH_BYTE_EARLY),
-    (0xd9b6_b034_9db3_f236, TUNE_MESH_BYTE_EARLY),
-    (0xdb48_35a3_6444_9a45, TUNE_MESH_BYTE_EARLY),
-    (0xdf4b_2c77_98c1_4c90, TUNE_MESH_BYTE_EARLY),
-    (0xe8ac_ddeb_40f1_4cdf, TUNE_MESH_BYTE_EARLY),
-    (0xeea2_1ef2_9543_7d8e, TUNE_MESH_BYTE_EARLY),
-    (0xf2d1_a68d_d857_8797, TUNE_MESH_BYTE_EARLY),
-    (0xf34f_6567_3310_ac88, TUNE_MESH_BYTE_EARLY),
-    (0xf580_4c93_b00e_a73e, TUNE_MESH_BYTE_EARLY),
-    (0xf607_be37_ee4f_ba77, TUNE_MESH_BYTE_EARLY),
-    (0xf9c7_9a2d_484b_d75a, TUNE_MESH_BYTE_EARLY),
-    (0xf9fd_1dbc_92f3_28cf, TUNE_MESH_BYTE_EARLY),
-    (0xfe66_0f2d_6d57_de76, TUNE_MESH_BYTE_EARLY),
-    (0xff2a_fa5e_9a46_0ff0, TUNE_MESH_BYTE_EARLY),
-    (0x04c0_3f1f_bca6_e95a, TUNE_PIXEL_ROOT_CBVS),
-    (0x06d3_8306_01dd_8413, TUNE_PIXEL_ROOT_CBVS),
-    (0x06d8_cea6_aafd_5613, TUNE_PIXEL_ROOT_CBVS),
-    (0x075c_6a67_f1dd_7356, TUNE_PIXEL_ROOT_CBVS),
-    (0x0ae8_7df5_7872_cddb, TUNE_PIXEL_ROOT_CBVS),
-    (0x0d95_a0ce_b34f_c6f1, TUNE_PIXEL_ROOT_CBVS),
-    (0x0f46_93d5_6bb6_3abc, TUNE_PIXEL_ROOT_CBVS),
-    (0x11f0_5e25_425b_af60, TUNE_PIXEL_ROOT_CBVS),
-    (0x1442_4944_0a4b_420e, TUNE_PIXEL_ROOT_CBVS),
-    (0x15c3_4c90_6ac8_b908, TUNE_PIXEL_ROOT_CBVS),
-    (0x1b33_8d68_503d_71f4, TUNE_PIXEL_ROOT_CBVS),
-    (0x1b76_b94a_7050_f184, TUNE_PIXEL_ROOT_CBVS),
-    (0x1cc6_73b9_ca0a_7f9b, TUNE_PIXEL_ROOT_CBVS),
-    (0x1cd9_bc63_4417_a981, TUNE_PIXEL_ROOT_CBVS),
-    (0x1d4d_2029_c33a_d76f, TUNE_PIXEL_ROOT_CBVS),
-    (0x2a0f_f05e_1e1f_df16, TUNE_PIXEL_ROOT_CBVS),
-    (0x2de5_53a0_8b3f_5873, TUNE_PIXEL_ROOT_CBVS),
-    (0x2ebf_ffa3_1d7a_2ec9, TUNE_PIXEL_ROOT_CBVS),
-    (0x3978_91dd_3959_7b0b, TUNE_PIXEL_ROOT_CBVS),
-    (0x3989_71d1_222d_8f95, TUNE_PIXEL_ROOT_CBVS),
-    (0x3ded_2304_30ee_2590, TUNE_PIXEL_ROOT_CBVS),
-    (0x4273_011b_1144_6435, TUNE_PIXEL_ROOT_CBVS),
-    (0x488b_c9fa_4573_23b5, TUNE_PIXEL_ROOT_CBVS),
-    (0x48e7_4d16_cbfa_45e3, TUNE_PIXEL_ROOT_CBVS),
-    (0x49ad_ec10_5943_fef3, TUNE_PIXEL_ROOT_CBVS),
-    (0x4ef7_f52b_61ea_7cb6, TUNE_PIXEL_ROOT_CBVS),
-    (0x4f4e_c7b1_6673_362f, TUNE_PIXEL_ROOT_CBVS),
-    (0x5086_93ca_e88b_ae04, TUNE_PIXEL_ROOT_CBVS),
-    (0x5460_ce5f_3b92_5eee, TUNE_PIXEL_ROOT_CBVS),
-    (0x5ad3_a82b_1c3c_c63a, TUNE_PIXEL_ROOT_CBVS),
-    (0x6118_bc6c_af96_212f, TUNE_PIXEL_ROOT_CBVS),
-    (0x61d4_7169_dce5_3a3b, TUNE_PIXEL_ROOT_CBVS),
-    (0x6227_ed69_7ccd_4b95, TUNE_PIXEL_ROOT_CBVS),
-    (0x6318_f669_e4f1_7d65, TUNE_PIXEL_ROOT_CBVS),
-    (0x65ff_39a8_ba36_44f8, TUNE_PIXEL_ROOT_CBVS),
-    (0x6695_d7f5_e3f6_d351, TUNE_PIXEL_ROOT_CBVS),
-    (0x6800_ca45_31a4_15e8, TUNE_PIXEL_ROOT_CBVS),
-    (0x6a95_a0dd_f9ce_7d21, TUNE_PIXEL_ROOT_CBVS),
-    (0x7115_e46a_79c7_8f98, TUNE_PIXEL_ROOT_CBVS),
-    (0x7364_4c6a_0b7b_5b35, TUNE_PIXEL_ROOT_CBVS),
-    (0x791a_92af_b55b_daf6, TUNE_PIXEL_ROOT_CBVS),
-    (0x7c29_df0d_7759_34be, TUNE_PIXEL_ROOT_CBVS),
-    (0x8048_618c_97eb_cf51, TUNE_PIXEL_ROOT_CBVS),
-    (0x818a_9a0e_c6a5_3abb, TUNE_PIXEL_ROOT_CBVS),
-    (0x823f_ea58_47ec_6d4d, TUNE_PIXEL_ROOT_CBVS),
-    (0x8751_a6c8_6d96_574a, TUNE_PIXEL_ROOT_CBVS),
-    (0x87e1_b24c_2ba5_f304, TUNE_PIXEL_ROOT_CBVS),
-    (0x9198_0dc1_2cb0_969a, TUNE_PIXEL_ROOT_CBVS),
-    (0x92b0_b849_091e_5555, TUNE_PIXEL_ROOT_CBVS),
-    (0x939c_feb9_40ab_3530, TUNE_PIXEL_ROOT_CBVS),
-    (0x9454_2f36_dc21_e7db, TUNE_PIXEL_ROOT_CBVS),
-    (0x94d2_8115_1ca5_8b4f, TUNE_PIXEL_ROOT_CBVS),
-    (0x9717_5c2c_1a21_4a2f, TUNE_PIXEL_ROOT_CBVS),
-    (0x98bd_9f9a_e5f9_c7e3, TUNE_PIXEL_ROOT_CBVS),
-    (0x9ab9_6b7a_002d_6ac8, TUNE_PIXEL_ROOT_CBVS),
-    (0x9b75_e0fb_dd13_c3aa, TUNE_PIXEL_ROOT_CBVS),
-    (0x9c08_9a8d_8d27_6cb7, TUNE_PIXEL_ROOT_CBVS),
-    (0xa09d_cf11_2c93_45a7, TUNE_PIXEL_ROOT_CBVS),
-    (0xa1f0_8b8b_7d51_4a39, TUNE_PIXEL_ROOT_CBVS),
-    (0xa2f4_056b_2111_5d43, TUNE_PIXEL_ROOT_CBVS),
-    (0xa401_4e68_9a65_90f7, TUNE_PIXEL_ROOT_CBVS),
-    (0xa5a7_9f92_5460_d149, TUNE_PIXEL_ROOT_CBVS),
-    (0xa7cf_e758_751c_20aa, TUNE_PIXEL_ROOT_CBVS),
-    (0xa81e_f4e3_589a_e3fa, TUNE_PIXEL_ROOT_CBVS),
-    (0xa9a0_b814_cd93_8ec0, TUNE_PIXEL_ROOT_CBVS),
-    (0xa9f8_1cb2_7f8a_cf70, TUNE_PIXEL_ROOT_CBVS),
-    (0xaad4_5a3a_bf2d_d14e, TUNE_PIXEL_ROOT_CBVS),
-    (0xb084_b0f9_4910_ed53, TUNE_PIXEL_ROOT_CBVS),
-    (0xb30b_0ce5_2e51_bc0c, TUNE_PIXEL_ROOT_CBVS),
-    (0xb335_d563_3b1e_d53f, TUNE_PIXEL_ROOT_CBVS),
-    (0xb75f_06ee_ffbb_a0d3, TUNE_PIXEL_ROOT_CBVS),
-    (0xb8e4_a3f9_8d0d_271e, TUNE_PIXEL_ROOT_CBVS),
-    (0xc19a_0b6c_544d_5e78, TUNE_PIXEL_ROOT_CBVS),
-    (0xc8df_7216_c69c_ecbd, TUNE_PIXEL_ROOT_CBVS),
-    (0xca34_c264_c930_ef2f, TUNE_PIXEL_ROOT_CBVS),
-    (0xd141_233c_6ef2_9641, TUNE_PIXEL_ROOT_CBVS),
-    (0xd45b_2b89_640b_f050, TUNE_PIXEL_ROOT_CBVS),
-    (0xd485_16f2_83cc_78d9, TUNE_PIXEL_ROOT_CBVS),
-    (0xd9fc_b8a4_425f_c59b, TUNE_PIXEL_ROOT_CBVS),
-    (0xdfa5_3500_ff12_2e4e, TUNE_PIXEL_ROOT_CBVS),
-    (0xe070_816c_3b88_9df0, TUNE_PIXEL_ROOT_CBVS),
-    (0xe122_9681_3da2_1b07, TUNE_PIXEL_ROOT_CBVS),
-    (0xea86_89d4_263d_085e, TUNE_PIXEL_ROOT_CBVS),
-    (0xeb85_ee57_dc64_978f, TUNE_PIXEL_ROOT_CBVS),
-    (0xee8a_4445_86df_e30d, TUNE_PIXEL_ROOT_CBVS),
-    (0xf51f_7e1b_e64e_6e9e, TUNE_PIXEL_ROOT_CBVS),
-    (0xf7e1_d1eb_6ccd_3923, TUNE_PIXEL_ROOT_CBVS),
-    (0xf987_c560_98b9_faff, TUNE_PIXEL_ROOT_CBVS),
-    (0xfef8_be53_b868_d7db, TUNE_PIXEL_ROOT_CBVS),
-];
+const STATIC_TUNE_TABLE: &[(u64, ShaderTuneVec)] = include!("tune_table_entries.rs");
+
+/// The programs of the built-in table, for the report of rules that matched nothing.
+pub(crate) fn static_keys() -> impl Iterator<Item = u64> {
+    STATIC_TUNE_TABLE.iter().map(|e| e.0)
+}
 
 #[derive(Default)]
 struct LoadedTable {
@@ -669,14 +498,14 @@ fn load_table(raw: Option<&OsStr>, exe: Option<&Path>, explicitly_off: impl Fn(&
         Ok(txt) => match table_from(&json, &txt, &explicitly_off) {
             Ok(tbl) => tbl,
             Err(err) => {
-                eprintln!(
+                tracing::warn!(
                     "vcrr-shader: failed to parse the shader tune table ({shown}): {err}; falling back to compiled-in table"
                 );
                 LoadedTable::default().with_static_fallback(explicitly_off)
             }
         },
         Err(err) => {
-            eprintln!(
+            tracing::warn!(
                 "vcrr-shader: failed to read the shader tune table ({shown}): {err}; falling back to compiled-in table"
             );
             LoadedTable::default().with_static_fallback(explicitly_off)
@@ -720,7 +549,7 @@ fn overrides_in(dir: &Path, explicitly_off: impl Fn(&str) -> bool) -> Vec<(u64, 
     for path in files {
         match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| parse_tune_json(&t)) {
             Ok(table) => merged.extend(table.exact.into_iter().map(|(h, tv)| (h, tv.yielding_to(&explicitly_off)))),
-            Err(err) => eprintln!("vcrr-shader: ignoring shader override pack {}: {err}", path.display()),
+            Err(err) => tracing::warn!("vcrr-shader: ignoring shader override pack {}: {err}", path.display()),
         }
     }
     merged.into_iter().filter(|(h, tv)| *h != 0 && !tv.is_empty()).collect()
@@ -1054,7 +883,7 @@ fn parse_tune_json(src: &str) -> Result<LoadedTable, String> {
         let mut tv = match parse_vec(knob_fields) {
             Ok(v) => v,
             Err(err) => {
-                eprintln!("vcrr-shader: ignoring malformed tune entry for {k}: {err}");
+                tracing::warn!("vcrr-shader: ignoring malformed tune entry for {k}: {err}");
                 continue;
             }
         };
@@ -1074,7 +903,7 @@ fn parse_tune_json(src: &str) -> Result<LoadedTable, String> {
                 && !matches!(tv.sink_lca, Some(SinkLcaMode::Full | SinkLcaMode::CbvOnly))
                 && tv.demand_sink != Some(DemandSinkMode::Off);
             if !eligible {
-                eprintln!("vcrr-shader: ignoring ineligible sm_120 budget for {k}");
+                tracing::warn!("vcrr-shader: ignoring ineligible sm_120 budget for {k}");
                 tv.sm120_latency_gprs = None;
             }
         }
@@ -1110,6 +939,24 @@ mod tests {
         assert_eq!(got[0].1.wave_mode, Some(WaveMode::WaveWide));
         assert_eq!(got[1].1.licm_mode, Some(LicmMode::PureOnly));
         assert!(overrides_in(Path::new("/nonexistent/vcrr/overrides"), |_| false).is_empty());
+    }
+
+    #[test]
+    fn the_shader_tune_arm_file_parses_and_sets_only_the_knobs_it_names() {
+        let table = parse_tune_json(include_str!("../../../shader_tune_arm_a.json")).unwrap();
+        assert_eq!(table.exact.len(), 16);
+        let wide = table.lookup(0x407e2119439e40e1).unwrap();
+        assert_eq!(wide.load_vec_span, Some(192));
+        assert_eq!(wide.licm_mode, None);
+        let no_hoist = table.lookup(0x1c8165626a581de4).unwrap();
+        assert_eq!(
+            (no_hoist.licm_mode, no_hoist.d2_deschoist),
+            (Some(LicmMode::Off), Some(D2DeschoistMode::Off))
+        );
+        let first = table.lookup(0x922e1d0ee1e19a85).unwrap();
+        assert_eq!(first.wave_mode, Some(WaveMode::Default));
+        let loop_only = table.lookup(0xb6df66af105d8b2d).unwrap();
+        assert_eq!(loop_only.d2_deschoist, Some(D2DeschoistMode::HandlesOnly));
     }
 
     #[test]
@@ -1230,6 +1077,19 @@ mod tests {
         let table = table_from(&json, text, |var| var == "VCRR_E3_DEMAND_SINK").unwrap();
         let prefix_only = ShaderTuneVec { native_f16: Some(NativeF16Mode::Off), ..ShaderTuneVec::default() };
         assert_eq!(table.lookup(EXACT), Some(prefix_only));
+    }
+
+    #[test]
+    fn an_entry_asks_for_the_certain_load_sink_until_its_switch_reads_off() {
+        let text = r#"{"0123456789abcdef": {"demand_sink": "CertainLoads"}}"#;
+        let json = TuneJson { path: PathBuf::from(TUNE_JSON_NEXT_TO_EXE), next_to_exe: true };
+        let asked = ShaderTuneVec { demand_sink: Some(DemandSinkMode::CertainLoads), ..ShaderTuneVec::default() };
+        let as_written = table_from(&json, text, |_| false).unwrap();
+        assert_eq!(as_written.lookup(EXACT), Some(asked));
+        let other_switch_off = table_from(&json, text, |var| var == "VCRR_E3_DEMAND_SINK").unwrap();
+        assert_eq!(other_switch_off.lookup(EXACT), Some(asked));
+        let switched_off = table_from(&json, text, |var| var == "VCRR_SINK_CERTAIN_LOADS").unwrap();
+        assert_eq!(switched_off.lookup(EXACT), None);
     }
 
     #[test]
