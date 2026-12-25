@@ -109,6 +109,11 @@ pub(crate) struct HostHeap {
     /// released the resource may still be read, and a freed host resource
     /// read there is a GPU page fault (the console reads stale memory).
     kept: Vec<Mutex<Option<ID3D12Resource>>>,
+    /// The direct slab's slice each title slot views, held while the slot
+    /// does ([`HostHeap::kept`] holds only the slab's buffer): the slice is
+    /// given out again once the slot shows something else. Empty for a
+    /// sampler heap.
+    leases: Vec<Mutex<Option<std::sync::Arc<crate::directslab::DirectLease>>>>,
     /// Where the search for free dynamic slots starts, and which are taken
     /// (by lists not yet reset).
     next: Mutex<(u32, Vec<bool>)>,
@@ -971,6 +976,7 @@ impl HostHeap {
                 .map(|_| std::sync::atomic::AtomicU8::new(NULL_KIND_OTHER))
                 .collect(),
             kept: (0..slots_end).map(|_| Mutex::new(None)).collect(),
+            leases: (0..if sampler { 0 } else { count as usize }).map(|_| Mutex::new(None)).collect(),
             // (A view heap's first dynamic slot is the heap view's for good:
             // `HostHeap::heap_view`; with the loop report its second is
             // the report's, `crate::loopreport`.)
@@ -2166,10 +2172,23 @@ impl HostHeap {
         #[cfg(feature = "diagnostics")]
         self.set_null_why(index, 0);
         if !self.held_by_lists(index) {
+            drop(self.replace_lease(index, None));
             self.replace_kept(index, None)
         } else {
             None
         }
+    }
+
+    /// Slot `index` now views a slice of the direct slabs, or none: the hold
+    /// of the one it viewed before, to be let go once no stripe is locked. A
+    /// slice let go is given out again only behind the next submission.
+    fn replace_lease(
+        &self,
+        index: u32,
+        lease: Option<std::sync::Arc<crate::directslab::DirectLease>>,
+    ) -> Option<std::sync::Arc<crate::directslab::DirectLease>> {
+        let slot = self.leases.get(index as usize)?;
+        std::mem::replace(&mut *slot.lock().unwrap_or_else(|e| e.into_inner()), lease)
     }
 
     /// Whether slot `index` keeps nothing itself: a slot past the title's.
@@ -2781,6 +2800,7 @@ impl HostHeap {
                 n::path(if for_draw { n::PATH_DRAW } else { n::PATH_WRITTEN });
             }
             let mut kept_in_slot = false;
+            let mut lease = None;
             let mut displaced: Option<ID3D12Resource> = None;
             let mut event_unshown = false;
             let mut paging = PagingAttempt {
@@ -2822,8 +2842,11 @@ impl HostHeap {
                 None
             } else {
                 kept_in_slot = true;
-                make_into(resolved.as_ref().unwrap_or(&view), self.cpu(index), KeepSink::Heap(self, index, &mut displaced), &mut paging)
-                    .map(|shift| (None, shift))
+                let view = resolved.as_ref().unwrap_or(&view);
+                let sink = KeepSink::Heap(self, index, &mut displaced);
+                let made;
+                (made, lease) = crate::directslab::capture_view_lease(|| make_into(view, self.cpu(index), sink, &mut paging));
+                made.map(|shift| (None, shift))
             };
             let mut skip_keep_none = false;
             if kept.is_none() && !self.sampler {
@@ -2858,6 +2881,8 @@ impl HostHeap {
                 }
             }
             self.set_shift(index, kept.as_ref().map_or(0, |k| k.1));
+            // The slot reads the new view (or null) from here on.
+            let old_lease = self.replace_lease(index, lease.filter(|_| kept.is_some()));
             // When transitioning to a buffer or CBV slot, publish its non-zero
             // SLOT_STRIDES word ONLY AFTER the buffer/CBV/null descriptor has
             // overwritten any prior live Texture T# in the heap slot.
@@ -2895,6 +2920,7 @@ impl HostHeap {
             drop(source_guard);
             drop(_record_guard);
             drop(_made_guard);
+            drop(old_lease);
             if let Some(old) = displaced {
                 crate::host::retire(old);
             }

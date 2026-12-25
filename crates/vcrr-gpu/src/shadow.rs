@@ -2152,6 +2152,8 @@ pub(crate) fn memory_line() {
             slab_bound_bytes,
             slab_live_or_pending,
             slab_released,
+            // Slabs, their bytes, the slices alive, theirs, and what waits for its slab to go.
+            direct_slabs = ?crate::directslab::stats(),
             mips_idle_blocks,
             mips_idle_bytes,
             mips_trimmed_blocks,

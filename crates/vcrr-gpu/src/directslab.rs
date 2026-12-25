@@ -57,12 +57,11 @@ pub(crate) enum PoolKind {
     Taken,
 }
 
-/// Statistics for diagnostics / logging: `[live_slabs, slab_bytes, live_slices, slice_bytes]`.
-static STATS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// For the memory line: `[live slabs, their bytes, live slices, their bytes,
+/// bytes that wait for their slab to go]` ([`SlabRanges::reclaim`]).
+static STATS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
-/// Returns `[live_slabs, slab_bytes, live_slices, slice_bytes]`.
-#[allow(dead_code)]
-pub(crate) fn stats() -> [u64; 4] {
+pub(crate) fn stats() -> [u64; 5] {
     std::array::from_fn(|i| STATS[i].load(Ordering::Relaxed))
 }
 
@@ -117,6 +116,8 @@ struct SlabRanges {
     free: FreeRuns,
     live: u32,
     retiring: u32,
+    /// Bytes not given out again while the slab lives.
+    dead: u64,
 }
 
 impl SlabRanges {
@@ -146,6 +147,8 @@ impl SlabRanges {
         self.retiring -= 1;
         if reusable {
             self.free.give(offset, len);
+        } else {
+            self.dead += len;
         }
         self.live == 0 && self.retiring == 0
     }
@@ -198,11 +201,15 @@ impl SlabPool {
                 continue;
             }
             let empty = if let Some(slab) = self.slabs.get_mut(&item.slab_id) {
+                if !item.reusable {
+                    STATS[4].fetch_add(item.len, Ordering::Relaxed);
+                }
                 slab.ranges.reclaim(item.offset, item.len, item.reusable)
             } else {
                 false
             };
             if empty && let Some(slab) = self.slabs.remove(&item.slab_id) {
+                STATS[4].fetch_sub(slab.ranges.dead, Ordering::Relaxed);
                 STATS[0].fetch_sub(1, Ordering::Relaxed);
                 STATS[1].fetch_sub(SLAB_SIZE, Ordering::Relaxed);
                 dropped.push(slab);
@@ -317,10 +324,12 @@ pub(crate) fn note_view_lease(lease: &Arc<DirectLease>) {
                 *held = Some(lease.clone());
             }
         } else {
-            // A heap slot of the title's can keep the backing buffer and the
-            // slice's address after its shadow is gone: reused, the slice
-            // would hand that slot another buffer's bytes (black or noisy
+            // A descriptor whose maker keeps the backing buffer only can
+            // name the slice's address after its shadow is gone: reused, the
+            // slice would hand it another buffer's bytes (black or noisy
             // spots on roads, 8 GB cards). The range waits for its slab.
+            // (The title's own heap slots hold the lease:
+            // `crate::descriptor::host` `HostHeap::leases`.)
             lease.exported.store(true, Ordering::Relaxed);
         }
     });
@@ -679,7 +688,7 @@ mod tests {
                 drop((anchor, other, before_fence, reused));
                 finish_submission(host);
                 reclaim();
-                assert_eq!(stats(), [0; 4], "the empty slab is released");
+                assert_eq!(stats(), [0; 5], "the empty slab is released");
             },
         );
     }
