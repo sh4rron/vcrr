@@ -905,7 +905,9 @@ fn keep_apart(
 /// The RGBA8 colour targets of the title's G-buffer (`crate::gbuffer`): it binds five of one size
 /// at once, so the RGBA8 render targets of every size there are five of, down to half the area of
 /// the largest: the pool holds a second set a few columns wider than the one the scene is drawn
-/// into (1728 beside 1712), and kept apart alone it left the real one shared. The title has no
+/// into (1728 beside 1712), and kept apart alone it left the real one shared. Where the pool has
+/// such a set of the very size the layer gave the title to draw the scene at (`drawn`), it is that
+/// one alone: the other is another 120 MB at 1280x720. The title has no
 /// more use for them once the scene is lit and takes their memory for other textures; Ray
 /// Reconstruction reads its guides from them at the upscale, after that. With the reflections
 /// traced at full resolution those textures cover the guides, and every surface turned into a
@@ -915,7 +917,7 @@ fn keep_apart(
 /// over the whole picture. And for the small integers the scene's passes keep for each pixel
 /// (R8_UINT, R16_UINT), which the raw reflections still need: with the layout a 960x608 render size
 /// gets, no opaque surface had reflections, chrome was black and paint was dull.
-fn guide_targets(descs: &[D3D12_RESOURCE_DESC]) -> Vec<bool> {
+fn guide_targets(descs: &[D3D12_RESOURCE_DESC], drawn: Option<(u64, u32)>) -> Vec<bool> {
     let target = |d: &D3D12_RESOURCE_DESC| {
         d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
             && (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET).0 != 0
@@ -928,8 +930,10 @@ fn guide_targets(descs: &[D3D12_RESOURCE_DESC]) -> Vec<bool> {
     }
     let area = |w: u64, h: u32| w * u64::from(h);
     let largest = sizes.iter().filter(|&(_, &n)| n >= 5).map(|(&(w, h), _)| area(w, h)).max().unwrap_or(0);
-    let scene = |d: &D3D12_RESOURCE_DESC| {
-        sizes.get(&(d.Width, d.Height)).is_some_and(|&n| n >= 5) && area(d.Width, d.Height) * 2 >= largest
+    let drawn = drawn.filter(|size| sizes.get(size).is_some_and(|&n| n >= 5));
+    let scene = |d: &D3D12_RESOURCE_DESC| match drawn {
+        Some(size) => (d.Width, d.Height) == size,
+        None => sizes.get(&(d.Width, d.Height)).is_some_and(|&n| n >= 5) && area(d.Width, d.Height) * 2 >= largest,
     };
     let writable = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
     let of_a_surface = |d: &D3D12_RESOURCE_DESC| {
@@ -1287,7 +1291,7 @@ fn lay_out(
     let sizes: Vec<u64> = ones.iter().map(|o| o.size).collect();
     let covered: Vec<Vec<bool>> = ones.iter().zip(&pages_of).map(|(o, pages)| covered_pages(pages, &o.spans)).collect();
     if crate::rrraw::on() {
-        let guides = guide_targets(&descs);
+        let guides = guide_targets(&descs, crate::dlss::scene_size());
         let (mut count, mut bytes) = (0usize, 0u64);
         for i in (0..ones.len()).filter(|&i| guides[i]) {
             (count, bytes) = (count + 1, bytes + sizes[i]);
@@ -2102,9 +2106,9 @@ mod tiled_tests {
         descs.push(of(DXGI_FORMAT_R8G8B8A8_UNORM, rt, 2560, 1440));
         descs.push(of(DXGI_FORMAT_R11G11B10_FLOAT, rt, 1712, 960));
         descs.push(of(DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, 1712, 960));
-        let guides = guide_targets(&descs);
+        let guides = guide_targets(&descs, None);
         assert!(guides[..5].iter().all(|&g| g) && guides[5..].iter().all(|&g| !g));
-        assert!(guide_targets(&descs[1..5]).iter().all(|&g| !g), "four are not the G-buffer");
+        assert!(guide_targets(&descs[1..5], None).iter().all(|&g| !g), "four are not the G-buffer");
         // What the water and glass guides read: of the scene's size only, and only what is written.
         let uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         let late = [
@@ -2118,16 +2122,20 @@ mod tiled_tests {
         ];
         let mut with = descs.clone();
         with.extend(late.map(|(format, flags)| of(format, flags, 1712, 960)));
-        assert!(guide_targets(&with)[descs.len()..].iter().all(|&g| g));
+        assert!(guide_targets(&with, None)[descs.len()..].iter().all(|&g| g));
         let mut other = descs.clone();
         other.extend(late.map(|(format, flags)| of(format, flags, 856, 480)));
         other.push(of(DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_NONE, 1712, 960));
-        assert!(guide_targets(&other)[descs.len()..].iter().all(|&g| !g));
+        assert!(guide_targets(&other, None)[descs.len()..].iter().all(|&g| !g));
         // A set a few columns wider beside it: the scene is drawn into the narrower one.
         let n = descs.len();
         descs.extend((0..6).map(|_| of(DXGI_FORMAT_R8G8B8A8_UNORM, rt, 1728, 960)));
-        let guides = guide_targets(&descs);
+        let guides = guide_targets(&descs, None);
         assert!(guides[..5].iter().chain(&guides[n..]).all(|&g| g) && guides[5..n].iter().all(|&g| !g));
+        // The size the scene is drawn at is known: that set alone, and none given up for a size no set has.
+        let known = guide_targets(&descs, Some((1712, 960)));
+        assert!(known[..5].iter().all(|&g| g) && known[5..].iter().all(|&g| !g));
+        assert_eq!(guide_targets(&descs, Some((1280, 720))), guides);
     }
 
     #[test]

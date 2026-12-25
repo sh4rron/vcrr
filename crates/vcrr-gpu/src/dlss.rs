@@ -443,6 +443,17 @@ pub fn answers() -> bool {
     wanted() && NOT_USED.get().is_none() && upscaler_of(taken()) != OWN
 }
 
+/// The render size the title was last given ([`render_size`]), a side in each
+/// half; 0 before.
+static GIVEN: AtomicU64 = AtomicU64::new(0);
+
+/// The size the title draws the scene at, where the layer gave it one: the
+/// title asks at its frame reset, before it makes anything of that size.
+pub(crate) fn scene_size() -> Option<(u64, u32)> {
+    let given = GIVEN.load(Relaxed);
+    (given != 0 && on()).then_some((given >> 32, given as u32))
+}
+
 /// The render size on the path DLSS or FSR answers for an output of `width` x
 /// `height`: the scale taken of it ([`scaled_size`]).
 pub fn render_size(width: i32, height: i32) -> (i32, i32) {
@@ -466,6 +477,7 @@ pub fn render_size(width: i32, height: i32) -> (i32, i32) {
             );
         }
     }
+    GIVEN.store(u64::from(size.0.max(0) as u32) << 32 | u64::from(size.1.max(0) as u32), Relaxed);
     size
 }
 
