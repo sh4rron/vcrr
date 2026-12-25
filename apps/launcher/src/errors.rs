@@ -42,7 +42,7 @@ pub fn classify(exit_code: Option<i32>, output: &str) -> Option<&'static str> {
     if has(&["0x8007000e", "out of memory", "commit left", "host memory pressure", "not enough memory"]) {
         return Some("memory");
     }
-    if has(&["device removed", "device_removed", "0x887a0005", "0x887a0006", "0x887a0020", "device hung"]) {
+    if has(&["device removed", "device_removed", "0x887a0005", "0x887a0006", "0x887a0020", "device hung", "graphics driver failed"]) {
         return Some("gpu");
     }
     // Not just "Windows 10": every log names Windows 11 "Windows 10.0" at its top.
@@ -81,6 +81,7 @@ mod tests {
             Some("windows")
         );
         assert_eq!(classify(Some(-1073741819), "nothing known"), Some("crash"));
+        assert_eq!(classify(Some(3), "the graphics driver failed inside Present, 3 times in a row (0x80004004)"), Some("gpu"));
         assert_eq!(classify(Some(1), "WARN vcrr_gpu::streamline: sl.interposer.dll could not be loaded"), Some("dlss"));
         // A crash on Windows 11, with the colours the log is written in.
         assert_eq!(

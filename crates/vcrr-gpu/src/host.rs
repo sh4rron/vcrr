@@ -2071,7 +2071,7 @@ fn card_clock_line(frames: f64, ms: f64) -> Option<f64> {
         return None;
     }
     let busy = if ms > 0.0 { (100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0) } else { 0.0 };
-    tracing::debug!(
+    tracing::info!(
         "the card's clock per frame: nothing of ours queued {idle:.1} ms (the card about {:.0}% busy by this count), \
          {behind:.1} ms of that while the submitting thread was working (the card idle behind us), the rest while the title \
          had not submitted; the submitting thread stood waiting for the card {stood:.1} ms; both host queues had \
@@ -18812,6 +18812,16 @@ fn present_policy(vsync: bool, sync_supported: bool, tearing: bool) -> (u32, DXG
 
 #[cfg(test)]
 #[test]
+fn only_aborted_presents_in_a_row_end_the_run() {
+    use windows::Win32::Foundation::{E_ABORT, E_FAIL, S_OK};
+    let after = |results: &[windows::core::HRESULT]| results.iter().fold(0, |n, &r| aborted_in_a_row(n, r));
+    assert_eq!(after(&[E_ABORT; ABORTED_FOR_GOOD as usize]), ABORTED_FOR_GOOD);
+    assert_eq!(after(&[E_ABORT, E_ABORT, S_OK, E_ABORT]), 1);
+    assert_eq!(after(&[E_ABORT, E_ABORT, E_FAIL]), 0);
+}
+
+#[cfg(test)]
+#[test]
 fn present_policy_keeps_tearing_and_sync_mutually_exclusive() {
     for tearing in [false, true] {
         assert_eq!(present_policy(true, true, tearing), (1, DXGI_PRESENT(0)));
@@ -21573,13 +21583,36 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
     })
 }
 
+/// Presents in a row Streamline ended with `E_ABORT`, its answer where the
+/// driver under it raised an exception.
+static ABORTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// How many of [`ABORTED`] mean that no present will work again.
+const ABORTED_FOR_GOOD: u32 = 3;
+
+/// The presents aborted in a row, `aborted` of them before this one of `result`.
+fn aborted_in_a_row(aborted: u32, result: windows::core::HRESULT) -> u32 {
+    if result == windows::Win32::Foundation::E_ABORT { aborted.saturating_add(1) } else { 0 }
+}
+
 /// The result of a swap chain's Present: one other than plain success is
 /// said once for each result, since a swap chain that shows nothing says
-/// why only there.
+/// why only there. A driver that raised an exception inside Present keeps the
+/// locks it held there: each present after it fails too, and the next driver
+/// call waits for ever. The run ends there and says so, where it stood still
+/// with its last picture before.
 pub(crate) fn presented(result: windows::core::HRESULT) {
     crate::overlay::perf::presented();
+    let aborted = aborted_in_a_row(ABORTED.load(Ordering::Relaxed), result);
+    ABORTED.store(aborted, Ordering::Relaxed);
     if result.0 == 0 {
         return;
+    }
+    if aborted >= ABORTED_FOR_GOOD {
+        fail(format_args!(
+            "the graphics driver failed inside Present, {aborted} times in a row ({:#010x}): it does not recover, start the game again",
+            result.0 as u32
+        ));
     }
     static SAID: Mutex<Vec<i32>> = Mutex::new(Vec::new());
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
