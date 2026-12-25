@@ -20823,7 +20823,6 @@ impl Host {
         match resized {
             Ok(()) => {
                 (p.width, p.height, p.format) = (width, height, format);
-                crate::indirect::set_output_size(width, height);
                 crate::hdr::apply_swap_chain(&p.swap_chain, format);
                 tracing::info!(
                     width,
@@ -20891,9 +20890,22 @@ impl Host {
         }
         // The first plane is copied where it has the picture's size and no
         // exposure adjustment is active; otherwise it is drawn through `planes`.
-        let whole = own == (width, height)
-            && !crate::planes::exposure_active()
-            && crate::planes::aspect_viewport([width, height]).is_none();
+        let as_it_is = own == (width, height) && !crate::planes::exposure_active();
+        // The back buffer, where no frame generator goes by its size: with room beside the picture if
+        // the window has some.
+        let streamline = crate::slfg::live();
+        let xefg = crate::xefg::presents();
+        let generates = crate::dlssfg::may_present() || crate::slfg::may_present();
+        let picture = [width, height];
+        let back = if xefg || generates {
+            picture
+        } else {
+            crate::planes::back_for(picture, shown_client_size())
+        };
+        let stage = crate::planes::Stage { back, picture };
+        let whole = as_it_is && back == picture && crate::planes::aspect_viewport(picture).is_none();
+        // Read pixel for pixel, whether it covers the back buffer or not.
+        let exact = whole || (as_it_is && back != picture);
         if !over.is_empty() {
             static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !ONCE.swap(true, Ordering::Relaxed) {
@@ -20944,7 +20956,7 @@ impl Host {
             crate::xefg::gone();
         }
         if presenter.is_none() {
-            *presenter = match self.presenter(width, height, format) {
+            *presenter = match self.presenter(back[0], back[1], format) {
                 Ok(p) => Some(p),
                 Err(e) => {
                     crate::pacing::unpaced!(warn, error = %e, "swap chain: not made");
@@ -20953,20 +20965,20 @@ impl Host {
             };
         }
         let p = presenter.as_mut()?;
-        if (p.width, p.height, p.format) != (width, height, format) {
-            self.resize_presenter(p, width, height, format, frame)?;
+        if (p.width, p.height, p.format) != (back[0], back[1], format) {
+            self.resize_presenter(p, back[0], back[1], format, frame)?;
         }
+        crate::indirect::set_output_size(width, height);
         // Frame generation shows the frame itself, behind the frames it
         // generates before it, unless the frame is read back at once.
         let shots = read_now(frame);
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         // Streamline's frame generation (`crate::slfg`): the swap chain is
         // its own and generates at our present; vcrr's own stays out.
-        let streamline = crate::slfg::live();
-        let xefg = crate::xefg::presents();
         crate::outputrate::note_window(p.hwnd.0 as usize);
         if !streamline
             && !xefg
+            && back == picture
             && crate::dlssfg::present(
                 self,
                 &p.swap_chain,
@@ -20983,7 +20995,7 @@ impl Host {
             p.meter.frame(p.hwnd);
             return Some(false);
         }
-        self.present_plain(p, shown, &over, frame, (whole, shots), (streamline, xefg))
+        self.present_plain(p, shown, &over, frame, (whole, exact, shots), (streamline, xefg), stage)
     }
 
     #[inline(never)]
@@ -20993,8 +21005,9 @@ impl Host {
         shown: &crate::resource::HostTexture,
         over: &[PresentPlane<'_>],
         frame: u64,
-        (whole, shots): (bool, crate::hdrshot::Reads),
+        (whole, exact, shots): (bool, bool, crate::hdrshot::Reads),
         (streamline, xefg): (bool, bool),
+        stage: crate::planes::Stage,
     ) -> Option<bool> {
         let texture = &shown.texture;
         let (width, height, format) = (p.width, p.height, p.format);
@@ -21057,6 +21070,10 @@ impl Host {
                     read
                 })
                 .flatten();
+            // One interface over a picture shown pixel for pixel: drawn at
+            // once, the back buffer written once and never read.
+            let at_once = exact && over.len() == 1 && !xefg && !crate::hdr::hdr_active();
+            let whole = whole && !at_once;
             let reads = if whole { crate::barriers::ACCESS_COPY_SOURCE } else { crate::barriers::ACCESS_SHADER_RESOURCE };
             let (mut read, mut unread) = crate::barriers::bracket(shown, reads);
             for plane in over {
@@ -21084,8 +21101,8 @@ impl Host {
             }
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-                if !whole {
-                    crate::planes::record(self, list, &back, [width, height], format, texture, format, false);
+                if !whole && !at_once {
+                    crate::planes::record_in(self, list, &back, stage, format, texture, format, false);
                     if xefg {
                         // Drawn, with bars where the window has another shape: the back buffer as it is now, before
                         // the interface, is the picture Intel's generation goes by.
@@ -21098,7 +21115,12 @@ impl Host {
                     }
                 }
                 for plane in over {
-                    crate::planes::record(self, list, &back, [width, height], format, &plane.0.texture, plane.1, true);
+                    let laid = (&plane.0.texture, plane.1);
+                    if at_once {
+                        crate::planes::record_both(self, list, &back, stage, format, texture, laid);
+                    } else {
+                        crate::planes::record_in(self, list, &back, stage, format, laid.0, laid.1, true);
+                    }
                 }
             }
             let capture = crate::capture::wanted(frame)
@@ -21344,7 +21366,6 @@ impl Host {
                     None => native_swap_chain()?,
                 }
             };
-            crate::indirect::set_output_size(width, height);
             crate::hdr::apply_swap_chain(&swap_chain, format);
             // DXGI's own Alt+Enter puts the swap chain into its full-screen
             // state, where a flip-model swap chain presents nothing until
@@ -21487,7 +21508,27 @@ fn title_window() -> Option<HWND> {
 /// The window the swap chain shows the picture in; 0 before there is one.
 static SHOWN_IN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Client-area dimensions (`[width, height]`) of the window the swap chain presents into.
+/// Runs `ask` as a thread that knows each monitor's DPI: sizes come in the monitor's own pixels, whatever
+/// the process declared of itself.
+fn in_screen_pixels<R>(ask: impl FnOnce() -> R) -> R {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetThreadDpiAwarenessContext(context: isize) -> isize;
+    }
+    /// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`.
+    const PER_MONITOR: isize = -4;
+    // SAFETY: the calling thread's own context, put back as it was.
+    let was = unsafe { SetThreadDpiAwarenessContext(PER_MONITOR) };
+    let answer = ask();
+    if was != 0 {
+        // SAFETY: as above.
+        unsafe { SetThreadDpiAwarenessContext(was) };
+    }
+    answer
+}
+
+/// Client-area dimensions (`[width, height]`) of the window the swap chain presents into, in the monitor's
+/// pixels.
 pub(crate) fn shown_client_size() -> Option<[u32; 2]> {
     let hwnd = HWND(SHOWN_IN.load(Ordering::Acquire) as *mut _);
     if hwnd.0.is_null() {
@@ -21495,7 +21536,7 @@ pub(crate) fn shown_client_size() -> Option<[u32; 2]> {
     }
     let mut rc = RECT::default();
     // SAFETY: plain client-rect query on the presentation window.
-    if unsafe { GetClientRect(hwnd, &mut rc) }.is_err() {
+    if in_screen_pixels(|| unsafe { GetClientRect(hwnd, &mut rc) }).is_err() {
         return None;
     }
     let w = (rc.right - rc.left).max(0) as u32;
@@ -21512,35 +21553,24 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
     use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn SetThreadDpiAwarenessContext(context: isize) -> isize;
-    }
     #[link(name = "shcore")]
     unsafe extern "system" {
         fn GetDpiForMonitor(monitor: *mut std::ffi::c_void, kind: u32, x: *mut u32, y: *mut u32) -> i32;
     }
-    /// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`.
-    const PER_MONITOR: isize = -4;
     /// `MDT_EFFECTIVE_DPI`.
     const EFFECTIVE: u32 = 0;
     let hwnd = HWND(SHOWN_IN.load(Ordering::Acquire) as *mut _);
     if hwnd.0.is_null() {
         return None;
     }
-    // SAFETY: plain queries of a window of this process; the thread's
-    // context is put back as it was.
-    unsafe {
-        let was = SetThreadDpiAwarenessContext(PER_MONITOR);
+    // SAFETY: plain queries of a window of this process.
+    in_screen_pixels(|| unsafe {
         let (mut x, mut y) = (0u32, 0u32);
         let asked = GetDpiForMonitor(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST).0, EFFECTIVE, &mut x, &mut y);
         let mut client = RECT::default();
         let sized = GetClientRect(hwnd, &mut client);
-        if was != 0 {
-            SetThreadDpiAwarenessContext(was);
-        }
         (asked >= 0 && y > 0 && sized.is_ok() && client.bottom > client.top).then(|| (y, (client.bottom - client.top) as u32))
-    }
+    })
 }
 
 /// The result of a swap chain's Present: one other than plain success is

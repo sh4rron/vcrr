@@ -3055,6 +3055,17 @@ fn switch(
     wanted
 }
 
+/// Whether nothing is generated or warped, nor asked for. NOT while Slproxy still reports driver-active
+/// (`RUNNING == Slproxy`), so that a failed SetOptions(OFF) is retried on subsequent frames before any switch.
+fn idle(warp_wanted: bool) -> bool {
+    asked() == 0 && generated_each() == 0 && !warp_wanted && running() != Some(Generator::Slproxy)
+}
+
+/// Whether [`present`] may take the next frame: the swap chain then has to have the picture's size.
+pub(crate) fn may_present() -> bool {
+    PENDING_RETIRE.load(Relaxed) || !idle(framewarp::wanted())
+}
+
 /// The title presents `shown` (a title texture's host copy of `size`)
 /// with the planes `over` it, in a window of `window`; `format` is the
 /// swap chain's, which fits `shown`. True: its picture is shown by us,
@@ -3100,9 +3111,7 @@ pub(crate) fn present(
         }
     }
     let warp_wanted = framewarp::wanted();
-    // Do NOT return early while Slproxy still reports driver-active (`RUNNING == Slproxy`)
-    // so a failed SetOptions(OFF) is retried on subsequent frames before any switch.
-    if asked() == 0 && generated_each() == 0 && !warp_wanted && running() != Some(Generator::Slproxy) {
+    if idle(warp_wanted) {
         return false;
     }
     let hudless = crate::hudless::presented(&shown.texture);

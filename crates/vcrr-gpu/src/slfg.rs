@@ -1867,6 +1867,12 @@ pub(crate) fn is_on() -> bool {
     FG_ON.load(Relaxed)
 }
 
+/// Whether DLSS Frame Generation may take the next present: it is on, or
+/// asked for. The swap chain then has to have the picture's size.
+pub(crate) fn may_present() -> bool {
+    live() && (is_on() || crate::dlssfg::asked_count() != 0)
+}
+
 /// Frames shown for each of the title's, as DLSS-G last said (1: none
 /// generated).
 pub fn shown_per_frame() -> u32 {

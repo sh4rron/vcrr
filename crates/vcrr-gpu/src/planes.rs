@@ -34,6 +34,8 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 
 const SOURCE: &str = r#"
 Texture2D<float4> plane : register(t0);
+// The picture below, where both are drawn at once (`both`): of the size it is drawn in.
+Texture2D<float4> under : register(t1);
 SamplerState stretch : register(s0);
 cbuffer Params : register(b0) {
     float exposure_mul;
@@ -136,7 +138,7 @@ float4 beside(float x) {
     }
     return float4(0.0, 0.0, 0.0, saturate(dark));
 }
-float4 texel(Corner c) : SV_Target {
+float4 shade(Corner c) {
     float2 uv = float2((c.uv.x - 0.5) / stage + 0.5, c.uv.y);
     if (c.cut.x > 0.0) {
         float at = c.uv.x / stage;
@@ -174,6 +176,24 @@ float4 texel(Corner c) : SV_Target {
     }
     return col;
 }
+float4 texel(Corner c) : SV_Target {
+    float4 col = shade(c);
+    // flags & 8: blended over the picture, which a texel of all zeros leaves as it is. Most of a HUD's plane is that,
+    // and a pixel left out here is neither read back nor written again.
+    if ((flags & 8u) != 0u && !any(col)) {
+        discard;
+    }
+    return col;
+}
+// The interface over the picture in one draw: what `texel` blended over a copy of the picture comes to, with the output
+// written once and never read.
+float4 both(Corner c) : SV_Target {
+    float4 col = shade(c);
+    float2 size;
+    under.GetDimensions(size.x, size.y);
+    float4 below = under.Load(int3(int2(c.uv * size), 0));
+    return col + below * (1.0 - col.a);
+}
 "#;
 
 /// Live exposure offset in EV (`VCRR_EXPOSURE`, -2.0 to +2.0, 0.0 = off), stored as f32 bits.
@@ -209,13 +229,76 @@ pub fn exposure_status() -> String {
 
 /// A flag of the pass: the HUD of an output wider than 16:9 goes to its edges (`cut` in [`SOURCE`]).
 const EDGES: u32 = 4;
+/// Flag of a plane blended over the picture: texels of all zeros are left out.
+const OVER: u32 = 8;
 
 /// Views of planes, in a heap of ours used as a ring: a view lasts until
-/// its list has run, and a present records one for each plane it draws.
-const VIEWS: u32 = 64;
+/// its list has run, and a present records two ([`PER_DRAW`]) for each
+/// plane it draws.
+const VIEWS: u32 = 128;
+/// The views of a draw: the plane and, drawn at once with it, the picture.
+const PER_DRAW: u32 = 2;
+
+/// Where the picture stands in the back buffer, both as `[width, height]`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Stage {
+    pub(crate) back: [u32; 2],
+    /// The back buffer's size, or one that fits inside it, shown in the middle pixel for pixel.
+    pub(crate) picture: [u32; 2],
+}
+
+impl Stage {
+    /// A back buffer of the picture's own size, which the window stretches to its own.
+    pub(crate) fn all_of(size: [u32; 2]) -> Self {
+        Self { back: size, picture: size }
+    }
+
+    /// The part of the back buffer the picture covers; `None`: all of it.
+    fn part(self) -> Option<D3D12_VIEWPORT> {
+        if self.back == self.picture {
+            return aspect_viewport(self.back);
+        }
+        let beside = |n: usize| (self.back[n].saturating_sub(self.picture[n]) / 2) as f32;
+        Some(D3D12_VIEWPORT {
+            TopLeftX: beside(0),
+            TopLeftY: beside(1),
+            Width: self.picture[0] as f32,
+            Height: self.picture[1] as f32,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        })
+    }
+}
+
+/// The size of the back buffer that shows a picture of `picture` in a window of `window`: the window's
+/// where the picture fills it one way and leaves room the other (2560x1440 on a screen of 2560x1600), so
+/// that every pixel of it is one of the screen's. A back buffer of the picture's size would hold it
+/// squeezed, for the window to stretch it back. In every other case the picture's own.
+pub(crate) fn back_for(picture: [u32; 2], window: Option<[u32; 2]>) -> [u32; 2] {
+    let Some(window) = window else { return picture };
+    let bars = |a: usize, b: usize| window[a] == picture[a] && window[b] > picture[b];
+    if !stretched() && (bars(0, 1) || bars(1, 0)) { window } else { picture }
+}
+
+/// Whether the picture is to fill a window of another shape (`VCRR_STRETCH=1`).
+fn stretched() -> bool {
+    static STRETCH: OnceLock<bool> = OnceLock::new();
+    *STRETCH.get_or_init(|| std::env::var("VCRR_STRETCH").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// How a plane is drawn.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Way {
+    /// In place of what the target holds.
+    Alone,
+    /// Blended over what the target holds.
+    Over,
+    /// With the picture below it, in place of what the target holds.
+    Both,
+}
 
 /// What the planes are drawn with: the heap of their views, the root
-/// signature, and a pipeline for each back buffer format, blending or not
+/// signature, and a pipeline for each back buffer format and way of drawing
 /// (`None`: the host refused).
 struct Pass {
     views: ID3D12DescriptorHeap,
@@ -224,7 +307,7 @@ struct Pass {
     step: u32,
     next: AtomicU32,
     root: ID3D12RootSignature,
-    made: Mutex<Vec<(i32, bool, Option<ID3D12PipelineState>)>>,
+    made: Mutex<Vec<(i32, Way, Option<ID3D12PipelineState>)>>,
 }
 
 // SAFETY: D3D12 objects are free-threaded.
@@ -249,7 +332,7 @@ impl Pass {
         let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         let range = D3D12_DESCRIPTOR_RANGE {
             RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-            NumDescriptors: 1,
+            NumDescriptors: PER_DRAW,
             BaseShaderRegister: 0,
             RegisterSpace: 0,
             OffsetInDescriptorsFromTableStart: D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND,
@@ -320,32 +403,32 @@ impl Pass {
         }
     }
 
-    /// The pipeline that draws into a target of `format`, blending over it
-    /// (`blend`) or not.
-    fn pipeline(&self, device: &ID3D12Device, format: DXGI_FORMAT, blend: bool) -> Option<ID3D12PipelineState> {
+    /// The pipeline that draws into a target of `format` in `way`.
+    fn pipeline(&self, device: &ID3D12Device, format: DXGI_FORMAT, way: Way) -> Option<ID3D12PipelineState> {
         let mut made = self.made.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, _, pipeline)) = made.iter().find(|m| (m.0, m.1) == (format.0, blend)) {
+        if let Some((_, _, pipeline)) = made.iter().find(|m| (m.0, m.1) == (format.0, way)) {
             return pipeline.clone();
         }
-        let pipeline = match self.make(device, format, blend) {
+        let pipeline = match self.make(device, format, way) {
             Ok(pipeline) => Some(pipeline),
             Err(e) => {
-                tracing::warn!(error = %e, format = format.0, blend, "present planes: no pipeline to draw one, it is not shown");
+                tracing::warn!(error = %e, format = format.0, ?way, "present planes: no pipeline to draw one, it is not shown");
                 None
             }
         };
-        made.push((format.0, blend, pipeline.clone()));
+        made.push((format.0, way, pipeline.clone()));
         pipeline
     }
 
-    fn make(&self, device: &ID3D12Device, format: DXGI_FORMAT, blend: bool) -> windows::core::Result<ID3D12PipelineState> {
+    fn make(&self, device: &ID3D12Device, format: DXGI_FORMAT, way: Way) -> windows::core::Result<ID3D12PipelineState> {
         use windows::core::s;
         let vs = crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1"))?;
-        let ps = crate::host::compile(SOURCE, s!("texel"), s!("ps_5_1"))?;
+        let entry = if way == Way::Both { s!("both") } else { s!("texel") };
+        let ps = crate::host::compile(SOURCE, entry, s!("ps_5_1"))?;
         let code = |bytes: &[u8]| D3D12_SHADER_BYTECODE { pShaderBytecode: bytes.as_ptr().cast(), BytecodeLength: bytes.len() };
         let mut blending = D3D12_BLEND_DESC::default();
         blending.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {
-            BlendEnable: blend.into(),
+            BlendEnable: (way == Way::Over).into(),
             SrcBlend: D3D12_BLEND_ONE,
             DestBlend: D3D12_BLEND_INV_SRC_ALPHA,
             BlendOp: D3D12_BLEND_OP_ADD,
@@ -424,8 +507,7 @@ pub(crate) fn aspect_viewport_for(buf: [u32; 2], win: [u32; 2]) -> Option<D3D12_
 }
 
 pub(crate) fn aspect_viewport(buf: [u32; 2]) -> Option<D3D12_VIEWPORT> {
-    static STRETCH: OnceLock<bool> = OnceLock::new();
-    if *STRETCH.get_or_init(|| std::env::var("VCRR_STRETCH").is_ok_and(|v| v.trim() == "1")) {
+    if stretched() {
         return None;
     }
     let win = crate::host::shown_client_size()?;
@@ -453,25 +535,77 @@ pub(crate) fn record(
     viewed: DXGI_FORMAT,
     blend: bool,
 ) -> bool {
+    record_in(host, list, back, Stage::all_of(size), format, plane, viewed, blend)
+}
+
+/// [`record`] into the part of `back` that `stage` gives the picture.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_in(
+    host: &crate::host::Host,
+    list: &ID3D12GraphicsCommandList,
+    back: &ID3D12Resource,
+    stage: Stage,
+    format: DXGI_FORMAT,
+    plane: &ID3D12Resource,
+    viewed: DXGI_FORMAT,
+    blend: bool,
+) -> bool {
+    draw(host, list, back, stage, format, (plane, viewed), if blend { Way::Over } else { Way::Alone }, None)
+}
+
+/// Records into `list` the draw of `plane` (the resource and the format it
+/// is viewed as) over the picture `under`, both readable by pixel shaders,
+/// into the part of `back` that `stage` gives the picture: what a copy of
+/// `under` and [`record`] of `plane` blended over it come to. `under` has
+/// the picture's size and the format of `back`, which is written once and
+/// not read. As for [`record`] else.
+#[inline(never)]
+pub(crate) fn record_both(
+    host: &crate::host::Host,
+    list: &ID3D12GraphicsCommandList,
+    back: &ID3D12Resource,
+    stage: Stage,
+    format: DXGI_FORMAT,
+    under: &ID3D12Resource,
+    plane: (&ID3D12Resource, DXGI_FORMAT),
+) -> bool {
+    draw(host, list, back, stage, format, plane, Way::Both, Some(under))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw(
+    host: &crate::host::Host,
+    list: &ID3D12GraphicsCommandList,
+    back: &ID3D12Resource,
+    placed: Stage,
+    format: DXGI_FORMAT,
+    (plane, viewed): (&ID3D12Resource, DXGI_FORMAT),
+    way: Way,
+    under: Option<&ID3D12Resource>,
+) -> bool {
     let Some(pass) = pass(&host.device) else { return false };
-    let Some(pipeline) = pass.pipeline(&host.device, format, blend) else { return false };
-    let slot = pass.next.fetch_add(1, Ordering::Relaxed) % VIEWS;
-    let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
-        Format: viewed,
+    let Some(pipeline) = pass.pipeline(&host.device, format, way) else { return false };
+    let blend = way != Way::Alone;
+    let slot = pass.next.fetch_add(1, Ordering::Relaxed) % (VIEWS / PER_DRAW) * PER_DRAW;
+    let view = |format| D3D12_SHADER_RESOURCE_VIEW_DESC {
+        Format: format,
         ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
         Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
         Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
             Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1, ..Default::default() },
         },
     };
-    let cpu = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + (slot * pass.step) as usize };
+    let place = |n: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + ((slot + n) * pass.step) as usize };
     let gpu = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: pass.gpu + u64::from(slot * pass.step) };
     let target = host.rtv(0, Some(back), None);
     // SAFETY: an open list; a slot of our heap; live resources and objects
     // (the pass's own live as long as the process).
     unsafe {
-        host.device.CreateShaderResourceView(plane, Some(&view), cpu);
-        crate::shows::wrote(cpu, Some(plane), "as a pass's view of a plane");
+        for (n, shown, format) in [Some((0, plane, viewed)), under.map(|u| (1, u, format))].into_iter().flatten() {
+            host.device.CreateShaderResourceView(shown, Some(&view(format)), place(n));
+            crate::shows::wrote(place(n), Some(shown), "as a pass's view of a plane");
+        }
         list.SetDescriptorHeaps(&[Some(pass.views.clone())]);
         list.SetGraphicsRootSignature(&pass.root);
         list.SetPipelineState(&pipeline);
@@ -485,11 +619,13 @@ pub(crate) fn record(
             1
         } else {
             0
-        } | if blend && crate::hud_layout::selected_edges() { EDGES } else { 0 };
-        let stage = if blend { interface_part(size, &plane.GetDesc()) } else { 1.0 };
+        } | if blend && crate::hud_layout::selected_edges() { EDGES } else { 0 }
+            | if way == Way::Over { OVER } else { 0 };
+        let stage = if blend { interface_part(placed.picture, &plane.GetDesc()) } else { 1.0 };
         let constants = [exposure_mul.to_bits(), paper_white.to_bits(), flags, stage.to_bits()];
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
-        let window_viewport = aspect_viewport(size);
+        let size = placed.back;
+        let window_viewport = placed.part();
         let vp = window_viewport.unwrap_or(D3D12_VIEWPORT {
             TopLeftX: 0.0,
             TopLeftY: 0.0,
@@ -498,7 +634,7 @@ pub(crate) fn record(
             MinDepth: 0.0,
             MaxDepth: 1.0,
         });
-        if !blend && window_viewport.is_some() {
+        if way != Way::Over && window_viewport.is_some() {
             list.ClearRenderTargetView(target, &[0.0, 0.0, 0.0, 1.0], None);
         }
         list.OMSetRenderTargets(1, Some(&target), false, None);
@@ -519,12 +655,18 @@ mod tests {
         use windows::core::s;
         crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1")).expect("corner");
         crate::host::compile(SOURCE, s!("texel"), s!("ps_5_1")).expect("texel");
+        crate::host::compile(SOURCE, s!("both"), s!("ps_5_1")).expect("both");
     }
 
     const OUT: [usize; 2] = [344, 144];
 
     /// One row of a 344x144 output after a 640x360 interface of `texel`s (premultiplied) is laid over a white picture.
     fn laid(row: usize, flags: u32, texel: impl Fn(f32, f32) -> [u8; 4]) -> Vec<[u8; 4]> {
+        drawn(Way::Over, row, flags, texel)
+    }
+
+    /// [`laid`], drawn in `way`.
+    fn drawn(way: Way, row: usize, flags: u32, texel: impl Fn(f32, f32) -> [u8; 4]) -> Vec<[u8; 4]> {
         use windows::core::Interface;
         const PLANE: [usize; 2] = [640, 360];
         const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -605,9 +747,19 @@ mod tests {
             let target = targets.GetCPUDescriptorHandleForHeapStart();
             device.CreateRenderTargetView(&out, None, target);
             let pass = Pass::new(&device).unwrap();
-            let pipeline = pass.pipeline(&device, FORMAT, true).unwrap();
-            device.CreateShaderResourceView(&plane, None, D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu });
+            let pipeline = pass.pipeline(&device, FORMAT, way).unwrap();
+            // The picture: white in the target, or in a texture read with the interface.
+            let under = made(D3D12_HEAP_TYPE_DEFAULT, OUT, false, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            for (n, shown) in [&plane, &under].into_iter().enumerate() {
+                let at = pass.cpu + n * pass.step as usize;
+                device.CreateShaderResourceView(shown, None, D3D12_CPU_DESCRIPTOR_HANDLE { ptr: at });
+            }
+            if way == Way::Both {
+                device.CreateRenderTargetView(&under, None, target);
+            }
             list.ClearRenderTargetView(target, &[1.0; 4], None);
+            list.ResourceBarrier(&[turn(&under, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE)]);
+            device.CreateRenderTargetView(&out, None, target);
             list.SetDescriptorHeaps(&[Some(pass.views.clone())]);
             list.SetGraphicsRootSignature(&pass.root);
             list.SetPipelineState(&pipeline);
@@ -679,6 +831,24 @@ mod tests {
     }
 
     #[test]
+    fn leaving_out_empty_texels_changes_no_pixel() {
+        for (row, shade) in [(100, 0), (20, 0), (100, 128), (100, 1)] {
+            assert_eq!(laid(row, OVER, hud(shade)), laid(row, 0, hud(shade)), "row {row}, shade {shade}");
+            assert_eq!(laid(row, EDGES | OVER, hud(shade)), laid(row, EDGES, hud(shade)), "row {row}, shade {shade}, at the edges");
+        }
+    }
+
+    #[test]
+    fn drawing_the_picture_with_the_interface_changes_no_pixel() {
+        for (row, shade) in [(100, 0), (20, 0), (100, 128), (100, 1)] {
+            for flags in [0, EDGES] {
+                let at_once = drawn(Way::Both, row, flags, hud(shade));
+                assert_eq!(at_once, laid(row, flags, hud(shade)), "row {row}, shade {shade}, flags {flags}");
+            }
+        }
+    }
+
+    #[test]
     fn a_menu_and_the_centred_choice_keep_the_interface_whole() {
         let line = laid(100, 0, hud(0));
         assert!(span(&line, MAP).unwrap().0.abs_diff(44 + 5) <= 1);
@@ -687,6 +857,18 @@ mod tests {
         let line = laid(100, EDGES, menu);
         assert!(span(&line, MAP).unwrap().0.abs_diff(44 + 5) <= 1);
         assert!(line[1][0].abs_diff(55) <= 1, "{:?}", line[1]);
+    }
+
+    #[test]
+    fn a_picture_that_fits_the_window_is_shown_pixel_for_pixel() {
+        assert_eq!(back_for([2560, 1440], Some([2560, 1600])), [2560, 1600]);
+        assert_eq!(back_for([2560, 1440], Some([3440, 1440])), [3440, 1440]);
+        // The window's own shape, one it has to stretch to, one too small, none yet: a buffer of the picture's size.
+        for window in [Some([2560, 1440]), Some([3840, 2400]), Some([1920, 1200]), Some([2560, 1400]), None] {
+            assert_eq!(back_for([2560, 1440], window), [2560, 1440], "{window:?}");
+        }
+        let part = Stage { back: [2560, 1600], picture: [2560, 1440] }.part().unwrap();
+        assert_eq!([part.TopLeftX, part.TopLeftY, part.Width, part.Height], [0.0, 80.0, 2560.0, 1440.0]);
     }
 
     #[test]
