@@ -381,8 +381,8 @@ const TUNE_MESH_BYTE_EARLY: ShaderTuneVec = ShaderTuneVec {
 /// A pixel program that covers the screen in one or a few draws reads its constants through root CBVs:
 /// a load through a raw view costs the card several times as much, and here there is hardly a draw to
 /// pay for the roots. (`PS_CompositeNMB` 1.5 to 0.7 ms a frame on an RTX 4060 Laptop.) Measured in one
-/// scene, so only programs with at most 2.2 draws a frame there are named, and six with 1 to 8 draws
-/// that cover much of it (0.2 ms a frame together).
+/// scene, so only programs with at most 2.2 draws a frame there are named, and seven with 1 to 8 draws
+/// that cover much of it (0.25 ms a frame together).
 const TUNE_PIXEL_ROOT_CBVS: ShaderTuneVec = ShaderTuneVec {
     promo_cap: Some(4),
     ..ShaderTuneVec::EMPTY
@@ -508,6 +508,7 @@ const STATIC_TUNE_TABLE: &[(u64, ShaderTuneVec)] = &[
     (0x48e7_4d16_cbfa_45e3, TUNE_PIXEL_ROOT_CBVS),
     (0x49ad_ec10_5943_fef3, TUNE_PIXEL_ROOT_CBVS),
     (0x4ef7_f52b_61ea_7cb6, TUNE_PIXEL_ROOT_CBVS),
+    (0x4f4e_c7b1_6673_362f, TUNE_PIXEL_ROOT_CBVS),
     (0x5086_93ca_e88b_ae04, TUNE_PIXEL_ROOT_CBVS),
     (0x5460_ce5f_3b92_5eee, TUNE_PIXEL_ROOT_CBVS),
     (0x5ad3_a82b_1c3c_c63a, TUNE_PIXEL_ROOT_CBVS),
@@ -1138,7 +1139,7 @@ mod tests {
     fn clean_101_table_loads_all_exact_overrides() {
         let table = parse_tune_json(include_str!("../../../shader_tune_table_w4.json")).unwrap();
         assert!(table.prefix32.is_empty());
-        assert_eq!(table.exact.len(), 180);
+        assert_eq!(table.exact.len(), 181);
         let meshes = table.exact.values().filter(|t| t.byte_loop == Some(true) && t.early_counts == Some(true));
         assert_eq!(meshes.count(), 78);
         assert_eq!(table.exact.values().filter(|t| t.pressure_hoist == Some(false)).count(), 10);
@@ -1469,7 +1470,7 @@ mod tests {
 
         let parsed = parse_tune_json(packaging_raw).expect("packaging shader_tune_table.json must parse");
         assert!(parsed.prefix32.is_empty());
-        assert_eq!(STATIC_TUNE_TABLE.len(), 180);
+        assert_eq!(STATIC_TUNE_TABLE.len(), 181);
         assert_eq!(parsed.exact.len(), STATIC_TUNE_TABLE.len());
 
         let mut seen = HashMap::default();
