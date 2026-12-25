@@ -104,6 +104,41 @@ mod cullfirst;
 pub mod descriptor;
 pub mod device;
 mod draw;
+
+/// The night windows' word ([`vcrr_shader::emit::USER_WINDOW_NIGHT`]): how many rooms of a hundred are lit,
+/// in bits 17..=23.
+const WINDOWS_LIT: u32 = 15 << 17;
+/// The same bits with the option off: the title's own windows.
+const WINDOWS_OFF: u32 = vcrr_shader::emit::WINDOWS_OFF << 17;
+static WINDOW_NIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(WINDOWS_OFF);
+static NIGHT_WINDOWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The `night_windows` option of the settings.
+pub fn ask_night_windows(on: bool) {
+    NIGHT_WINDOWS.store(on, std::sync::atomic::Ordering::Relaxed);
+    if !on {
+        WINDOW_NIGHT.store(WINDOWS_OFF, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub fn night_windows() -> bool {
+    NIGHT_WINDOWS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The evening (bits 0..=16) and the blend of the distant windows (24..=31), once a frame of the title's clock.
+pub fn set_window_night(night: u32) {
+    WINDOW_NIGHT.store(window_word(night_windows(), night), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn window_word(on: bool, night: u32) -> u32 {
+    if on { (night & 0xff01_ffff) | WINDOWS_LIT } else { WINDOWS_OFF }
+}
+
+#[test]
+fn night_windows_leave_the_titles_own_while_off() {
+    assert_eq!(window_word(false, 0xff01_ffff) >> 17 & 0x7f, vcrr_shader::emit::WINDOWS_OFF);
+    assert_eq!(window_word(true, 0x80ff_ffff), 0x8001_ffff | 15 << 17);
+}
 pub use draw::set_defer_heap_pass;
 mod perf_flags;
 pub use perf_flags::opt_fence_wait;

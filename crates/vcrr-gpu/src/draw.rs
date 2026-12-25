@@ -1303,6 +1303,8 @@ impl Drop for State {
     }
 }
 
+const WINDOW_CULL: &str = "a1f6cdf8874960a9";
+
 impl State {
     /// Flushes this list's local draw/dispatch tallies into the global atomic
     /// counters (`DRAWN` / `DISPATCHED`), called at list close, clear, and drop.
@@ -4757,6 +4759,9 @@ impl State {
         if kind == USER_ZERO {
             return 0;
         }
+        if kind == vcrr_shader::emit::USER_WINDOW_NIGHT {
+            return crate::WINDOW_NIGHT.load(std::sync::atomic::Ordering::Relaxed);
+        }
         // The pixels of the quad the draw enables ([`State::quad_pipeline`]).
         if kind == USER_QUAD_MASK {
             return self.quad_bits;
@@ -6808,6 +6813,10 @@ impl State {
         if p.exposure_wait {
             crate::barriers::compute_uav(list);
         }
+        let window_cull = p.stages.first().is_some_and(|s| s.shader.hash == WINDOW_CULL);
+        if window_cull {
+            crate::barriers::prepare_window_cull(list);
+        }
         crate::barriers::mark_dispatch(list, read_only, resource_free);
         if x > crate::indirect::PART && let Some((param, dword)) = p.group_base {
             // More than the host runs in one dimension: in parts.
@@ -6826,6 +6835,9 @@ impl State {
             self.bind_cache[1].valid = false;
         } else {
             self.run_uber(list, Some(p), true, || unsafe { list.list.Dispatch(x, y, z) });
+        }
+        if window_cull {
+            crate::barriers::finish_window_cull(list);
         }
         if crate::rrraw::on() && ![x, y, z].contains(&0) {
             self.raw_reflections_after(list, p);
@@ -11189,6 +11201,10 @@ impl State {
         let culled = kind != DISPATCH
             && p.stages.iter().any(|s| s.shader.stage == "pixel" && crate::barriers::culled_unordered(&s.shader.hash));
         crate::barriers::indirect_before(list, kind == DISPATCH, counter.is_some(), rt_before, culled);
+        let window_cull = kind == DISPATCH && p.stages.first().is_some_and(|s| s.shader.hash == WINDOW_CULL);
+        if window_cull {
+            crate::barriers::prepare_window_cull(list);
+        }
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached.
         if let Some((((param, dword), n_parts), signature)) = &parts {
@@ -11223,6 +11239,9 @@ impl State {
                     });
                 }
             });
+        }
+        if window_cull {
+            crate::barriers::finish_window_cull(list);
         }
         crate::barriers::indirect_after(list, rt_after);
         #[cfg(feature = "diagnostics")]

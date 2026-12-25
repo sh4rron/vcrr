@@ -24,6 +24,8 @@ use crate::structure::{Atom, Bool, LaneExit, Reordered, Structured};
 /// A mesh program's own counts (`VCRR_MESH_EXACT`, [`super::meshexact`]), a child module.
 #[path = "meshcounts.rs"]
 mod meshcounts;
+#[path = "window_rooms.rs"]
+mod window_rooms;
 /// The banks of exchange dwords and the exchanges made together, a child module likewise.
 #[path = "exchanges.rs"]
 mod exchanges;
@@ -887,6 +889,7 @@ struct Lower<'a> {
     /// DXIL block per IR block (unreachable: none).
     block: Vec<Option<usize>>,
     cur: usize,
+    window_gains: Option<(usize, [V; 3])>,
     /// The code of lane booleans by DXIL block, by node of [`Self::reordered`] (`true`)
     /// or of the structurisation's table ([`Self::lowered`]).
     bools: HashMap<(usize, bool, Bool), V>,
@@ -5106,6 +5109,7 @@ impl<'a> Lower<'a> {
             floats: FxHashMap::default(),
             block: vec![None; p.blocks.len()],
             cur: 0,
+            window_gains: None,
             bools: HashMap::default(),
             reordered: Reordered::new(&x.st.bools),
             lane_bits: FxHashMap::default(),
@@ -8769,6 +8773,26 @@ impl<'a> Lower<'a> {
         if v.clamp {
             f = self.unary(7, f);
         }
+        // CS_DistanceWindowEmissivesCulling partitions window volumes using
+        // four depth-pyramid samples. In the distance that test can drop an
+        // entire visible facade. Use the far plane for finite depths on both
+        // paths, including the complementary list, so the two stay disjoint.
+        // Leave the frustum, clip positions and raster depth test intact.
+        if matches!(inst.machine.offset, 0xd00 | 0xe74)
+            && super::by_hash::current_hash() == 0xa1f6_cdf8_8749_60a9
+        {
+            let zero = self.s.m.f32(0.0f32.to_bits());
+            f = self.s.m.bin(self.cur, Bin::Mul, f, zero);
+        }
+        // A cheap offset filter before checking the exact window program hashes.
+        if matches!(inst.machine.offset,
+            0x3b64 | 0x3b50 | 0x3b94 |
+            0x48bc | 0x486c | 0x48cc | 0x5874 | 0x5848 | 0x58ac |
+            0x6f0 | 0x6f4 | 0x6f8 | 0x718 | 0x71c | 0x720
+        ) {
+            f = self.window_emission(f, inst.machine.offset)?;
+        }
+
         let Some(Operand::Vector { reg, .. }) = v.dst else {
             return Err("a float result outside a VGPR");
         };

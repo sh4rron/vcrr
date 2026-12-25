@@ -227,6 +227,7 @@ VCRR stands on the work of these projects and the people behind them. Thank you.
 - **BEER** (`GPL-3.0-or-later`): Ray Reconstruction guide pipeline research, size-segregated texture pool ideas, and heat-haze shader stripping reference.
 - **SFL-Larp** by skodar (`GPL-3.0`): Streamline frame generation pacing insights.
 - **CoinTosser** by skodar (`GPL-3.0`): when a multiply needs its zero test, and which sums stay unfused.
+- **Nightlight Fix** by crsN (`GPL-3.0-or-later`): lit rooms behind windows and further reaching globe lamps at night.
 - **[XCL](https://github.com/ivall/xcl)** by ivall and contributors (`GPL-2.0-only`): a behavioural reference.
 - The forks and testers of the community: `larp-amd`, `VIda-LARP`, `larp-amd-linux`, gamingwithhomie's `larp`, and everyone who sent captures, logs, benchmarks, and fixes upstream and in the VCRR Community chat.
 - **Open-source Rust & C ecosystems and SDKs:** [Tauri](https://tauri.app), [mimalloc](https://github.com/microsoft/mimalloc), [libdeflate](https://github.com/ebiggers/libdeflate), [iced-x86](https://github.com/icedland/iced), [blake3](https://github.com/BLAKE3-team/BLAKE3), [Tracy](https://github.com/wolfpld/tracy), [DirectX 12 Agility SDK](https://devblogs.microsoft.com/directx/directx12agility/), [NVIDIA Streamline & DLSS SDK](https://github.com/NVIDIA-RTX/Streamline), [AMD FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK), and [Intel XeSS SDK](https://github.com/intel/xess).

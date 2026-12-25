@@ -332,6 +332,11 @@ pub const USER_REFLECTION_FRAME: u32 = 0x10d;
 /// extent, the width in its low half and the height in its high one: dword 0 the opaque
 /// resolve's, dword `super::WATER_RESOLVE_EXTENT` the water and glass resolves'.
 pub const USER_REFLECTION_RESOLVE: u32 = 0x10e;
+/// `RootType::Other` code of the night windows' word (`window_rooms`): bits 0..=16 the night, 17..=23 how many
+/// rooms of a hundred are lit ([`WINDOWS_OFF`]: the title's own windows), 24..=31 the blend of the distant ones.
+pub const USER_WINDOW_NIGHT: u32 = 0x10f;
+/// Bits 17..=23 of [`USER_WINDOW_NIGHT`] with the option off.
+pub const WINDOWS_OFF: u32 = 127;
 
 /// `ShaderFlags` bits (metadata) and their `SFI0` feature bits.
 pub(crate) mod flags {

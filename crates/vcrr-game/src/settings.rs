@@ -84,6 +84,9 @@ pub enum Target {
     Vignette,
     FilmGrain,
     LensFlares,
+    /// The rooms behind the windows of buildings at night, lit differently each evening
+    /// (`vcrr_gpu::ask_night_windows`): 0 off, 1 on.
+    NightWindows,
     Fov(FovView),
     /// Display language for the layer's menu, overlay and advisor
     /// (`vcrr_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
@@ -125,6 +128,7 @@ impl Target {
             Target::Language => Some("auto"),
             Target::FirstPerson => Some("off"),
             Target::Vignette | Target::FilmGrain | Target::LensFlares => Some("on"),
+            Target::NightWindows => Some("off"),
             Target::Fov(_) => Some("the title's own"),
         }
     }
@@ -155,6 +159,7 @@ impl Target {
             | Target::Vignette
             | Target::FilmGrain
             | Target::LensFlares
+            | Target::NightWindows
             | Target::Fov(_)
             | Target::Language => false,
         }
@@ -360,6 +365,16 @@ pub const SETTINGS: &[Setting] = &[
         label: "Lens flares",
         about: "Experimental: the flares bright lights and the sun leave on the lens. Off removes them. Not yet confirmed in game. Game build 1.0.2.1 only.",
         target: Target::LensFlares,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "night_windows",
+        page: Page::Picture,
+        label: "Night windows",
+        about: "Experimental: at night the rooms behind the windows of buildings are lit one by one, with their own colours, and change every evening; street globe lamps light the ground further away. Off keeps the title's own windows. Not yet confirmed in game. Game build 1.0.2.1 only.",
+        target: Target::NightWindows,
         choices: SWITCH,
         when: When::Now,
         env: None,

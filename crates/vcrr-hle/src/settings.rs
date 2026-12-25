@@ -712,7 +712,7 @@ pub fn env_value(s: &Setting, text: &str) -> Option<f64> {
         }
         // The levels down, 0 to 2 (0 or 1 for a switch), or one of the
         // option's own values.
-        Target::TextureDetail | Target::FirstPerson | Target::Vignette | Target::FilmGrain | Target::LensFlares => match text.trim() {
+        Target::TextureDetail | Target::FirstPerson | Target::Vignette | Target::FilmGrain | Target::LensFlares | Target::NightWindows => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
             "2" if s.target == Target::TextureDetail => Some(2.0),
@@ -871,6 +871,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Vignette => crate::screenfx::set(crate::screenfx::Effect::Vignette, value == Some(0.0)),
         Target::FilmGrain => crate::screenfx::set(crate::screenfx::Effect::FilmGrain, value == Some(0.0)),
         Target::LensFlares => crate::screenfx::set(crate::screenfx::Effect::LensFlares, value == Some(0.0)),
+        Target::NightWindows => vcrr_gpu::ask_night_windows(value == Some(1.0)),
         Target::Fov(view) => crate::fov::set(view, value.map(|v| v as f32)),
         Target::Language => {
             const LANG_TAGS: [&str; 10] =
@@ -938,7 +939,7 @@ fn ours_status(target: Target) -> String {
         Target::TextureDetail => vcrr_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => vcrr_gpu::nvapi::status(),
         Target::HdrTonemap { .. } => vcrr_gpu::tonemap::status(),
-        Target::RrScale | Target::RrPreset | Target::VramLimit | Target::TextureBias | Target::WeatherFix | Target::Language | Target::FirstPerson | Target::Vignette | Target::FilmGrain | Target::LensFlares | Target::Fov(_) | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
+        Target::RrScale | Target::RrPreset | Target::VramLimit | Target::TextureBias | Target::WeatherFix | Target::Language | Target::FirstPerson | Target::Vignette | Target::FilmGrain | Target::LensFlares | Target::NightWindows | Target::Fov(_) | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
     }
 }
 
@@ -1542,6 +1543,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Vignette
             | Target::FilmGrain
             | Target::LensFlares
+            | Target::NightWindows
             | Target::Fov(_)
             | Target::Language => None,
         }
@@ -1598,6 +1600,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Vignette
             | Target::FilmGrain
             | Target::LensFlares
+            | Target::NightWindows
             | Target::Fov(_)
             | Target::Language => {}
         }
