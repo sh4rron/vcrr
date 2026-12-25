@@ -242,7 +242,7 @@ impl App {
         let Some(ini) = self.title_ini() else { return false };
         let preset = presets::by_id(&s.preset);
         let mut lines = preset
-            .map(|p| presets::title_lines(p, self.hw.nvidia, self.hw.vram_gb, self.hw.framegen, presets::mode(&s.pending_mode), s.pending_framegen))
+            .map(|p| presets::title_lines(p, self.hw.nvidia, self.hw.vram_gb, self.hw.framegen, presets::mode(&s.pending_mode), s.pending_framegen, s.rr()))
             .unwrap_or_default();
         if let Some(p) = preset
             && title::set(&ini, "untested", &presets::untested_lines(p, self.hw.vram_gb)).is_err()
@@ -275,7 +275,7 @@ impl App {
         if s.upscaler_moved || s.preset_pending {
             return;
         }
-        if let Some(p) = presets::by_id(&s.preset) {
+        if let Some(p) = presets::by_id(&s.preset).filter(|_| s.rr().is_none()) {
             let Some(ini) = self.title_ini() else { return };
             let now = title::get(&ini, "upscaler");
             if let Some(new) = presets::moved_upscaler(p, self.hw.nvidia, self.hw.vram_gb, now.as_deref())
@@ -402,6 +402,8 @@ struct Init {
     /// What the first setup fills in for this PC.
     recommended: presets::Pick,
     presets: &'static [presets::Preset],
+    /// The presets that come with Ray Reconstruction on this card.
+    rr_presets: Vec<&'static str>,
     /// The output sizes the first setup offers.
     sizes: Vec<&'static str>,
     resolutions: &'static [&'static str],
@@ -445,6 +447,7 @@ fn init(app: State<'_, Arc<App>>) -> Init {
         hw: hw::Hardware { display, ..app.hw.clone() },
         recommended,
         presets: &presets::PRESETS,
+        rr_presets: presets::PRESETS.iter().filter(|p| presets::reconstructs(p, app.hw.nvidia, app.hw.vram_gb)).map(|p| p.id).collect(),
         sizes,
         resolutions: &options::RESOLUTIONS,
         vcrr_found: app.places.vcrr.is_some(),
@@ -559,10 +562,14 @@ async fn check_game(app: State<'_, Arc<App>>, dir: Option<PathBuf>) -> Res<Optio
 }
 
 /// Picks a preset (the console and the title's graphics lines) and, where given, the output size
-/// (`options.ini`), the upscaler's mode and frame generation. What is not given stays as it is.
+/// (`options.ini`), the upscaler's mode, frame generation and Ray Reconstruction ("on", "off", or ""
+/// for the preset's own). What is not given stays as it is.
 #[tauri::command]
-fn apply_preset(app: State<'_, Arc<App>>, id: String, resolution: Option<String>, mode: Option<String>, framegen: Option<bool>) -> Res<Settings> {
+fn apply_preset(app: State<'_, Arc<App>>, id: String, resolution: Option<String>, mode: Option<String>, framegen: Option<bool>, rr: Option<String>) -> Res<Settings> {
     let p = presets::by_id(&id).ok_or("bad-preset")?;
+    if rr.as_deref().is_some_and(|rr| !["on", "off", ""].contains(&rr)) {
+        return Err("bad-option".into());
+    }
     let mode = mode.map(|m| presets::mode(&m).ok_or("bad-option")).transpose()?;
     if let Some(r) = resolution {
         if !options::RESOLUTIONS.contains(&r.as_str()) {
@@ -579,6 +586,9 @@ fn apply_preset(app: State<'_, Arc<App>>, id: String, resolution: Option<String>
         s.pending_mode = m.into();
     }
     s.pending_framegen = framegen.or(s.pending_framegen);
+    if let Some(rr) = rr {
+        s.ray_reconstruction = rr;
+    }
     app.store(s)?;
     app.apply_title_lines();
     Ok(app.settings())
@@ -596,6 +606,22 @@ fn set_upscaler_mode(app: State<'_, Arc<App>>, mode: String) -> Res<Settings> {
         s.pending_mode = mode.into();
         app.store(s)?;
     }
+    Ok(app.settings())
+}
+
+/// Ray Reconstruction on or off, for this preset and the ones picked after it: into the title's
+/// `settings.ini`, or with the pending preset where there is none yet.
+#[tauri::command]
+fn set_ray_reconstruction(app: State<'_, Arc<App>>, on: bool) -> Res<Settings> {
+    if !app.hw.nvidia {
+        return Err("bad-option".into());
+    }
+    if let Some(ini) = app.title_ini() {
+        title::set(&ini, "picture", &[("upscaler", presets::dlss(on))]).map_err(err)?;
+    }
+    let mut s = app.settings();
+    s.ray_reconstruction = if on { "on" } else { "off" }.into();
+    app.store(s)?;
     Ok(app.settings())
 }
 
@@ -893,6 +919,12 @@ fn set_game_pref(app: State<'_, Arc<App>>, key: String, value: String) -> Res<Op
             return Err("bad-option".into());
         }
         title::set(&ini, "picture", &[(&key, &val)]).map_err(err)?;
+        // Plain DLSS or Ray Reconstruction picked here is the same pick as on the home page.
+        if key == "upscaler" && ["dlss", "dlss-rr"].contains(&val.as_str()) {
+            let mut s = app.settings();
+            s.ray_reconstruction = if val == "dlss-rr" { "on" } else { "off" }.into();
+            app.store(s)?;
+        }
         return Ok(Some(read_game_prefs(&ini, &app.places.bin, app.hw.nvidia)));
     }
     if let Some(&(_, _, allowed)) = GAME_PREF_MENU.iter().find(|(k, ..)| *k == key) {
@@ -1699,6 +1731,7 @@ fn main() {
             check_game,
             apply_preset,
             set_upscaler_mode,
+            set_ray_reconstruction,
             set_console,
             set_safer,
             libs_status,

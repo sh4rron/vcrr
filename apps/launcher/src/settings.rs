@@ -26,6 +26,9 @@ pub struct Settings {
     /// `settings.ini`: written with the pending preset. Empty and `None` once they are there.
     pub pending_mode: String,
     pub pending_framegen: Option<bool>,
+    /// DLSS Ray Reconstruction as the player picked it, "on" or "off", for whichever preset; "": the
+    /// preset's own (`presets::reconstructs`).
+    pub ray_reconstruction: String,
     /// The console the game sees: "series-s" or "series-x" (as `series-s.cmd` / `series-x.cmd`).
     pub console: String,
     /// Display mode passed to `VCRR_DISPLAY_MODE`: "borderless" (default) or "windowed".
@@ -82,6 +85,7 @@ impl Default for Settings {
             preset_pending: false,
             pending_mode: String::new(),
             pending_framegen: None,
+            ray_reconstruction: String::new(),
             console: String::new(),
             display_mode: String::new(),
             intro: false,
@@ -105,6 +109,15 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// [`Settings::ray_reconstruction`], where it was picked.
+    pub fn rr(&self) -> Option<bool> {
+        match self.ray_reconstruction.as_str() {
+            "on" => Some(true),
+            "off" => Some(false),
+            _ => None,
+        }
+    }
+
     pub fn load(data: &Path) -> Settings {
         let mut s: Settings = std::fs::read_to_string(data.join("settings.json"))
             .ok()
@@ -275,5 +288,13 @@ mod tests {
         assert_eq!(s.owned_ids_arg(), None);
         s.owned_ids = " 9n123abc , 9p456def; invalid-id \n 9q789ghi ".into();
         assert_eq!(s.owned_ids_arg().as_deref(), Some("9N123ABC,9P456DEF,9Q789GHI"));
+    }
+
+    #[test]
+    fn ray_reconstruction_is_the_presets_own_until_picked() {
+        let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap().rr();
+        assert_eq!(read(r#"{"preset": "ps5-pro"}"#), None, "settings of before 0.6.0");
+        assert_eq!(read(r#"{"ray_reconstruction": "on"}"#), Some(true));
+        assert_eq!(read(r#"{"ray_reconstruction": "off"}"#), Some(false));
     }
 }

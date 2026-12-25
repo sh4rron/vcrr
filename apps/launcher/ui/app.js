@@ -293,6 +293,14 @@ function modeNow() {
   const m = S.settings.pending_mode || (S.init.title && S.init.title.upscaler_mode) || '';
   return MODES.includes(m) ? m : '';
 }
+// DLSS with Ray Reconstruction or without: as picked, else as the preset comes on this card.
+const rrFor = id => S.settings.ray_reconstruction ? S.settings.ray_reconstruction === 'on' : S.init.rr_presets.includes(id);
+// What the game starts with, null where its settings do not say (another upscaler, or its own choice).
+function rrNow() {
+  if (!S.init.title) return rrFor(S.settings.preset);
+  return { 'dlss-rr': true, dlss: false }[S.init.title.upscaler] ?? null;
+}
+const rrSeg = (box, best, now, onPick) => seg(box, [[true, star(t('q.on'), best)], [false, star(t('q.rr.off'), !best)]], now, onPick);
 function firstPick() {
   const best = S.init.recommended;
   const pick = { ...best };
@@ -301,6 +309,8 @@ function firstPick() {
     pick.preset = S.settings.preset;
     if (S.init.sizes.includes((S.options || {}).resolution)) pick.resolution = S.options.resolution;
     pick.mode = modeNow() || best.mode;
+    const rr = rrNow();
+    if (rr !== null && (S.settings.ray_reconstruction || rr !== rrFor(pick.preset))) pick.rr = rr;
     const fg = S.init.title && S.init.title.frame_generation;
     if (fg) pick.framegen = fg !== 'off' && fg !== 'default';
   }
@@ -331,6 +341,10 @@ function showPresets() {
   seg($('w-res'), S.init.sizes.map(r => [r, star(sizeName(r), r === best.resolution)]), pick.resolution, r => set('resolution', r));
   $('w-mode-l').textContent = upscalerName();
   seg($('w-mode'), MODES.map(m => [m, star(t('mode.' + m), m === best.mode)]), pick.mode, m => set('mode', m));
+  // Until it is picked it follows the level.
+  $('w-rr-row').classList.toggle('hidden', !hw.nvidia);
+  const comes = S.init.rr_presets.includes(pick.preset);
+  rrSeg($('w-rr'), comes, pick.rr ?? comes, on => set('rr', on));
   seg($('w-fg'), [[false, star(t('q.off'), !best.framegen)], [true, star('2x', best.framegen), !hw.framegen]], pick.framegen, on => set('framegen', on));
   $('w-fg-d').textContent = t(hw.nvidia && !hw.framegen ? 'p.nofg' : 'p.fg.d');
 }
@@ -341,7 +355,8 @@ async function applyPreset(pick) {
   S.options = fresh.options;
   S.init.title = fresh.title;
 }
-const wholePick = p => ({ id: p.preset, resolution: p.resolution, mode: p.mode, framegen: p.framegen });
+const rrWord = on => on == null ? '' : on ? 'on' : 'off';
+const wholePick = p => ({ id: p.preset, resolution: p.resolution, mode: p.mode, framegen: p.framegen, rr: rrWord(p.rr) });
 $('preset-next').onclick = async () => {
   try { await applyPreset(wholePick(S.pick || firstPick())); } catch (e) { toast(errText(e)); return; }
   go('prepare');
@@ -524,7 +539,7 @@ function renderFacts() {
     [t('f.console'), (S.settings.safer || S.settings.console === 'series-s') ? 'Xbox Series S' : 'Xbox Series X'],
     [t('f.res'), res],
     [t('f.fps'), fps === 'unlimited' ? t('st.fps.unlimited') : t('fps', fps)],
-    [t('f.up'), (hw.nvidia ? 'NVIDIA DLSS' : 'AMD FSR') + (modeNow() ? ' ' + t('mode.' + modeNow()) : '')],
+    [t('f.up'), (hw.nvidia ? 'NVIDIA DLSS' : 'AMD FSR') + (modeNow() ? ' ' + t('mode.' + modeNow()) : '') + (hw.nvidia && rrNow() ? ' + ' + t('q.rr') : '')],
     [t('f.fg'), fgLabel()],
   ];
   if (hw.nvidia) {
@@ -714,12 +729,24 @@ async function renderQuick() {
     renderHome(); toast(said || t('saved'));
   };
   const best = S.init.recommended;
-  seg($('q-preset'), S.init.presets.map(p => [p.id, star(levelName(p.id), p.id === best.preset)]), S.settings.preset, id => change(() => applyPreset({ id })));
+  seg($('q-preset'), S.init.presets.map(p => [p.id, star(levelName(p.id), p.id === best.preset)]), S.settings.preset, id => change(() => {
+    // Turned over in the game's F10 menu since: that is the pick to keep.
+    const rr = rrNow();
+    return applyPreset(rr !== null && rr !== rrFor(S.settings.preset) ? { id, rr: rrWord(rr) } : { id });
+  }));
   seg($('q-res'), S.init.sizes.map(r => [r, star(sizeName(r), r === best.resolution)]), (S.options || {}).resolution,
     r => change(async () => { S.options = await invoke('set_option', { key: 'resolution', value: r }); }));
   $('q-mode-l').textContent = upscalerName();
   seg($('q-mode'), MODES.map(m => [m, star(t('mode.' + m), m === best.mode)]), modeNow(), m => change(async () => {
     S.settings = await invoke('set_upscaler_mode', { mode: m });
+    S.init.title = (await invoke('init')).title;
+  }));
+  // Another upscaler picked in Settings or with F10 has no Ray Reconstruction to ask about.
+  const upscaler = S.init.title ? S.init.title.upscaler : 'dlss';
+  const rrShown = S.init.hw.nvidia && ['dlss', 'dlss-rr', 'default'].includes(upscaler);
+  $('q-rr-row').classList.toggle('hidden', !rrShown);
+  rrSeg($('q-rr'), S.init.rr_presets.includes(S.settings.preset), rrNow(), on => change(async () => {
+    S.settings = await invoke('set_ray_reconstruction', { on });
     S.init.title = (await invoke('init')).title;
   }));
   // One click: everything this PC's card, memory and display call for (the ★ ones).
@@ -733,7 +760,7 @@ async function renderQuick() {
   const fgOn = f && f.counts.length > 1;
   $('q-fg-row').classList.toggle('hidden', !fgOn);
   $('q-be-row').classList.toggle('hidden', !fgOn || !f.backends.length || f.count === 'off');
-  const note = [];
+  const note = rrShown ? [t('q.rr.d')] : [];
   if (fgOn) {
     const pick = async (count, backend) => {
       try {
@@ -902,7 +929,11 @@ function renderSettings() {
 async function setGamePref(key, value) {
   try {
     S.gamePrefs = await invoke('set_game_pref', { key, value });
-    if (key === 'upscaler_mode' && S.gamePrefs) { S.init.title = Object.assign({}, S.init.title, { upscaler_mode: S.gamePrefs.upscaler_mode }); renderHome(); }
+    if ((key === 'upscaler_mode' || key === 'upscaler') && S.gamePrefs) {
+      S.init.title = Object.assign({}, S.init.title, { [key]: S.gamePrefs[key] });
+      S.settings = (await invoke('init')).settings;
+      renderHome();
+    }
     toast(t('saved'));
   } catch (e) { toast(t(e === 'no-game' ? 'error.no-game' : 'error.bad-option')); }
   renderGamePrefs(S.gamePrefs);

@@ -1,7 +1,7 @@
 //! The graphics levels a player picks from, lightest first: which console the game sees
 //! (`--console`, as `series-s.cmd` and `series-x.cmd` pick it) and the title's own settings
-//! (`settings.ini`'s `[untested]`, [`LOW_GRAPHICS`] and [`PS5_PRO_GRAPHICS`]). The output size, the upscaler's mode and
-//! frame generation are picked apart from it, and [`recommended`] fills in all four for a PC.
+//! (`settings.ini`'s `[untested]`, [`LOW_GRAPHICS`] and [`PS5_PRO_GRAPHICS`]). The output size, the upscaler's mode, Ray
+//! Reconstruction and frame generation are picked apart from it, and [`recommended`] fills in all four for a PC.
 
 use serde::Serialize;
 
@@ -152,7 +152,7 @@ pub fn by_id(id: &str) -> Option<&'static Preset> {
 /// preset was picked again. `now` is what the title starts with; anything but that DLSS (FSR,
 /// XeSS, off, Ray Reconstruction already) was chosen and stays.
 pub fn moved_upscaler(p: &Preset, nvidia: bool, vram_gb: f64, now: Option<&str>) -> Option<&'static str> {
-    let (_, new) = title_lines(p, nvidia, vram_gb, false, None, None)[0];
+    let (_, new) = title_lines(p, nvidia, vram_gb, false, None, None, None)[0];
     (new == "dlss-rr" && now.is_some_and(|n| n.eq_ignore_ascii_case("dlss"))).then_some(new)
 }
 
@@ -226,18 +226,25 @@ pub fn sizes(display: Option<(u32, u32)>, recommended: &'static str) -> Vec<&'st
     out
 }
 
+/// Whether a preset comes with DLSS Ray Reconstruction. PS5 Pro's own picture has ray-traced reflections
+/// denoised by its upscaler, and this is that on NVIDIA. Medium and High get it from 8 GB, where it takes
+/// the raw reflection rays: the title's own filter lets light on metal and glass flicker as the view
+/// moves. It costs about 5 ms a frame on an RTX 4060 Laptop (PS5 Pro, 1440p, DLSS Performance: 32.7 fps
+/// against 40.9 with plain DLSS), so the launcher asks.
+pub fn reconstructs(p: &Preset, nvidia: bool, vram_gb: f64) -> bool {
+    nvidia && (p.id == "ps5-pro" || matches!(p.id, "series-s" | "series-x") && vram_gb >= 7.4)
+}
+
+/// `settings.ini`'s `upscaler` on an NVIDIA card with Ray Reconstruction or without.
+pub fn dlss(rr: bool) -> &'static str {
+    if rr { "dlss-rr" } else { "dlss" }
+}
+
 /// The `settings.ini` lines (the `[picture]` section) of a preset, and of a mode and frame
 /// generation where they were picked. The upscaler is DLSS on NVIDIA cards, FSR on others.
-pub fn title_lines(p: &Preset, nvidia: bool, vram_gb: f64, card_has_framegen: bool, mode: Option<&'static str>, framegen: Option<bool>) -> Vec<(&'static str, &'static str)> {
-    // PS5 Pro's own picture has ray-traced reflections denoised by its upscaler: Ray Reconstruction is that on
-    // NVIDIA, for 2% of the fps (RTX 4060 Laptop). Medium and High get it from 8 GB, where it takes the raw
-    // reflection rays: the title's own filter lets light on metal and glass flicker as the view moves.
-    let upscaler = match (nvidia, p.id) {
-        (true, "ps5-pro") => "dlss-rr",
-        (true, "series-s" | "series-x") if vram_gb >= 7.4 => "dlss-rr",
-        (true, _) => "dlss",
-        (false, _) => "fsr",
-    };
+/// `rr` is Ray Reconstruction where the player picked it on or off, else the preset's ([`reconstructs`]).
+pub fn title_lines(p: &Preset, nvidia: bool, vram_gb: f64, card_has_framegen: bool, mode: Option<&'static str>, framegen: Option<bool>, rr: Option<bool>) -> Vec<(&'static str, &'static str)> {
+    let upscaler = if !nvidia { "fsr" } else { dlss(rr.unwrap_or_else(|| reconstructs(p, nvidia, vram_gb))) };
     let mut lines = vec![("upscaler", upscaler)];
     lines.extend(mode.map(|m| ("upscaler_mode", m)));
     if let Some(on) = framegen {
@@ -368,29 +375,41 @@ mod tests {
     #[test]
     fn a_mode_and_frame_generation_are_written_only_where_picked() {
         let [_, s, _, pro] = &PRESETS;
-        assert_eq!(title_lines(s, true, 5.8, true, None, None), [("upscaler", "dlss")]);
+        assert_eq!(title_lines(s, true, 5.8, true, None, None, None), [("upscaler", "dlss")]);
         for m in MODES {
             for p in &PRESETS {
-                assert!(title_lines(p, true, 7.8, true, mode(m), None).contains(&("upscaler_mode", m)), "{m} with {}", p.id);
+                assert!(title_lines(p, true, 7.8, true, mode(m), None, None).contains(&("upscaler_mode", m)), "{m} with {}", p.id);
             }
             let taken = vcrr_game::settings::SETTINGS.iter().find(|s| s.key == "upscaler_mode").unwrap();
             assert!(taken.choices.iter().any(|c| c.text.eq_ignore_ascii_case(m)), "{m}");
         }
         assert_eq!(mode("potato"), None);
-        assert_eq!(title_lines(s, true, 5.8, true, None, Some(false)), [("upscaler", "dlss"), ("frame_generation", "off")]);
-        assert_eq!(title_lines(pro, true, 7.8, true, None, Some(true)), [("upscaler", "dlss-rr"), ("frame_generation", "2x"), ("frame_generator", "dlss")]);
-        assert_eq!(title_lines(pro, false, 7.8, true, None, Some(true)), [("upscaler", "fsr"), ("frame_generation", "2x"), ("frame_generator", "fsr")]);
+        assert_eq!(title_lines(s, true, 5.8, true, None, Some(false), None), [("upscaler", "dlss"), ("frame_generation", "off")]);
+        assert_eq!(title_lines(pro, true, 7.8, true, None, Some(true), None), [("upscaler", "dlss-rr"), ("frame_generation", "2x"), ("frame_generator", "dlss")]);
+        assert_eq!(title_lines(pro, false, 7.8, true, None, Some(true), None), [("upscaler", "fsr"), ("frame_generation", "2x"), ("frame_generator", "fsr")]);
         // Only where the card has it.
-        assert_eq!(title_lines(pro, true, 7.8, false, None, Some(true)), [("upscaler", "dlss-rr"), ("frame_generation", "off")]);
+        assert_eq!(title_lines(pro, true, 7.8, false, None, Some(true), None), [("upscaler", "dlss-rr"), ("frame_generation", "off")]);
     }
 
     #[test]
     fn ray_reconstruction_comes_with_every_level_but_low_from_8_gb() {
-        let upscaler = |id, nvidia, vram| title_lines(by_id(id).unwrap(), nvidia, vram, true, None, None)[0].1;
+        let upscaler = |id, nvidia, vram| title_lines(by_id(id).unwrap(), nvidia, vram, true, None, None, None)[0].1;
         for (id, small, big) in [("low", "dlss", "dlss"), ("series-s", "dlss", "dlss-rr"), ("series-x", "dlss", "dlss-rr"), ("ps5-pro", "dlss-rr", "dlss-rr")] {
             assert_eq!([upscaler(id, true, 0.0), upscaler(id, true, 5.8)], [small; 2], "{id}");
             assert_eq!([upscaler(id, true, 7.8), upscaler(id, true, 15.7)], [big; 2], "{id}");
             assert_eq!(upscaler(id, false, 15.7), "fsr", "{id}");
+        }
+    }
+
+    #[test]
+    fn ray_reconstruction_picked_on_or_off_stays_with_every_level() {
+        for p in &PRESETS {
+            for vram in [3.9, 7.8, 15.7] {
+                let upscaler = |nvidia, rr| title_lines(p, nvidia, vram, true, None, None, rr)[0].1;
+                assert_eq!([upscaler(true, Some(true)), upscaler(true, Some(false))], ["dlss-rr", "dlss"], "{} {vram}", p.id);
+                assert_eq!(upscaler(true, None), dlss(reconstructs(p, true, vram)), "{} {vram}", p.id);
+                assert_eq!([Some(true), Some(false), None].map(|rr| upscaler(false, rr)), ["fsr"; 3], "{} {vram}", p.id);
+            }
         }
     }
 
