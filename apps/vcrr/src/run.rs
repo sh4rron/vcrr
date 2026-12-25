@@ -189,6 +189,8 @@ pub fn run(
     }
     #[cfg(windows)]
     let _display_awake = KeepDisplayAwake::begin();
+    #[cfg(windows)]
+    vcrr_hle::powermode::watch();
     {
         use crate::prompt_switch::{self, Selection};
         use vcrr_game::prompts::{Style, hook::Looks};
