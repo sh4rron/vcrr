@@ -4472,6 +4472,22 @@ pub(crate) fn let_go_object(object: &Arc<crate::bufobj::Object>) {
     }
 }
 
+/// Whether the closed write lock on an object of `len` bytes asks the system
+/// which of its pages were written. The question takes the process's
+/// address-space lock, which other threads' questions hold: the title's
+/// render thread stood 0.3 ms a frame there in the city, before its first
+/// recording task. A small object goes up whole for less.
+const fn worth_asking(len: u64) -> bool {
+    len > 128 << 10
+}
+
+#[cfg(test)]
+#[test]
+fn only_an_object_past_the_cost_of_the_question_is_asked_for_its_pages() {
+    assert!([1, 4 << 10, 128 << 10].iter().all(|&len| !worth_asking(len)));
+    assert!([(128 << 10) + 1, 4 << 20].iter().all(|&len| worth_asking(len)));
+}
+
 /// A write lock on the buffer object `object` (`crate::bufobj`) closed:
 /// the whole object goes up from title memory to its copy, ordered before
 /// the next submission ([`owned_sends`]); before its first use nothing
@@ -4491,7 +4507,7 @@ pub(crate) fn object_written(object: &Arc<crate::bufobj::Object>) -> crate::bufo
             if crate::perf_flags::opt_bufobj_dirty_upload() {
                 let _guard = shadow.bufobj_upload_lock.lock().unwrap_or_else(|e| e.into_inner());
                 let since = shadow.bufobj_asked.load(Ordering::Acquire);
-                if since != 0 && since != u64::MAX {
+                if since != 0 && since != u64::MAX && worth_asking(shadow.len) {
                     match crate::watch::dirty_4k_spans(shadow.start as usize, shadow.len as usize, since) {
                         Some((now, spans)) => {
                             shadow.bufobj_asked.store(now, Ordering::Release);
