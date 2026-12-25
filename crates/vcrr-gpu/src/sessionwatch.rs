@@ -410,6 +410,9 @@ fn figures() -> Vec<Figure> {
     if let Some((used, _)) = crate::host::system_commit() {
         out.push(Figure::bytes("the system's commit", used));
     }
+    // The driver keeps the code of every pipeline on the card, in no pool of the layer's.
+    let [made, loaded, ..] = crate::pipeline::host_counts();
+    out.push(Figure::count("pipelines made", made + loaded));
     out
 }
 
