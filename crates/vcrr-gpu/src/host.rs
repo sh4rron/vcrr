@@ -22323,7 +22323,10 @@ impl Host {
             }
         };
         crate::hostmem::heap(pool, &heap);
-        crate::residency::set_heap(&self.device, &heap, crate::residency::Priority::Elevated);
+        // The objects' data nearly every culling and drawing program reads. At a lower priority the system chose this heap
+        // when card memory ran short for a moment (a level load past the budget, another program), never took it back,
+        // and the culls that read it over the bus cost 1.2 to 1.9 ms a frame for the rest of the session.
+        crate::residency::set_heap(&self.device, &heap, crate::residency::Priority::Critical);
         let buffer = self.uav_buffer_from(&heap, lead, size)?;
         let empty = D3D12_RANGE { Begin: 0, End: 0 };
         let mut ptr: *mut std::ffi::c_void = std::ptr::null_mut();
