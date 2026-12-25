@@ -34,6 +34,22 @@ pub const PROMO_CBV_MAX_BYTES: u32 = 65_280;
 /// `b<table_root_slot>, space 3` (disjoint from space 0 user data, space 1
 /// title root descriptors, and space 2 promoted CBVs).
 pub const FLAT_TABLE_SPACE: u32 = 3;
+
+/// Register space of the range that shows the whole view heap from its start, `t0` up without an
+/// end: a program takes its raw buffer views from it (`bitcode/heap_views.rs`).
+pub const HEAP_VIEWS_SPACE: u32 = 4;
+/// The place of that range among a program's root views ([`super::HostShader::root_srvs`]): the
+/// host binds the view heap's start there, as a descriptor table.
+pub const SLOT_HEAP_VIEWS: u8 = 247;
+
+thread_local! {
+    static HEAP_VIEWS_TAKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the program this thread finished last takes views from [`HEAP_VIEWS_SPACE`].
+pub(crate) fn heap_views_taken() -> bool {
+    HEAP_VIEWS_TAKEN.get()
+}
 /// Maximum descriptor-table entries addressable inside a 64 KiB D3D12 CBV
 /// (`16384 * 4 = 65536` bytes).
 pub const FLAT_TABLE_MAX_ENTRIES: u32 = 1 << 14;
@@ -1334,6 +1350,19 @@ impl Shader {
             self.m.host_multiplies(which, &exact);
             self.m.verify_after("host multiplies");
         }
+        let table = super::table_views() && super::costly::views_from_table(super::by_hash::current_hash()) && {
+            let raw = [self.m.i32(11), self.m.i32(0)];
+            let raw = self.m.aggregate(self.t.props, &raw);
+            let bind = [self.m.i32(0), self.m.i32(u32::MAX), self.m.i32(HEAP_VIEWS_SPACE), self.m.i8(0)];
+            let bind = self.m.aggregate(self.t.bind, &bind);
+            self.m.raw_views_from_table(raw, bind, self.t.handle)
+        };
+        if table {
+            self.m.verify_after("raw views from a table");
+            let none = self.m.i32(0);
+            self.root_srvs.push((SLOT_HEAP_VIEWS, none));
+        }
+        HEAP_VIEWS_TAKEN.set(table);
         if let Some(stores) = stores {
             stores.merge(&self.m.store_provenance());
             stores.written_table_uavs.sort_unstable();
@@ -1509,13 +1538,17 @@ impl Shader {
                     } else {
                         (u, 11, None)
                     };
+                    let (space, register, count) = match slot {
+                        SLOT_HEAP_VIEWS => (HEAP_VIEWS_SPACE, 0, u32::MAX),
+                        _ => (ROOT_CBV_SPACE, u32::from(slot), 1),
+                    };
                     let ops = vec![
                         Some(i32c(&mut self, n as u32)),
                         Some(self.m.md_value(u)),
                         Some(empty),
-                        Some(i32c(&mut self, ROOT_CBV_SPACE)),
-                        Some(i32c(&mut self, u32::from(slot))),
-                        Some(i32c(&mut self, 1)),
+                        Some(i32c(&mut self, space)),
+                        Some(i32c(&mut self, register)),
+                        Some(i32c(&mut self, count)),
                         Some(i32c(&mut self, shape)),
                         Some(i32c(&mut self, 0)),
                         extra,
@@ -1523,8 +1556,8 @@ impl Shader {
                     list.push(Some(self.m.md_node(ops)));
                     bindings.push(Binding {
                         kind: 4,
-                        space: ROOT_CBV_SPACE,
-                        register: u32::from(slot),
+                        space,
+                        register,
                         dxil_kind: shape,
                     });
                 }

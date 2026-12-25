@@ -6,6 +6,21 @@ pub(super) fn costly(hash: u64) -> bool {
     COSTLY.binary_search(&hash).is_ok()
 }
 
+/// The programs [`super::bitcode::Module::raw_views_from_table`] works on: those that take less of
+/// the card's time with it, measured one by one. (Others gain nothing by it, or lose.)
+pub(super) fn views_from_table(hash: u64) -> bool {
+    VIEWS_FROM_TABLE.binary_search(&hash).is_ok()
+}
+
+/// Sorted.
+#[rustfmt::skip]
+const VIEWS_FROM_TABLE: &[u64] = &[
+    0x0d95a0ceb34fc6f1, 0x2c21eabe9e9c0bd4, 0x2dc364df5d3278b8, 0x4a05640ec16718ad,
+    0x577248728544d74b, 0x6118bc6caf96212f, 0x627936a28dc0045d, 0x6318f669e4f17d65,
+    0x84fa3f0e36ec63f4, 0x87bf9e3f2bf2f052, 0x87e1b24c2ba5f304, 0x940c2635dc1312f4,
+    0xea8689d4263d085e,
+];
+
 /// Sorted.
 #[rustfmt::skip]
 const COSTLY: &[u64] = &[

@@ -7,6 +7,7 @@
 
 
 mod d2;
+mod heap_views;
 mod host_multiplies;
 mod lds_preload;
 mod load_vec;

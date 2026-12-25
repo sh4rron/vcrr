@@ -5641,6 +5641,16 @@ impl State {
                     }
                     continue;
                 }
+                if srv && slot == vcrr_shader::emit::SLOT_HEAP_VIEWS {
+                    // Ours: the bound view heap from its start, as a table. (Which of its views
+                    // the shader reads is told as for the heap itself.)
+                    match self.view_heap_start() {
+                        // SAFETY: an open list; the table is the bound view heap.
+                        Some(start) => unsafe { self.sent.set(list, compute, param, Arg::Table, start) },
+                        None => once!("view heap: a shader reads buffers through one that is not set"),
+                    }
+                    continue;
+                }
                 if srv && slot == vcrr_shader::emit::SLOT_STRIDES {
                     list.note_open_picks();
                     // Ours, not the title's: the shader picks buffers
@@ -5858,6 +5868,7 @@ impl State {
             for &(slot, _) in &stage.root_srvs {
                 if slot == vcrr_shader::emit::SLOT_MEMORY
                     || slot == vcrr_shader::emit::SLOT_TABLES
+                    || slot == vcrr_shader::emit::SLOT_HEAP_VIEWS
                     || slot == vcrr_shader::emit::SLOT_STRIDES
                     || slot == vcrr_shader::emit::SLOT_SHIFTS
                     || vcrr_shader::emit::sites::is_rtas_slot(slot)
@@ -6045,6 +6056,18 @@ impl State {
     #[inline]
     fn fast_heap_tables() -> bool {
         crate::perf_flags::fast_heap_tables()
+    }
+
+    /// For a shader that takes raw buffer views through a table over the view heap
+    /// (`vcrr_shader::emit::SLOT_HEAP_VIEWS`): where the bound view heap starts.
+    fn view_heap_start(&self) -> Option<u64> {
+        self.heaps
+            .iter()
+            .filter(|&&h| h != 0)
+            .map(|&h| crate::descriptor::heap(h as This))
+            .find(|h| !h.samplers())?
+            .host()
+            .map(|h| h.gpu_start())
     }
 
     /// For a shader that reads buffers through descriptors from tables or

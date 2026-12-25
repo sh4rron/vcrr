@@ -1325,11 +1325,17 @@ impl HostPipeline {
                                     || slot == vcrr_shader::emit::sites::SLOT_RT_COUNTS
                                     || crate::rt::is_positions_slot(slot))
                             } else {
-                                kind == D3D12_ROOT_PARAMETER_TYPE_SRV && slot == vcrr_shader::emit::SLOT_TABLES
+                                kind == D3D12_ROOT_PARAMETER_TYPE_SRV
+                                    && matches!(slot, vcrr_shader::emit::SLOT_TABLES | vcrr_shader::emit::SLOT_HEAP_VIEWS)
                             };
+                            let heap = !uav && slot == vcrr_shader::emit::SLOT_HEAP_VIEWS;
                             if tabled {
                                 let range_flags = if uav {
                                     D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE
+                                } else if heap {
+                                    // (the title writes its heap while lists are recorded)
+                                    D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE
+                                        | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE
                                 } else {
                                     D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE
                                 };
@@ -1339,9 +1345,13 @@ impl HostPipeline {
                                     } else {
                                         D3D12_DESCRIPTOR_RANGE_TYPE_SRV
                                     },
-                                    NumDescriptors: 1,
-                                    BaseShaderRegister: u32::from(slot),
-                                    RegisterSpace: ROOT_CBV_SPACE,
+                                    NumDescriptors: if heap { u32::MAX } else { 1 },
+                                    BaseShaderRegister: if heap { 0 } else { u32::from(slot) },
+                                    RegisterSpace: if heap {
+                                        vcrr_shader::emit::HEAP_VIEWS_SPACE
+                                    } else {
+                                        ROOT_CBV_SPACE
+                                    },
                                     Flags: range_flags,
                                     OffsetInDescriptorsFromTableStart: 0,
                                 }));

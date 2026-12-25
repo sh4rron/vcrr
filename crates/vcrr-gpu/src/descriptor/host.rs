@@ -1597,6 +1597,11 @@ impl HostHeap {
         self.count
     }
 
+    /// The GPU handle of the heap's first slot.
+    pub(crate) fn gpu_start(&self) -> u64 {
+        self.gpu
+    }
+
     /// The GPU address of the table of element strides by title slot (view
     /// heaps).
     pub(crate) fn strides_gpu(&self) -> Option<u64> {

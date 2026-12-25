@@ -246,9 +246,11 @@ pub(crate) fn psv(p: &Psv) -> Vec<u8> {
     if !p.bindings.is_empty() {
         u32s(&mut out, &[24]);
         for b in p.bindings {
+            // (the view heap's range has no end)
+            let last = if b.space == super::shader::HEAP_VIEWS_SPACE { u32::MAX } else { b.register };
             u32s(
                 &mut out,
-                &[b.kind, b.space, b.register, b.register, b.dxil_kind, 0],
+                &[b.kind, b.space, b.register, last, b.dxil_kind, 0],
             );
         }
     }

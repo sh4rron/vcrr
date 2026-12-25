@@ -5921,7 +5921,7 @@ impl<'a> Lower<'a> {
         flat_tables.sort_unstable_by_key(|&(s, _)| s);
         let mut promo_cbvs: Vec<super::PromoCbv> = self.s.promo_cbvs.iter().map(|&(c, _)| c).collect();
         promo_cbvs.sort_unstable_by_key(|c| c.reg);
-        let root_srvs = self.s.root_srvs.iter().map(|r| r.0).collect();
+        let mut root_srvs: Vec<u8> = self.s.root_srvs.iter().map(|r| r.0).collect();
         let root_uavs = self.s.root_uavs.iter().map(|r| r.0).collect();
         let cmp_samplers = self.s.cmp_samplers;
         let title_samplers = self.s.title_samplers;
@@ -5946,6 +5946,9 @@ impl<'a> Lower<'a> {
             let _zone = vcrr_tracy::zone!("shader: write DXIL");
             self.s.finish_with_stores(&mut store_provenance)
         };
+        if super::shader::heap_views_taken() {
+            root_srvs.push(super::shader::SLOT_HEAP_VIEWS);
+        }
         Ok(Lowered {
             loop_barriers,
             split_lds_atomics,
