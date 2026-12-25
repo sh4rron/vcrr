@@ -460,6 +460,30 @@ fn idle_lds_reads_of(h: u64) -> bool {
     IDLE_LDS_READS.contains(&h)
 }
 
+/// Programs whose promoted constant buffers are read in place: the root view stands at the constants'
+/// own address, and the row of a read is a number in the program. The card then takes a constant as an
+/// operand; with a row from an offset it loads it first. (`CS_CloudMultiScatteringCache_TimeSliced` 0.22
+/// to 0.14 ms a frame on an RTX 4060 Laptop, all of them 0.2 ms.) A root view takes only every 256th
+/// address and constants between two are copied for the draw, which costs more than it saves: so the
+/// list names full-screen and frame-wide programs, whose constants were at such an address each time over
+/// a ride of seven minutes. Sorted.
+const CONSTANTS_IN_PLACE: &[u64] = include!("by_hash/constants_in_place.rs");
+
+/// Whether program `hash` reads its promoted constant buffers in place: on NVIDIA cards. Their root
+/// views then have to stand at the constants' own addresses.
+pub fn constants_in_place(hash: u64) -> bool {
+    super::host_nvidia() && CONSTANTS_IN_PLACE.binary_search(&hash).is_ok()
+}
+
+fn feed_constants_in_place(h: u64, f: &mut Feed) -> bool {
+    let on = CONSTANTS_IN_PLACE.binary_search(&h).is_ok();
+    if on {
+        f.u64(8);
+        f.u64(40);
+    }
+    on
+}
+
 const IDLE_RAW_LOADS: &[u64] = include!("by_hash/idle_raw_loads.rs");
 
 pub(super) fn idle_raw_loads(c: &Container) -> bool {
@@ -1361,6 +1385,9 @@ fn feed_translator_toggles(c: &Container, p: &crate::NativeProgram, f: &mut Feed
         f.u64(29);
         f.u64(u64::from(super::e3_gfx_uldc_ps_s2_cap()));
         any = true;
+    }
+    if promo_active && super::host_nvidia() {
+        any |= feed_constants_in_place(hash(c), f);
     }
     if promo_active && super::promo_window_enabled() {
         f.u64(8);
@@ -2269,6 +2296,17 @@ mod shadow_classifier_tests {
             let masks = text.iter().filter(|(_, t)| t.contains("_saveexec_b64")).count();
             assert_eq!(masks, 1, "{:016x}", c.hash);
         }
+    }
+
+    #[test]
+    fn a_program_that_reads_constants_in_place_has_a_key_of_its_own() {
+        assert!(CONSTANTS_IN_PLACE.is_sorted_by(|a, b| a < b));
+        let fed = |h| {
+            let mut f = Feed(blake3::Hasher::new());
+            feed_constants_in_place(h, &mut f).then(|| *f.0.finalize().as_bytes())
+        };
+        assert!(fed(0).is_none());
+        assert!(fed(CONSTANTS_IN_PLACE[0]).is_some_and(|k| k != *blake3::Hasher::new().finalize().as_bytes()));
     }
 
     #[test]

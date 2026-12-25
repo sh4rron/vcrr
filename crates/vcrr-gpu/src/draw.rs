@@ -5429,7 +5429,7 @@ impl State {
                 let fast_use_at = self.promo_fast_use_at.0;
                 let mut ok = true;
                 for &(cbv, param) in &stage.promo_cbvs {
-                    let Some((va, delta)) = self.resolve_promo_cbv(list, compute, &table_ats, cbv, param, wide, fast_use_at) else {
+                    let Some((va, delta)) = self.resolve_promo_cbv(list, compute, &table_ats, cbv, param, (wide, stage.promo_in_place), fast_use_at) else {
                         ok = false;
                         break;
                     };
@@ -7926,7 +7926,7 @@ impl State {
         table_ats: &[(u8, At)],
         cbv: vcrr_shader::emit::PromoCbv,
         param: u32,
-        wide_window: bool,
+        (wide_window, in_place): (bool, bool),
         fast_use_at: bool,
     ) -> Option<(u64, u32)> {
         let zero = || zero_cb().map(|&(_, va)| (va, 0u32));
@@ -7953,8 +7953,11 @@ impl State {
             let units = word & 0x0FFF_FFFF;
             let (card_va, width, len) = card_geometry()?;
             let offset = u64::from(units) * PROMO_ROW;
-            if heap_promotion_fits(offset, cbv.max_bytes, len, width) {
-                let (va, delta) = if wide_window {
+            let between = in_place && !(card_va + offset).is_multiple_of(PROMO_ALIGN);
+            if !between && heap_promotion_fits(offset, cbv.max_bytes, len, width) {
+                let (va, delta) = if in_place {
+                    (card_va + offset, 0)
+                } else if wide_window {
                     let current_va = self.sent.current_cbv(compute, param);
                     promoted_window_va(card_va, offset, reach, width, current_va)
                 } else {

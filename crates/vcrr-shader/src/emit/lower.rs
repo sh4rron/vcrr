@@ -13499,6 +13499,11 @@ impl<'a> Lower<'a> {
         if let Some(&pair) = self.promo_cbv_deltas.get(&cbv.reg) {
             return pair;
         }
+        if super::by_hash::constants_in_place(super::by_hash::current_hash()) {
+            let pair = (self.s.promo_cbv_handle(cbv), self.s.m.i32(0));
+            self.promo_cbv_deltas.insert(cbv.reg, pair);
+            return pair;
+        }
         let wide = super::promo_window_enabled();
         let (deltas, shift, mask_val) = if wide {
             let pair = usize::from(cbv.reg >> 1);

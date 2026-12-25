@@ -384,6 +384,11 @@ pub(crate) struct Input {
 const RECTANGLES: i32 = 19;
 const QUADS: i32 = 32;
 
+/// [`Stage::promo_in_place`] of the program `hash`.
+fn in_place(hash: &str) -> bool {
+    u64::from_str_radix(hash, 16).is_ok_and(vcrr_shader::emit::constants_in_place)
+}
+
 /// One stage of a host pipeline and where its bindings go.
 pub(crate) struct Stage {
     pub(crate) shader: Arc<Shader>,
@@ -399,6 +404,9 @@ pub(crate) struct Stage {
     /// `W11-PROMO-CBV-ULDC` `space2` promoted constant-buffer Root CBVs: `(PromoCbv, host_root_param)`.
     pub(crate) promo_cbvs: Vec<(vcrr_shader::emit::PromoCbv, u32)>,
     pub(crate) promo_window: bool,
+    /// The shader reads its promoted constant buffers in place
+    /// ([`vcrr_shader::emit::constants_in_place`]).
+    pub(crate) promo_in_place: bool,
     pub(crate) canon_unused_cbvs: Vec<u32>,
     pub(crate) root_srvs: Vec<(u8, u32)>,
     /// Root UAVs: one-view tables.
@@ -1142,6 +1150,7 @@ impl HostPipeline {
                             promo_window: t.user_data.iter().any(|u| {
                                 u.root == vcrr_shader::native::RootType::Other(vcrr_shader::emit::USER_PROMO_DELTAS_WIDE)
                             }),
+                            promo_in_place: in_place(&shader.hash),
                             canon_unused_cbvs: mapped.unused_cbv_params,
                             root_srvs: mapped.root_srvs,
                             root_uavs: Vec::new(),
@@ -1204,6 +1213,7 @@ impl HostPipeline {
                                 flat_tables: mapped.flat_tables,
                                 promo_cbvs: mapped.promo_cbvs,
                                 promo_window,
+                                promo_in_place: in_place(&shader.hash),
                                 canon_unused_cbvs: mapped.unused_cbv_params,
                                 root_srvs: mapped.root_srvs,
                                 root_uavs: mapped.root_uavs,
@@ -1282,6 +1292,7 @@ impl HostPipeline {
                         flat_tables: Vec::new(),
                         promo_cbvs: Vec::new(),
                         promo_window,
+                        promo_in_place: in_place(&shader.hash),
                         canon_unused_cbvs: Vec::new(),
                         root_srvs: Vec::new(),
                         root_uavs: Vec::new(),
@@ -2906,6 +2917,7 @@ impl HostPipeline {
             flat_tables: Vec::new(),
             promo_cbvs: Vec::new(),
             promo_window: false,
+            promo_in_place: false,
             canon_unused_cbvs: Vec::new(),
             root_srvs: vec![(vcrr_shader::emit::SLOT_TABLES, 1)],
             root_uavs: Vec::new(),
