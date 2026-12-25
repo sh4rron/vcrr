@@ -196,6 +196,21 @@ static ASKED: AtomicU64 = AtomicU64::new(0);
 /// in bytes; both 0 while the title's stands (nothing is lent).
 static OWN: AtomicU64 = AtomicU64::new(0);
 static LOWERED: AtomicU64 = AtomicU64::new(0);
+/// The budget the pool stands at while the game runs ([`Locked::standing`]),
+/// 0 before it was ever raised over the lowered one, and the look at the card
+/// ([`crate::cardmem::free`]) it was last changed at.
+static STANDS: AtomicU64 = AtomicU64::new(0);
+static STANDS_LOOK: AtomicU64 = AtomicU64::new(0);
+/// Looks (one a frame) between two raises.
+const RAISE_LOOKS: u64 = 15;
+/// The most one raise adds.
+const RAISE_STEP: u64 = 64 << 20;
+/// The pool asks for a raise once its use is this near its budget: under it
+/// the title makes and gives back textures the whole time.
+const RAISE_NEAR: u64 = 96 << 20;
+/// The budget comes down only by more than this, so that the card's use going
+/// up and down by a little does not move it.
+const LOWER_LEAST: u64 = 32 << 20;
 /// The most the pool may hold in the title's streaming pause held now
 /// ([`Locked::pause_ceiling`]), set at the pause's first hand-out or
 /// release with figures of the card; 0 while none is set in one.
@@ -782,6 +797,33 @@ impl Locked {
         }
     }
 
+    /// The budget while the game runs: the lowered one, or more where the
+    /// pool is full and the card has memory free ([`standing_budget`]). Only
+    /// for the automatic budget: one asked for at launch stands as asked.
+    fn standing(&self, lowered: u64) -> u64 {
+        let now = STANDS.load(Relaxed).max(lowered);
+        let (look, free) = crate::cardmem::free();
+        let last = STANDS_LOOK.load(Relaxed);
+        if look == last || BUDGET_FROM.load(Relaxed) != BUDGET_AUTO {
+            return now;
+        }
+        let Some(free) = free else { return now };
+        let may_raise = look.wrapping_sub(last) & 0xFFFF_FFFF >= RAISE_LOOKS;
+        let to = standing_budget(now, self.used(), free, lowered, OWN.load(Relaxed), may_raise);
+        if to != now {
+            STANDS.store(to, Relaxed);
+            STANDS_LOOK.store(look, Relaxed);
+            tracing::debug!(
+                "streamed memory: the pool's budget goes from {} MB to {} MB with {} MB in use and {} MB free on the card",
+                now >> 20,
+                to >> 20,
+                self.used() >> 20,
+                free >> 20
+            );
+        }
+        to
+    }
+
     /// The budget the title sees, kept to its streaming pause; at every
     /// hand-out and release. In the pause, with a lowered budget and figures
     /// of the card, the budget stands at most at the pause's ceiling, never
@@ -808,6 +850,8 @@ impl Locked {
         let paused = self.streaming_pause();
         let was_paused = PAUSE_ACTIVE.swap(paused, Relaxed);
         if !paused {
+            let stood = STANDS.load(Relaxed).max(lowered);
+            let lowered = self.standing(lowered);
             if was_paused {
                 self.1.set(true);
             }
@@ -836,7 +880,7 @@ impl Locked {
             if to != budget {
                 self.set_budget(to);
                 self.1.set(true);
-                if budget > lowered && to == lowered {
+                if budget > lowered && to == lowered && stood == lowered {
                     tracing::info!("streamed memory: the budget lent is back at {} MB", mb(lowered));
                 }
             }
@@ -867,6 +911,36 @@ impl Locked {
         Pause::Held { ceiling, room }
     }
 }
+
+/// The pool's budget while the game runs, `now` before: the `lowered` one is
+/// a guess made at the start from the card's size, and a pool that needs a
+/// little more than the guess refuses the title's requests without end (a
+/// city block that needs 4050 MB of a budget of 4000 made and gave back 1500
+/// textures a second and ran at 25 frames a second, not 30). So a pool whose use
+/// comes near its budget gets [`RAISE_STEP`] more at a time (where
+/// `may_raise`), while the card keeps [`RAISE_FREE`] free, never over the
+/// title's `own` budget. The part of the pool that is on the card is in the
+/// card's use already, so what is `free` there is added to the pool's use.
+/// Between that and [`LEAST_FREE`] the budget stands: a pool held to less
+/// than it holds makes and gives back textures again. Only a card filled
+/// past that takes the budget down with it, not under the lowered one.
+fn standing_budget(now: u64, used: u64, free: u64, lowered: u64, own: u64, may_raise: bool) -> u64 {
+    let leaving = |keep: u64| used.saturating_add(free).saturating_sub(keep).min(own).max(lowered) & !0xFFFF;
+    let least = leaving(LEAST_FREE);
+    if least.saturating_add(LOWER_LEAST) < now {
+        return least;
+    }
+    let fits = leaving(RAISE_FREE);
+    if may_raise && fits > now && used.saturating_add(RAISE_NEAR) > now {
+        return fits.min(now + RAISE_STEP);
+    }
+    now
+}
+
+/// The card's memory free under its budget that a raise of the pool's leaves.
+const RAISE_FREE: u64 = 128 << 20;
+/// The free memory of the card under which the pool's budget comes down.
+const LEAST_FREE: u64 = 48 << 20;
 
 /// The time [`Locked::give_way`] goes by, in ms (the tests' own there).
 fn clock_ms() -> u64 {
@@ -2601,6 +2675,8 @@ mod tests {
         T_PAUSE.store(0, Relaxed);
         OWN.store(3977 * MIB, Relaxed);
         LOWERED.store(lowered, Relaxed);
+        STANDS.store(0, Relaxed);
+        BUDGET_FROM.store(BUDGET_ASKED, Relaxed);
         CEILING.store(0, Relaxed);
         FLOOR.store(0, Relaxed);
         REFUSED_AT.store(0, Relaxed);
@@ -2612,6 +2688,57 @@ mod tests {
         unarm_chunk();
         crate::cardmem::set_room(Some(4096 * MIB));
         serial
+    }
+
+    #[test]
+    fn a_full_pool_takes_what_the_card_has_free_and_gives_it_back() {
+        let (lowered, own) = (4000 * MIB, 6236 * MIB);
+        let at = |now: u64, used: u64, free: u64| standing_budget(now * MIB, used * MIB, free * MIB, lowered, own, true) / MIB;
+        // Far from full, or nothing to spare on the card: as lowered.
+        assert_eq!(at(4000, 3000, 2000), 4000);
+        assert_eq!(at(4000, 4000, 128), 4000);
+        assert_eq!(at(4000, 4000, 20), 4000);
+        // Full, with room: a step at a time, as far as the room goes.
+        assert_eq!(at(4000, 3990, 1000), 4064);
+        assert_eq!(at(4000, 4000, 168), 4040);
+        assert_eq!(standing_budget(4000 * MIB, 4000 * MIB, 1000 * MIB, lowered, own, false), 4000 * MIB);
+        // Never over the title's own.
+        assert_eq!(at(6200, 6200, 2000), 6236);
+        // The card fills up: the budget stands, then comes down with it, but
+        // not for a little, and not under the lowered budget.
+        assert_eq!(at(4300, 4250, 100), 4300);
+        assert_eq!(at(4300, 4250, 66), 4300);
+        assert_eq!(at(4300, 4250, 40), 4242);
+        assert_eq!(at(4300, 4020, 0), 4000);
+        // A use over the budget (a card without the figures' room) wraps nothing.
+        assert_eq!(standing_budget(lowered, u64::MAX, u64::MAX, lowered, own, true), 4064 * MIB);
+    }
+
+    #[test]
+    fn the_automatic_budget_follows_the_card_and_an_asked_one_stands() {
+        let lowered = 2000 * MIB;
+        let _serial = title_of_statics(lowered, lowered);
+        STANDS_LOOK.store(crate::cardmem::free().0, Relaxed);
+        let looks = |n: u64| (0..n).for_each(|_| crate::cardmem::set_free(Some(1024 * MIB)));
+        looks(RAISE_LOOKS);
+        let t = Locked::take();
+        assert_eq!(t.settle(), Pause::Off);
+        assert_eq!(t.budget(), lowered, "asked for at launch");
+        BUDGET_FROM.store(BUDGET_AUTO, Relaxed);
+        assert_eq!(t.settle(), Pause::Off);
+        assert_eq!(t.budget(), lowered + RAISE_STEP);
+        assert!(t.lend(4 * MIB), "it fits under the raised budget");
+        // One raise in so many looks.
+        looks(1);
+        t.settle();
+        assert_eq!(t.budget(), lowered + RAISE_STEP);
+        // The card is full: back at once.
+        crate::cardmem::set_free(Some(0));
+        t.settle();
+        assert_eq!(t.budget(), lowered);
+        drop(t);
+        BUDGET_FROM.store(BUDGET_TITLES, Relaxed);
+        STANDS.store(0, Relaxed);
     }
 
     #[test]

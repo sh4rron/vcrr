@@ -210,9 +210,23 @@ pub(crate) fn room() -> (u64, Option<u64>) {
     read_room(&ROOM_LOOK)
 }
 
+/// The card's memory free under the budget itself, not under the target, as
+/// of the last look, in [`ROOM_LOOK`]'s form: what `crate::pager` lets the
+/// title's pool take past its lowered budget.
+static FREE_LOOK: AtomicU64 = AtomicU64::new(NO_FIGURES as u64);
+
+pub(crate) fn free() -> (u64, Option<u64>) {
+    read_room(&FREE_LOOK)
+}
+
 #[cfg(test)]
 pub(crate) fn set_room(room: Option<u64>) {
     publish_room(&ROOM_LOOK, room);
+}
+
+#[cfg(test)]
+pub(crate) fn set_free(free: Option<u64>) {
+    publish_room(&FREE_LOOK, free);
 }
 
 /// The figures of this frame and the streamed textures' heaps' bytes at the
@@ -236,6 +250,7 @@ fn look() -> (std::sync::MutexGuard<'static, Look>, Option<Option<Figures>>) {
     });
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     publish_room(&ROOM_LOOK, l.figures.map(|f| f.target().saturating_sub(f.used)));
+    publish_room(&FREE_LOOK, l.figures.map(|f| f.budget.saturating_sub(f.used)));
     l.placed = 0;
     (l.frame, l.at) = (frame, Some(Instant::now()));
     add(LOOKS, 1);
