@@ -762,6 +762,7 @@ fn open(app: State<'_, Arc<App>>, what: String) -> bool {
         "pagefile" => "SystemPropertiesPerformance.exe".to_string(),
         "powerplan" => "powercfg.cpl".to_string(),
         "graphics" => "ms-settings:display-advancedgraphics".to_string(),
+        "powermode" => "ms-settings:powersleep".to_string(),
         "issues" => format!("https://github.com/{}/issues", update::REPO),
         "releases" => format!("https://github.com/{}/releases", update::REPO),
         "repo" => format!("https://github.com/{}", update::REPO),

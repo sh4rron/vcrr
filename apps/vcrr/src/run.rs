@@ -36,6 +36,20 @@ impl Drop for KeepDisplayAwake {
     }
 }
 
+/// Says in the log which power mode Windows runs: it is not always the one the player picked.
+#[cfg(windows)]
+fn tell_power_mode(mode: i32) {
+    let mode_name = vcrr_core::power_mode::name(mode);
+    if vcrr_core::power_mode::held_back(mode) {
+        tracing::warn!(
+            mode = mode_name,
+            "Windows holds the processor back though the PC is on mains, which costs frames: turn Energy saver off in Windows' Power & battery settings and set the power mode to Best performance"
+        );
+    } else {
+        tracing::info!(mode = mode_name, "Windows' effective power mode");
+    }
+}
+
 /// # Safety
 /// The known title image must remain mapped at `base` and be idle during install.
 pub(crate) unsafe fn install_spin_and_recomp(hash: &str, base: usize, size: usize) {
@@ -190,7 +204,7 @@ pub fn run(
     #[cfg(windows)]
     let _display_awake = KeepDisplayAwake::begin();
     #[cfg(windows)]
-    vcrr_hle::powermode::watch();
+    vcrr_core::power_mode::watch(tell_power_mode);
     {
         use crate::prompt_switch::{self, Selection};
         use vcrr_game::prompts::{Style, hook::Looks};

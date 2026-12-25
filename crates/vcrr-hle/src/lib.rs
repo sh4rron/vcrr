@@ -42,7 +42,6 @@ pub mod rainrange;
 pub mod recguard;
 pub mod runtime;
 pub mod mapmouse;
-pub mod powermode;
 pub mod settings;
 pub mod spin_floor;
 pub mod vehicle;

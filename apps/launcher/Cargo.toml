@@ -16,6 +16,8 @@ path = "src/main.rs"
 [dependencies]
 # The title's known builds (BLAKE3 of its executable): the same table vcrr.exe uses.
 vcrr-game.workspace = true
+# Windows' effective power mode, as the runner's log asks for it.
+vcrr-core.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
 serde = { version = "1", features = ["derive"] }

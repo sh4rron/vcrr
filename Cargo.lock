@@ -4385,6 +4385,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tempfile",
+ "vcrr-core",
  "vcrr-game",
  "windows 0.62.2",
 ]

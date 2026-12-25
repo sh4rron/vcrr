@@ -655,6 +655,7 @@ function fixButton(c) {
     ssd: [t('how'), () => fixSheet('ssd')],
     power: [t('how'), () => fixSheet('power')],
     plan: [t('fix.b'), () => invoke('open', { what: 'powerplan' })],
+    saving: [t('fix.b'), () => fixSheet('saving', 'powermode')],
     dgpu: [t('fix.b'), () => fixSheet('dgpu', 'graphics')],
   };
   const f = map[c.fix];

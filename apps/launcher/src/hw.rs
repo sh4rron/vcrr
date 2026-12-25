@@ -255,6 +255,8 @@ pub struct Power {
     pub on_battery: bool,
     /// "saver", "balanced", "high", "ultimate" or "other".
     pub plan: String,
+    /// Windows holds the processor back though the PC is on mains (its energy saver).
+    pub held_back: bool,
 }
 
 /// Windows' built-in power plans, by their fixed GUIDs.
@@ -286,6 +288,7 @@ pub fn power() -> Power {
             let _ = windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(guid.cast())));
         }
     }
+    out.held_back = vcrr_core::power_mode::held_back_now();
     out
 }
 

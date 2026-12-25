@@ -17,7 +17,7 @@ pub struct Check {
     /// Values for the text: `{0}`, `{1}`.
     pub values: Vec<String>,
     /// The fix the window offers: "game", "libs", "heap", "options", "pagefile", "driver",
-    /// "ssd", "ram", "power", "plan", "dgpu" or "".
+    /// "ssd", "ram", "power", "plan", "saving", "dgpu" or "".
     pub fix: &'static str,
 }
 
@@ -133,6 +133,8 @@ pub fn all(seen: &Seen) -> Vec<Check> {
     }
     if power.plan == "saver" {
         out.push(check("plan", "warn", vec![], "plan"));
+    } else if power.held_back {
+        out.push(check("saving", "warn", vec![], "saving"));
     }
     if let Some(adapter) = last_adapter.filter(|_| !hw.gpu.is_empty()) {
         // The card the game drew on is the biggest one (the one detected), or a laptop's
@@ -189,10 +191,34 @@ mod tests {
     }
 
     #[test]
+    fn a_windows_that_saves_power_on_mains_is_said_once() {
+        let (hw, l) = (rig(), libs(&[]));
+        let ids = |power: Power| -> Vec<&'static str> {
+            let checks = all(&Seen {
+                vcrr_found: true,
+                game: None,
+                libs: &l,
+                heap: &Heap::Set,
+                hw: &hw,
+                drive: None,
+                power: &power,
+                last_adapter: None,
+                options: &[],
+                xess_chosen: false,
+            });
+            checks.iter().filter(|c| c.id == "saving" || c.id == "plan").map(|c| c.id).collect()
+        };
+        let power = |plan: &str, held_back| Power { battery: true, on_battery: false, plan: plan.into(), held_back };
+        assert_eq!(ids(power("balanced", true)), ["saving"]);
+        assert_eq!(ids(power("saver", true)), ["plan"], "the plan is the reason, and its fix is another");
+        assert!(ids(power("balanced", false)).is_empty());
+    }
+
+    #[test]
     fn a_laptop_on_battery_on_its_processor_graphics() {
         let hw = rig();
         let drive = Drive { hdd: Some(false), free_gb: Some(300.0) };
-        let power = Power { battery: true, on_battery: true, plan: "saver".into() };
+        let power = Power { battery: true, on_battery: true, plan: "saver".into(), held_back: false };
         let l = libs(&[]);
         let checks = all(&Seen {
             vcrr_found: true,

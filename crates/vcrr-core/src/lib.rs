@@ -14,6 +14,7 @@ pub mod pad;
 pub mod flight;
 pub mod phase;
 pub mod policy;
+pub mod power_mode;
 pub mod large_pages;
 pub mod ram_hooks;
 pub mod switch;
