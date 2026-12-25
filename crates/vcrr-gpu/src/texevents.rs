@@ -4440,7 +4440,11 @@ fn take_video_staging(size: u64) -> Option<Cut> {
         }
     }
     let host = crate::host::host()?;
-    let buf = crate::host::take_pooled_upload_arc(host, crate::hostmem::Pool::Upload, bucket, "bink video staging")?;
+    // A playing movie's planes (3 MB of a 1080p one) go up with every frame it
+    // shows: out of the PC's memory the copy took 0.37 ms of the card's frame.
+    let pool = crate::hostmem::Pool::Upload;
+    let buf = crate::host::card_upload_arc(host, pool, bucket, "bink video staging, on the card")
+        .or_else(|| crate::host::take_pooled_upload_arc(host, pool, bucket, "bink video staging"))?;
     let data = buf.data();
     if data.is_null() {
         return None;

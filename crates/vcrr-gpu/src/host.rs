@@ -5762,6 +5762,21 @@ pub(crate) fn take_pooled_upload_arc(
     Some(std::sync::Arc::new(PooledUpload { buffer: Some(buffer), mapped, cap }))
 }
 
+/// A mapped upload buffer in the card's memory, for bytes that go up every
+/// frame: the copy out of it does not cross the bus on the card's time. Not
+/// one of `UPLOAD_POOL`'s (capacity 0 is no bucket): freed with its last
+/// owner. `None` where the host maps no card memory.
+pub(crate) fn card_upload_arc(
+    host: &Host,
+    pool: Pool,
+    size: u64,
+    label: &'static str,
+) -> Option<std::sync::Arc<PooledUpload>> {
+    let (buffer, data) = host.card_mapped_buffer(pool, size)?;
+    name(&buffer, || label.into());
+    Some(std::sync::Arc::new(PooledUpload { buffer: Some(buffer), mapped: data as usize, cap: 0 }))
+}
+
 /// Returns a GPU-idle mapped upload buffer to `UPLOAD_POOL` (up to 256 MiB cap).
 fn return_pooled_upload(buffer: ID3D12Resource, mapped: usize, cap: u64) {
     let Some((idx, bucket_cap)) = upload_bucket(cap) else {
