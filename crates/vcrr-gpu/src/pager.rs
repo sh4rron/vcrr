@@ -201,6 +201,28 @@ static LOWERED: AtomicU64 = AtomicU64::new(0);
 /// ([`crate::cardmem::free`]) it was last changed at.
 static STANDS: AtomicU64 = AtomicU64::new(0);
 static STANDS_LOOK: AtomicU64 = AtomicU64::new(0);
+/// What the pool was granted over the lowered budget on a card with nothing
+/// free ([`Locked::grant`]); the maps refused for the budget over the looks
+/// counted now, and how many looks those are; and for how many looks on end
+/// the pool's use has been far under the budget.
+static GRANTED: AtomicU64 = AtomicU64::new(0);
+static GRANT_LOOK: AtomicU64 = AtomicU64::new(0);
+static TURNED_AWAY: AtomicU64 = AtomicU64::new(0);
+static LOOKED: AtomicU64 = AtomicU64::new(0);
+static LEFT_LOOKS: AtomicU64 = AtomicU64::new(0);
+/// The refused maps in [`STORM_LOOKS`] looks (one a frame) that tell a pool
+/// the title cannot do with from one it is filling: there it asks for the
+/// same things again hundreds of times a frame, on and on (12,000 a second
+/// in the city, 150 a second with the pool it needs). By the sum: many
+/// come in one frame and none in the next.
+const STORM: u64 = 4096;
+const STORM_LOOKS: u64 = 120;
+/// The looks on end with the use far under the budget after which a grant
+/// goes: the title, refused, gives back hundreds of MB at once and asks for
+/// them again a second later, so a low use alone tells nothing.
+const LEFT_LASTS: u64 = 1800;
+/// The most that is granted.
+const GRANT_MOST: u64 = 512 << 20;
 /// Looks (one a frame) between two raises.
 const RAISE_LOOKS: u64 = 15;
 /// The most one raise adds.
@@ -808,17 +830,48 @@ impl Locked {
             return now;
         }
         let Some(free) = free else { return now };
+        let lowered = lowered + self.grant(look, lowered);
+        let stood = now;
+        let now = now.max(lowered);
         let may_raise = look.wrapping_sub(last) & 0xFFFF_FFFF >= RAISE_LOOKS;
         let to = standing_budget(now, self.used(), free, lowered, OWN.load(Relaxed), may_raise);
-        if to != now {
+        if to != stood {
             STANDS.store(to, Relaxed);
             STANDS_LOOK.store(look, Relaxed);
             tracing::debug!(
                 "streamed memory: the pool's budget goes from {} MB to {} MB with {} MB in use and {} MB free on the card",
-                now >> 20,
+                stood >> 20,
                 to >> 20,
                 self.used() >> 20,
                 free >> 20
+            );
+        }
+        to
+    }
+
+    /// What the pool is granted over the `lowered` budget ([`granted`]),
+    /// settled once a look at the card.
+    fn grant(&self, look: u64, lowered: u64) -> u64 {
+        let held = GRANTED.load(Relaxed);
+        if GRANT_LOOK.swap(look, Relaxed) == look {
+            return held;
+        }
+        let used = self.used();
+        let looked = LOOKED.load(Relaxed) + 1;
+        let whole = looked >= STORM_LOOKS;
+        LOOKED.store(if whole { 0 } else { looked }, Relaxed);
+        let storm = whole && TURNED_AWAY.swap(0, Relaxed) >= STORM;
+        let left = if used.saturating_add(RAISE_NEAR) < lowered { LEFT_LOOKS.load(Relaxed) + 1 } else { 0 };
+        LEFT_LOOKS.store(left, Relaxed);
+        let to = granted(held, storm, left);
+        if to != held {
+            GRANTED.store(to, Relaxed);
+            tracing::info!(
+                "streamed memory: the pool, {} MB in use, holds {} MB over its budget of {} MB{}",
+                used >> 20,
+                to >> 20,
+                lowered >> 20,
+                if to > held { ": the title asks for the same memory over and over" } else { "" }
             );
         }
         to
@@ -935,6 +988,24 @@ fn standing_budget(now: u64, used: u64, free: u64, lowered: u64, own: u64, may_r
         return fits.min(now + RAISE_STEP);
     }
     now
+}
+
+/// What the pool is granted over its lowered budget where the card has
+/// nothing free for a raise ([`standing_budget`]), `held` before: a place
+/// that needs a little more than the budget has the title ask for the same
+/// maps again without end (a `storm` of refusals), give back what it holds
+/// and ask for that again, which costs the frame more than the few MB do on
+/// a card that is full already. So the grant grows a step at a time while
+/// that lasts, to [`GRANT_MOST`] at most, stands once it is over, and goes
+/// once the use has shown for `left` looks that the place is left.
+fn granted(held: u64, storm: bool, left: u64) -> u64 {
+    if left >= LEFT_LASTS {
+        0
+    } else if storm {
+        (held + RAISE_STEP).min(GRANT_MOST)
+    } else {
+        held
+    }
 }
 
 /// The card's memory free under its budget that a raise of the pool's leaves.
@@ -1992,6 +2063,9 @@ fn add(i: usize, n: u64) {
 /// [`REFUSED_ROOM`]): counted, and its bytes summed.
 fn refuse(i: usize, bytes: u64) {
     add(i, 1);
+    if i == REFUSED_BUDGET {
+        TURNED_AWAY.fetch_add(1, Relaxed);
+    }
     add(if i == REFUSED_BUDGET { REFUSED_BUDGET_BYTES } else { REFUSED_ROOM_BYTES }, bytes);
 }
 
@@ -2676,6 +2750,10 @@ mod tests {
         OWN.store(3977 * MIB, Relaxed);
         LOWERED.store(lowered, Relaxed);
         STANDS.store(0, Relaxed);
+        GRANTED.store(0, Relaxed);
+        TURNED_AWAY.store(0, Relaxed);
+        LOOKED.store(0, Relaxed);
+        LEFT_LOOKS.store(0, Relaxed);
         BUDGET_FROM.store(BUDGET_ASKED, Relaxed);
         CEILING.store(0, Relaxed);
         FLOOR.store(0, Relaxed);
@@ -2736,6 +2814,37 @@ mod tests {
         crate::cardmem::set_free(Some(0));
         t.settle();
         assert_eq!(t.budget(), lowered);
+        drop(t);
+        BUDGET_FROM.store(BUDGET_TITLES, Relaxed);
+        STANDS.store(0, Relaxed);
+    }
+
+    #[test]
+    fn a_pool_the_title_cannot_do_with_grows_on_a_full_card_and_goes_back() {
+        let at = |held: u64, storm: bool, left: u64| granted(held * MIB, storm, left) / MIB;
+        assert_eq!(at(0, true, 0), 64);
+        assert_eq!(at(64, true, LEFT_LASTS - 1), 128);
+        assert_eq!(at(GRANT_MOST / MIB, true, 0), GRANT_MOST / MIB);
+        assert_eq!(at(128, false, LEFT_LASTS - 1), 128, "it stands without a storm");
+        assert_eq!(at(128, false, LEFT_LASTS), 0);
+
+        let _serial = title_of_statics(2000 * MIB, 2000 * MIB);
+        BUDGET_FROM.store(BUDGET_AUTO, Relaxed);
+        let t = Locked::take();
+        let look = |refused: u64| {
+            TURNED_AWAY.fetch_add(refused, Relaxed);
+            crate::cardmem::set_free(Some(0));
+            t.settle();
+            t.budget() / MIB
+        };
+        assert!((1..STORM_LOOKS).all(|_| look(1) == 2000));
+        assert_eq!(look(1), 2000, "a pool being filled is refused too");
+        assert!((1..STORM_LOOKS).all(|i| look(if i == 7 { STORM } else { 0 }) == 2000));
+        assert_eq!(look(0), 2064, "nothing free on the card, but the title does not stop asking");
+        assert!((0..2 * STORM_LOOKS).all(|_| look(0) == 2064), "it stands");
+        T_USED.store(1800 * MIB, Relaxed);
+        assert!((1..LEFT_LASTS).all(|_| look(0) == 2064));
+        assert_eq!(look(0), 2000);
         drop(t);
         BUDGET_FROM.store(BUDGET_TITLES, Relaxed);
         STANDS.store(0, Relaxed);
