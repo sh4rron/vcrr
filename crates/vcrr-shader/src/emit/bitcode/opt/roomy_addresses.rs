@@ -211,6 +211,28 @@ mod tests {
     }
 
     #[test]
+    fn a_sum_known_not_to_wrap_needs_no_limit() {
+        let mut s = Shader::new(false);
+        let (handle, base, shift) = parts(&mut s);
+        let b = s.entry;
+        let near = s.m.i32(0xffff);
+        let near = s.m.bin(b, Bin::And, base, near);
+        let (none, one, four, r) = (s.m.undef(s.t.i32), s.m.i8(1), s.m.i32(4), s.m.i32(REACH as u32));
+        let ret = s.m.named_struct("dx.types.ResRet.i32", vec![s.t.i32; 5]);
+        for (field, flags) in [(8, bin_flags::OBO_NUW), (12, bin_flags::OBO_NUW)] {
+            let x = s.m.bin_flags(b, Bin::Add, near, shift, flags);
+            let k = s.m.i32(field);
+            let x = s.m.bin(b, Bin::Add, x, k);
+            let x = s.op(b, "binary.i32", Attr::ReadNone, s.t.i32, 40, &[x, r]);
+            let l = s.op(b, "rawBufferLoad.i32", Attr::ReadOnly, ret, 139, &[handle, x, none, one, four]);
+            output(&mut s, l);
+        }
+        let before = limits(&s);
+        assert!(done(&mut s));
+        assert_eq!((before > 1, limits(&s)), (true, 1), "the shift's own");
+    }
+
+    #[test]
     fn an_offset_below_the_base_stays_under_the_limit() {
         // `x - 16` of a small `x` lies past every view, and `x` alone does not.
         let mut s = Shader::new(false);
