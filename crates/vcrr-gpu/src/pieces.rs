@@ -248,8 +248,8 @@ struct Buffer {
     resource: ID3D12Resource,
     /// The slots it takes.
     slots: u32,
-    /// A large buffer's free units: first unit → units, apart.
-    free: Option<BTreeMap<u32, u32>>,
+    /// A large buffer's free units.
+    free: Option<FreeUnits>,
     /// A large buffer that is a reserved one: its memory follows its
     /// pieces' spans.
     sparse: Option<Arc<crate::sparse::Sparse>>,
@@ -358,7 +358,7 @@ impl State {
             match rest {
                 Rest::Units(slot, first, n, span) => {
                     if let Some(free) = self.buffers.get_mut(&slot).and_then(|b| b.free.as_mut()) {
-                        give(free, first, n);
+                        free.give(first, n);
                     }
                     if let Some(span) = span {
                         dropped.push(SettledDrop::Span(span));
@@ -448,12 +448,12 @@ impl State {
             crate::descriptor::stage::changed(start, start + u64::from(slots) * LARGE);
         }
         let free = large.then(|| {
-            let mut map = BTreeMap::from([(0, UNITS)]);
+            let mut units = FreeUnits::whole(UNITS);
             if take_n > 0 {
-                let first = take_units(&mut map, take_n);
+                let first = units.take(take_n);
                 debug_assert_eq!(first, Some(0));
             }
-            map
+            units
         });
         self.buffers.insert(slot, Buffer { resource, slots, free, sparse });
         if large {
@@ -471,7 +471,7 @@ impl State {
     fn reserve_existing_units(&mut self, n: u32) -> Option<(u32, u32, Option<Arc<crate::sparse::Sparse>>)> {
         for (&slot, b) in &mut self.buffers {
             let Some(free) = b.free.as_mut() else { continue };
-            if let Some(first) = take_units(free, n) {
+            if let Some(first) = free.take(n) {
                 return Some((slot, first, b.sparse.clone()));
             }
         }
@@ -480,7 +480,7 @@ impl State {
 
     fn release_units(&mut self, slot: u32, first: u32, n: u32) {
         if let Some(free) = self.buffers.get_mut(&slot).and_then(|b| b.free.as_mut()) {
-            give(free, first, n);
+            free.give(first, n);
         }
     }
 
@@ -604,30 +604,56 @@ fn upload(len: u64) -> Option<Cut> {
     Some(cut)
 }
 
-/// `n` units from the first free run that has them.
-fn take_units(free: &mut BTreeMap<u32, u32>, n: u32) -> Option<u32> {
-    let (&first, &len) = free.iter().find(|&(_, &len)| len >= n)?;
-    free.remove(&first);
-    if len > n {
-        free.insert(first + n, len - n);
-    }
-    Some(first)
+/// A large buffer's free units: first unit → units, apart.
+struct FreeUnits {
+    runs: BTreeMap<u32, u32>,
+    /// No free run is longer. A look that finds no room walks every run, and a
+    /// pool of many buffers has thousands of short ones: the walk is then not
+    /// made again until units given back may have changed its answer.
+    most: u32,
 }
 
-/// Units `[first, first + n)` free again, joined with their neighbours.
-fn give(free: &mut BTreeMap<u32, u32>, mut first: u32, mut n: u32) {
-    if let Some((&a, &len)) = free.range(..first).next_back()
-        && a + len == first
-    {
-        free.remove(&a);
-        first = a;
-        n += len;
+impl FreeUnits {
+    fn whole(units: u32) -> FreeUnits {
+        FreeUnits { runs: BTreeMap::from([(0, units)]), most: units }
     }
-    if let Some(&len) = free.get(&(first + n)) {
-        free.remove(&(first + n));
-        n += len;
+
+    /// `n` units from the first free run that has them.
+    fn take(&mut self, n: u32) -> Option<u32> {
+        if n > self.most {
+            return None;
+        }
+        let mut most = 0;
+        let found = self.runs.iter().find(|&(_, &len)| {
+            most = most.max(len);
+            len >= n
+        });
+        let Some((&first, &len)) = found else {
+            self.most = most;
+            return None;
+        };
+        self.runs.remove(&first);
+        if len > n {
+            self.runs.insert(first + n, len - n);
+        }
+        Some(first)
     }
-    free.insert(first, n);
+
+    /// Units `[first, first + n)` free again, joined with their neighbours.
+    fn give(&mut self, mut first: u32, mut n: u32) {
+        if let Some((&a, &len)) = self.runs.range(..first).next_back()
+            && a + len == first
+        {
+            self.runs.remove(&a);
+            first = a;
+            n += len;
+        }
+        if let Some(len) = self.runs.remove(&(first + n)) {
+            n += len;
+        }
+        self.runs.insert(first, n);
+        self.most = self.most.max(n);
+    }
 }
 
 static SAID_SLOTS: std::sync::Once = std::sync::Once::new();
@@ -1638,5 +1664,34 @@ pub(crate) fn report(frames: f64) {
         for line in std::mem::take(&mut *OVER_NAMED.lock().unwrap_or_else(|e| e.into_inner())).iter() {
             tracing::debug!("  pieces, a buffer object made over bytes of a live piece: {line}");
         }
+    }
+}
+
+#[cfg(test)]
+mod free_units {
+    use super::FreeUnits;
+
+    #[test]
+    fn a_buffer_known_to_be_too_full_is_asked_again_once_units_come_back() {
+        let mut free = FreeUnits::whole(64);
+        assert_eq!((0..8).map(|_| free.take(8)).collect::<Option<Vec<_>>>(), Some(vec![0, 8, 16, 24, 32, 40, 48, 56]));
+        assert_eq!(free.take(1), None);
+        // Two runs apart: neither holds nine.
+        free.give(8, 8);
+        free.give(24, 8);
+        assert_eq!(free.take(9), None);
+        assert_eq!(free.most, 8, "the walk leaves what it found");
+        // The first run that fits, as before.
+        assert_eq!(free.take(4), Some(8));
+        assert_eq!(free.take(8), Some(24));
+        assert_eq!(free.take(8), None);
+        assert_eq!(free.most, 4);
+        // Joined with both neighbours, the run is long enough again.
+        free.give(16, 8);
+        assert_eq!(free.take(12), Some(12));
+        for (first, n) in [(0, 8), (8, 4), (12, 12), (24, 8), (32, 32)] {
+            free.give(first, n);
+        }
+        assert_eq!((free.runs.len(), free.take(64)), (1, Some(0)));
     }
 }
