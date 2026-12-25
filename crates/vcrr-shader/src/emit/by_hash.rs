@@ -2262,13 +2262,32 @@ mod shadow_classifier_tests {
             let at = |o: usize| text.iter().find(|(off, _)| *off == o).map(|(_, t)| t.as_str());
             assert_eq!(at(c.wave_end), Some("s_nop 0x0000"), "{:016x}", c.hash);
             let clear = format!("s_cbranch_execz label_{:04X}", c.clear_done);
-            let select = ["s_or_saveexec_b64 s[0:1], -1", "v_cmp_eq_u32 vcc, 0, v0", "s_mov_b64 exec, vcc", &clear];
-            assert!(has_run(&text, &select), "{:016x}", c.hash);
+            assert!(has_run(&text, &["v_cmp_eq_u32 vcc, 0, v0", "s_mov_b64 exec, vcc", &clear]), "{:016x}", c.hash);
             let sums = format!("s_cbranch_execz label_{:04X}", c.sums_skip);
             let saved = if c.counts { "s_mov_b64 s[0:1], exec" } else { "s_mov_b64 s[4:5], exec" };
             assert!(has_run(&text, &[saved, "s_mov_b64 exec, vcc", &sums]), "{:016x}", c.hash);
             let masks = text.iter().filter(|(_, t)| t.contains("_saveexec_b64")).count();
             assert_eq!(masks, 1, "{:016x}", c.hash);
+        }
+    }
+
+    #[test]
+    fn shadow_classifiers_clear_their_sums_with_every_thread() {
+        for c in &CLASSIFIERS {
+            let text = patched_text(c);
+            let from = text.iter().position(|(_, t)| t == "s_or_saveexec_b64 s[0:1], -1").unwrap();
+            let clear: Vec<&str> =
+                text[from + 1..].iter().take_while(|(at, _)| *at < c.clear_done).map(|(_, t)| t.as_str()).collect();
+            let (least, zero) = if c.counts { ("v2", "v5") } else { ("v5", "v8") };
+            let want = [
+                format!("v_min_u32 {least}, lit(0x0000031f), v0"),
+                format!("v_lshlrev_b32 {least}, 2, {least}"),
+                format!("v_mov_b32 {zero}, 0"),
+                format!("ds_write_b32 {least}, {zero}"),
+            ];
+            assert_eq!(clear[..4], want, "{:016x}", c.hash);
+            // Nothing of the title's own clear is left.
+            assert!(clear[7..].iter().all(|t| t.starts_with("s_nop")), "{:016x}", c.hash);
         }
     }
 

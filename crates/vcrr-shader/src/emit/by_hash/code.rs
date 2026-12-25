@@ -1737,12 +1737,20 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
             0xBF80_0000,
         ],
     },
-    Code { len: 4864, fnv: 0x42c4_d6d2_d42c_eca5, every_host: true, from: 0x278, to: 0x2b0,
+    Code { len: 4864, fnv: 0x42c4_d6d2_d42c_eca5, every_host: true, from: 0x278, to: 0xf30,
         words: &[
             0xD76F_0002, 0x0406_0681, 0xD501_0001, 0x0002_0501,
-            0xBE80_25C1, 0x7D84_0080, 0xBEFE_046A, 0xBF88_0326,
-            0x7E04_02FF, 0x0000_0400, 0x4A06_0502, 0x4A08_0702,
-            0x7E0A_0280,
+            0xBE80_25C1,              // s_or_saveexec_b64 s[0:1], -1
+            // Every thread clears one dword of the 800 (the last one several times), where the
+            // title has thread 0 clear them all while the others wait at the barrier behind it.
+            0x2604_00FF, 0x0000_031F, // v_min_u32 v2, 799, v0
+            0x3404_0482,              // v_lshlrev_b32 v2, 2, v2
+            0x7E0A_0280,              // v_mov_b32 v5, 0
+            0xD834_0000, 0x0000_0502, // ds_write_b32 v2, v5
+            // Thread 0 alone, for the sums below (nothing is left of what it did here).
+            0x7D84_0080,              // v_cmp_eq_u32 vcc, 0, v0
+            0xBEFE_046A,              // s_mov_b64 exec, vcc
+            0xBF88_0320,              // s_cbranch_execz (behind the clear)
         ],
     },
     Code { len: 4864, fnv: 0x42c4_d6d2_d42c_eca5, every_host: true, from: 0xf44, to: 0xf48,
@@ -1773,12 +1781,20 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
             0xBF80_0000,
         ],
     },
-    Code { len: 4800, fnv: 0xf674_d57a_15df_1e2c, every_host: true, from: 0x268, to: 0x2a0,
+    Code { len: 4800, fnv: 0xf674_d57a_15df_1e2c, every_host: true, from: 0x268, to: 0xf20,
         words: &[
             0xD76F_0002, 0x0406_0681, 0xD501_0001, 0x0002_0501,
-            0xBE80_25C1, 0x7D84_0080, 0xBEFE_046A, 0xBF88_0326,
-            0x7E04_02FF, 0x0000_0400, 0x4A06_0502, 0x4A08_0702,
-            0x7E0A_0280,
+            0xBE80_25C1,              // s_or_saveexec_b64 s[0:1], -1
+            // Every thread clears one dword of the 800 (the last one several times), where the
+            // title has thread 0 clear them all while the others wait at the barrier behind it.
+            0x2604_00FF, 0x0000_031F, // v_min_u32 v2, 799, v0
+            0x3404_0482,              // v_lshlrev_b32 v2, 2, v2
+            0x7E0A_0280,              // v_mov_b32 v5, 0
+            0xD834_0000, 0x0000_0502, // ds_write_b32 v2, v5
+            // Thread 0 alone, for the sums below (nothing is left of what it did here).
+            0x7D84_0080,              // v_cmp_eq_u32 vcc, 0, v0
+            0xBEFE_046A,              // s_mov_b64 exec, vcc
+            0xBF88_0320,              // s_cbranch_execz (behind the clear)
         ],
     },
     Code { len: 4800, fnv: 0xf674_d57a_15df_1e2c, every_host: true, from: 0xf34, to: 0xf38,
@@ -1809,12 +1825,20 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
             0xBF80_0000,
         ],
     },
-    Code { len: 4544, fnv: 0xd906_e19b_df67_973c, every_host: true, from: 0x274, to: 0x2ac,
+    Code { len: 4544, fnv: 0xd906_e19b_df67_973c, every_host: true, from: 0x274, to: 0xf2c,
         words: &[
             0xD76F_0006, 0x0412_0A81, 0xD501_0004, 0x0002_0D04,
-            0xBE80_25C1, 0x7D84_0080, 0xBEFE_046A, 0xBF88_0326,
-            0x7E0A_02FF, 0x0000_0400, 0x4A0C_0B05, 0x4A0E_0D05,
-            0x7E10_0280,
+            0xBE80_25C1,              // s_or_saveexec_b64 s[0:1], -1
+            // Every thread clears one dword of the 800 (the last one several times), where the
+            // title has thread 0 clear them all while the others wait at the barrier behind it.
+            0x260A_00FF, 0x0000_031F, // v_min_u32 v5, 799, v0
+            0x340A_0A82,              // v_lshlrev_b32 v5, 2, v5
+            0x7E10_0280,              // v_mov_b32 v8, 0
+            0xD834_0000, 0x0000_0805, // ds_write_b32 v5, v8
+            // Thread 0 alone, for the sums below (nothing is left of what it did here).
+            0x7D84_0080,              // v_cmp_eq_u32 vcc, 0, v0
+            0xBEFE_046A,              // s_mov_b64 exec, vcc
+            0xBF88_0320,              // s_cbranch_execz (behind the clear)
         ],
     },
     Code { len: 4544, fnv: 0xd906_e19b_df67_973c, every_host: true, from: 0xfc0, to: 0xfd8,
@@ -1828,12 +1852,20 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
             0xBF80_0000,
         ],
     },
-    Code { len: 4544, fnv: 0x4fdb_e2f0_c8d3_ea21, every_host: true, from: 0x264, to: 0x29c,
+    Code { len: 4544, fnv: 0x4fdb_e2f0_c8d3_ea21, every_host: true, from: 0x264, to: 0xf1c,
         words: &[
             0xD76F_0006, 0x0412_0A81, 0xD501_0004, 0x0002_0D04,
-            0xBE80_25C1, 0x7D84_0080, 0xBEFE_046A, 0xBF88_0326,
-            0x7E0A_02FF, 0x0000_0400, 0x4A0C_0B05, 0x4A0E_0D05,
-            0x7E10_0280,
+            0xBE80_25C1,              // s_or_saveexec_b64 s[0:1], -1
+            // Every thread clears one dword of the 800 (the last one several times), where the
+            // title has thread 0 clear them all while the others wait at the barrier behind it.
+            0x260A_00FF, 0x0000_031F, // v_min_u32 v5, 799, v0
+            0x340A_0A82,              // v_lshlrev_b32 v5, 2, v5
+            0x7E10_0280,              // v_mov_b32 v8, 0
+            0xD834_0000, 0x0000_0805, // ds_write_b32 v5, v8
+            // Thread 0 alone, for the sums below (nothing is left of what it did here).
+            0x7D84_0080,              // v_cmp_eq_u32 vcc, 0, v0
+            0xBEFE_046A,              // s_mov_b64 exec, vcc
+            0xBF88_0320,              // s_cbranch_execz (behind the clear)
         ],
     },
     Code { len: 4544, fnv: 0x4fdb_e2f0_c8d3_ea21, every_host: true, from: 0xfb0, to: 0xfc8,
