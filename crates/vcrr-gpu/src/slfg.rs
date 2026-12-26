@@ -1205,6 +1205,8 @@ struct State {
     most: u32,
     /// True after `slDLSSGSetOptions` stepped down from a rejected higher count.
     stepped_down: bool,
+    /// DLSS-G holds its memory on the card: it is on, or went off for a menu or a load ([`off_flags`]).
+    retained: bool,
     /// The input copies tagged last: kept until a later present.
     kept: VecDeque<Option<Box<dyn std::any::Any + Send>>>,
     hudless_kept: VecDeque<Option<std::sync::Arc<ID3D12Resource>>>,
@@ -1636,6 +1638,13 @@ fn say_switch(a: &Attempt) {
     }
 }
 
+/// What DLSS-G does with its memory on the card (about 300 MB at 1440p) when it goes off: kept while the player
+/// still has it chosen (`wanted`), so that coming back from a menu or a load makes nothing again, and given back
+/// when it was switched off or another generator took its place. Kept then, it was missing on a card of 8 GB.
+pub(crate) const fn off_flags(wanted: u32) -> u32 {
+    if wanted == 0 { 0 } else { abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF }
+}
+
 fn set_switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size: [u32; 2], asked_target: Option<u32>) -> Option<Attempt> {
     let set_options = functions.dlssg_set_options?;
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
@@ -1667,7 +1676,8 @@ fn set_switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, s
     }
     let generated = if on { wanted.min(state.most.max(1)) } else { 0 };
     let target = if on && state.dynamic_supported { asked_target } else { None };
-    if on == state.on && generated == state.generated && target == state.dynamic_target {
+    let give_back = !on && wanted == 0 && state.retained;
+    if on == state.on && generated == state.generated && target == state.dynamic_target && !give_back {
         return None;
     }
     if on {
@@ -1682,7 +1692,7 @@ fn set_switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, s
         let mut options = abi::DlssgOptions::new(mode);
         options.dynamic_target_frame_rate = target.unwrap_or_default() as f32;
         options.num_frames_to_generate = gen_count.max(1);
-        options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
+        options.flags = off_flags(wanted);
         options.num_back_buffers = buffers();
         options.color_width = size[0];
         options.color_height = size[1];
@@ -1713,6 +1723,7 @@ fn set_switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, s
             crate::mfg::try_unlock_loaded_providers();
         }
         state.on = on;
+        state.retained = wanted != 0;
         FG_ON.store(on, Relaxed);
         state.generated = generated;
         state.dynamic_target = target;
@@ -1736,6 +1747,7 @@ fn set_switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, s
             attempt.steps[slot] = Some((fallback, code));
             if dlssg_result_ok(code) {
                 state.on = true;
+                state.retained = true;
                 FG_ON.store(true, Relaxed);
                 state.generated = fallback;
                 state.dynamic_target = target;
@@ -1825,7 +1837,7 @@ pub(crate) fn resizing() {
         s.kept.clear();
         s.hudless_kept.clear();
     }
-    if let Some(s) = state.as_mut().filter(|s| s.on) {
+    if let Some(s) = state.as_mut().filter(|s| s.on || s.retained) {
         resize_off(s, || {
             let options = abi::DlssgOptions::new(abi::DLSSG_OFF);
             let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
@@ -1850,6 +1862,7 @@ fn resize_off(s: &mut State, set_off: impl FnOnce() -> i32) -> bool {
         return false;
     }
     s.on = false;
+    s.retained = false;
     FG_ON.store(false, Relaxed);
     s.generated = 0;
     s.untagged_streak = 0;
@@ -2179,11 +2192,14 @@ pub(crate) mod tests {
         static DYNAMIC_TAKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
         static ASKED: std::cell::RefCell<Vec<(u32, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
         static OFF_TAKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+        // The last call's mode and whether memory is kept when off (a cell: other tests here count allocations).
+        static HELD: std::cell::Cell<Option<(u32, bool)>> = const { std::cell::Cell::new(None) };
     }
 
     unsafe extern "C" fn scripted_set_options(_: *const abi::ViewportHandle, options: *const abi::DlssgOptions) -> i32 {
         let o = unsafe { &*options };
         ASKED.with_borrow_mut(|asked| asked.push((o.mode, o.num_frames_to_generate)));
+        HELD.set(Some((o.mode, o.flags & abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF != 0)));
         if o.mode == abi::DLSSG_OFF {
             return if OFF_TAKEN.get() { abi::RESULT_OK } else { -1 };
         }
@@ -2327,6 +2343,25 @@ pub(crate) mod tests {
         crate::pacing::testing::drain_records();
         crate::pacing::testing::force(None);
         crate::pacing::testing::reset();
+    }
+
+    #[test]
+    fn the_cards_memory_is_kept_through_a_menu_and_given_back_when_switched_off() {
+        let functions = scripted();
+        let mut state = State::default();
+        let mut present = |wanted: u32, valid: bool| {
+            HELD.set(None);
+            let _ = set_switch(&functions, &mut state, valid && wanted != 0, wanted, [2560, 1440], None);
+            HELD.take()
+        };
+        assert_eq!(present(1, true), Some((abi::DLSSG_ON, true)));
+        assert_eq!(present(1, false), Some((abi::DLSSG_OFF, true)), "a menu: it comes back soon");
+        assert_eq!(present(1, false), None);
+        assert_eq!(present(0, false), Some((abi::DLSSG_OFF, false)), "switched off in that menu: given back though already off");
+        assert_eq!(present(0, true), None, "and once only");
+        assert_eq!(present(1, true), Some((abi::DLSSG_ON, true)));
+        assert_eq!(present(0, true), Some((abi::DLSSG_OFF, false)));
+        assert_eq!(present(0, true), None);
     }
 
     #[test]

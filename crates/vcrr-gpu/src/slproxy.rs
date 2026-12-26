@@ -1065,7 +1065,7 @@ pub(crate) fn present(number: u64, frame: Option<&Frame>, size: [u32; 2], buffer
         && (on != given.on || wanted != given.asked || (on && picture_changed) || given.failed_options.is_some())
     {
         let mut options = abi::DlssgOptions::new(if on { abi::DLSSG_ON } else { abi::DLSSG_OFF });
-        options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
+        options.flags = crate::slfg::off_flags(count);
         options.num_back_buffers = buffers;
         options.color_width = size[0];
         options.color_height = size[1];
