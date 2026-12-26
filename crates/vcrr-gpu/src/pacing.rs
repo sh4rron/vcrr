@@ -17,6 +17,30 @@ pub(crate) use unpaced;
 
 pub const ENV: &str = "VCRR_FRAME_CAP";
 
+/// The least time between two pictures before the world is there: the loading screen and the menu. They have
+/// next to nothing to draw and ran at 600 to 970 frames a second: a processor core's worth of
+/// Presents, and each of them a chance to meet the driver in the middle of making a pipeline, where
+/// NVIDIA's has been seen to fault (`nvwgf2umx.dll` inside `Present`, now and then).
+const LOADING_FRAME: Duration = Duration::from_millis(8);
+
+/// How long the next picture of the loading screen waits, `since` after the last one.
+fn loading_wait(since: Duration) -> Option<Duration> {
+    LOADING_FRAME.checked_sub(since).filter(|left| !left.is_zero())
+}
+
+/// Holds the calling thread, about to present, to [`LOADING_FRAME`] until the world is entered.
+pub(crate) fn pace_loading() {
+    if !crate::host::menu_accept_window() {
+        return;
+    }
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(left) = last.and_then(|at| loading_wait(at.elapsed())) {
+        std::thread::sleep(left);
+    }
+    *last = Some(std::time::Instant::now());
+}
+
 const MIN_SHOWN_MILLIHZ: u32 = 10_000;
 const MAX_SHOWN_MILLIHZ: u32 = 1_000_000;
 const MAX_MULTIPLIER: u32 = 6;
@@ -996,6 +1020,14 @@ mod tests {
         for c in [FgCounts { requested: 5, accepted: 3, dynamic: true }, FgCounts::default(), FgCounts { requested: 0, accepted: 2, dynamic: false }] {
             assert_eq!(FgCounts::unpack(c.pack()), c);
         }
+    }
+
+    #[test]
+    fn the_loading_screen_waits_out_the_rest_of_its_frame_and_no_more() {
+        assert_eq!(loading_wait(Duration::ZERO), Some(LOADING_FRAME));
+        assert_eq!(loading_wait(Duration::from_millis(3)), Some(LOADING_FRAME - Duration::from_millis(3)));
+        assert_eq!(loading_wait(LOADING_FRAME), None);
+        assert_eq!(loading_wait(Duration::from_secs(1)), None);
     }
 
     #[test]

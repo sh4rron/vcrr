@@ -20831,6 +20831,7 @@ impl Host {
         frame: u64,
     ) -> Option<bool> {
         let _zone = vcrr_tracy::zone!("present: copy and Present");
+        crate::pacing::pace_loading();
         trim_upload_pool_idle();
         let texture = &shown.texture;
         // SAFETY: a live resource.
