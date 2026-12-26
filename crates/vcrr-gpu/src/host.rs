@@ -2536,50 +2536,14 @@ fn create() -> windows::core::Result<Host> {
         crate::tdr::log();
         #[cfg(feature = "aftermath")]
         crate::aftermath::initialize(&device);
-        // Disable D3D12 / driver background shader recompilation ("D3D Background Thread"s)
-        // by default: on CPU-bound systems (0 ms GPU wait), NVIDIA's background compiler threads
-        // burn 15-35% of all CPU across 3-6 cores for minutes during gameplay, causing heavy
-        // frame-time drops and stutters. Set `VCRR_D3D_BG_WORK=1` to keep driver background work on.
-        if !std::env::var_os("VCRR_D3D_BG_WORK").is_some_and(|v| v == "1") {
-            use windows::Win32::Graphics::Direct3D12::{
-                D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK,
-                D3D12_MEASUREMENTS_ACTION_KEEP_ALL, ID3D12Device6,
-            };
-            match device.cast::<ID3D12Device6>() {
-                Ok(dev6) => {
-                    match dev6.SetBackgroundProcessingMode(
-                        D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK,
-                        D3D12_MEASUREMENTS_ACTION_KEEP_ALL,
-                        None,
-                        None,
-                    ) {
-                        Ok(()) => {
-                            tracing::info!(
-                                "host device: D3D12 background shader recompilation disabled (SetBackgroundProcessingMode)"
-                            );
-                        }
-                        Err(e) => {
-                            tracing::info!(
-                                error = %e,
-                                "host device: SetBackgroundProcessingMode(DISABLE_BACKGROUND_WORK) refused (Windows Developer Mode required)"
-                            );
-                            if native {
-                                crate::bgwork::confine();
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    tracing::debug!(error = %e, "host device: ID3D12Device6 unavailable");
-                }
-            }
+        // The driver compiles the shaders in use a second time, on the runtime's "D3D Background
+        // Thread"s, and what it makes there is faster: some leaf and scene shaders took a third less
+        // of the card's time from the frame it was ready (1 to 2 ms a frame in all). So the work is
+        // never turned off (`SetBackgroundProcessingMode`, in Windows' Developer Mode), only held to
+        // the last cores. `VCRR_D3D_BG_WORK=1` leaves its threads as they are.
+        if native && !std::env::var_os("VCRR_D3D_BG_WORK").is_some_and(|v| v == "1") {
+            crate::bgwork::confine();
         }
-        // The runtime's background work (the driver compiling shaders again
-        // on the "D3D Background Thread"s, for minutes after pipelines were
-        // made or loaded) is left as it is: while those threads ran, the
-        // same shot took 1,000-1,200 ms a frame, and 830-950 ms from the
-        // moment they stopped (one run), but whether
-        // the card is slower with the shaders it then keeps is not known.
         // the widest wave the GPU runs: 32 (NVIDIA) gets console wave64 compute programs whose
         // cross-lane code stays in 32-lane halves translated for waves of 32
         let mut o1 = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();

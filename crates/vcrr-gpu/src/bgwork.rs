@@ -1,16 +1,15 @@
 //! The graphics runtime's background threads, kept out of the title's way.
 //!
-//! For minutes after pipelines were made or loaded, the driver compiles their shaders a second
-//! time on the runtime's own threads (`D3D Background Thread N`, six of them on an RTX 4060
-//! Laptop). Twelve minutes into a session on an 8-core laptop they took about 3 of the 11 cores
-//! in use, and with them a share of the power the processor and the card divide between them.
-//! The runtime can be told to leave that work (`SetBackgroundProcessingMode`), and refuses
-//! outside Windows' Developer Mode, which hardly any player has on.
+//! For minutes after pipelines were made or loaded, the driver compiles the shaders in use a
+//! second time on the runtime's own threads (`D3D Background Thread N`, six to eight of them on an
+//! RTX 4060 Laptop). What it makes is worth having: the same program, made four times in one run,
+//! cost up to a third less on the card in each copy from the frame its second version was ready.
+//! But left alone the threads took 1.6 processors in play for four minutes and more, and the title
+//! ran at 30.5 and 29.5 fps for 31.1 and 32.0.
 //!
-//! The threads are this process's own, so where the runtime refuses, they are given the last
-//! cores and the system's efficiency mode instead: the work goes on, and ends later. On that
-//! laptop, 14 pairs of phases in random order gave 1.25 ms a frame less with them on its last
-//! core (standard error 0.19), 24.5 fps for 23.8.
+//! The threads are this process's own, so they are given the last cores and the system's
+//! efficiency mode: the work goes on, and ends later. Half a processor goes to them then, and
+//! stopping them altogether for three seconds at a time gave 0.2 fps more (median of 21).
 
 use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
