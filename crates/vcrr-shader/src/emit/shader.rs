@@ -1591,6 +1591,14 @@ impl Shader {
             if which & 4 != 0 && self.m.roomy_addresses() {
                 self.m.verify_after("roomy addresses");
             }
+            if let Some(rows) = super::costly::rows(super::by_hash::current_hash()) {
+                if self.m.join_field_rows(rows.across) {
+                    self.m.verify_after("field rows");
+                }
+                if rows.turned && self.m.turn_field_rows() {
+                    self.m.verify_after("turned field rows");
+                }
+            }
         }
         let table = super::table_views() && super::costly::views_from_table(super::by_hash::current_hash()) && {
             let raw = [self.m.i32(11), self.m.i32(0)];

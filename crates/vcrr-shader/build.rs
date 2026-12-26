@@ -22,6 +22,7 @@ const SOURCES: &[&str] = &[
     "emit/bitcode/opt/bounded_loops.rs",
     "emit/bitcode/opt/cbv_remat.rs",
     "emit/bitcode/opt/certain_loads.rs",
+    "emit/bitcode/opt/field_rows.rs",
     "emit/bitcode/opt/finite_legacy_mul.rs",
     "emit/bitcode/opt/flm3.rs",
     "emit/bitcode/opt/flm_bounds.rs",

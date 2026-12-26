@@ -3398,6 +3398,13 @@ fn raw_window(offset: u64, first: u64, count: u32, element: u32) -> Option<(u64,
     Some(((start - shift) / 4, dwords, shift as u32))
 }
 
+/// Whether a structured view of elements of `element` bytes that begins off sixteen bytes breaks what
+/// the translator takes for granted (`emit::costly::whole_rows`): that elements of whole rows of
+/// sixteen bytes begin on one.
+fn off_its_rows(element: u32) -> bool {
+    element >= 16 && element.is_multiple_of(16)
+}
+
 /// A view heap's table of raw view shifts ([`HostHeap::set_shift`]): the
 /// dwords shaders read, mapped, and what each of them holds, in memory of
 /// ours.
@@ -4107,6 +4114,12 @@ fn buffer_srv_on(
         };
     }
     let shift = window.map_or(0, |w| w.2);
+    if shift != 0 && off_its_rows(element) {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            tracing::warn!(element, shift, "a view of whole rows begins off sixteen bytes: programs that take its rows whole read it wrongly (said once)")
+        });
+    }
     // A typed view of a typeless format: in its float format, if it has one
     // for shaders (`typeless_as_float`).
     // SAFETY: a buffer view's union member.

@@ -1038,10 +1038,10 @@ struct Lower<'a> {
     /// ([`super::shader::SLOT_SHIFTS`]) or packed into `t252` bits `28..29`,
     /// paired with a proven byte upper bound, by block, descriptor load,
     /// and `allow_in_heap`.
-    shifts: HashMap<(usize, Site, u8, bool), (V, u32)>,
+    shifts: HashMap<(usize, Site, u8, bool, bool), (V, u32)>,
     /// Cached [`Self::listed_shift_bounded`] results keyed by
     /// `(block, index, all_tabled, allow_in_heap)`.
-    listed_shifts: HashMap<(usize, V, bool, bool), (V, u32)>,
+    listed_shifts: HashMap<(usize, V, bool, bool, bool), (V, u32)>,
     /// The handle and first byte of a table's constant view
     /// ([`Self::table_constants`]), by block and descriptor load.
     constants: HashMap<(usize, Site, u8), (V, V)>,
@@ -13764,7 +13764,7 @@ impl<'a> Lower<'a> {
             let at = self.begin_guarded(Some(is_buffer));
             let h = self.handle(site, src, false, (11, 0))?;
             // The bytes the host's raw view begins early by (`view_shift_bounded`).
-            let shift = self.view_shift_bounded(src, true)?;
+            let shift = self.view_shift_bounded(src, true, false)?;
             let small = shift.is_some_and(|(_, max)| max <= 12);
             let mut raw = Vec::with_capacity(count as usize);
             let mut k = 0u32;
@@ -13833,7 +13833,8 @@ impl<'a> Lower<'a> {
             }
             let h = self.handle(site, src, false, (11, 0))?;
             // The bytes the host's raw view begins early by (`view_shift_bounded`).
-            let shift = self.view_shift_bounded(src, true)?;
+            let rows = kind.is_some_and(|u| super::costly::whole_rows(u.stride));
+            let shift = self.view_shift_bounded(src, true, rows)?;
             let small = shift.is_some_and(|(_, max)| max <= 12);
             // P1 fix: require every scalar component `kc + 4*j` (`j in 0..count`) to stay
             // wrap-free and below the clamp ceiling so vector base + 4*j matches scalar lowering
@@ -14254,7 +14255,7 @@ impl<'a> Lower<'a> {
                 // Not the bytes the host's raw view begins early by
                 // (`view_shift_bounded`; a null view counts none).
                 if props.0 & 0xFF == 11
-                    && let Some((shift, _)) = self.view_shift_bounded(&src, props.0 == 11)?
+                    && let Some((shift, _)) = self.view_shift_bounded(&src, props.0 == 11, false)?
                 {
                     let i32t = self.s.t.i32;
                     let most = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 39, &[n, shift]);
@@ -15558,17 +15559,20 @@ impl<'a> Lower<'a> {
     /// `SLOT_SHIFTS`), in the current block. None for root views (their bias
     /// is [`Self::root_bias`]) and constant descriptors.
     fn view_shift(&mut self, src: &Source) -> Result<Option<V>, Why> {
-        Ok(self.view_shift_bounded(src, true)?.map(|(v, _)| v))
+        Ok(self.view_shift_bounded(src, true, false)?.map(|(v, _)| v))
     }
 
     /// [`Self::view_shift`] together with a statically proven upper bound on
     /// the shift in bytes. Pass `allow_in_heap = true` for raw SRVs
     /// (`props == (11, 0)`) and `false` for raw UAVs (`props == (11 | 0x1000, 0)`),
     /// where `BYTES_IN_HEAP` is never used and pure-table shifts are bounded by `<= 12`.
+    /// `rows`: the view's elements are rows of sixteen bytes ([`super::costly::whole_rows`]), and it
+    /// begins where the console's does.
     fn view_shift_bounded(
         &mut self,
         src: &Source,
         allow_in_heap: bool,
+        rows: bool,
     ) -> Result<Option<(V, u32)>, Why> {
         let index = match src {
             Source::Built { .. } | Source::Constant(_) => return Ok(None),
@@ -15590,12 +15594,12 @@ impl<'a> Lower<'a> {
                 } else {
                     allow_in_heap
                 };
-                let key = (self.cur, *load, *first, allow_in_heap);
+                let key = (self.cur, *load, *first, allow_in_heap, rows);
                 if let Some(&v) = self.shifts.get(&key) {
                     return Ok(Some(v));
                 }
                 let index = self.heap_index(*load, *first, false)?;
-                let v = self.listed_shift_bounded(src, index, allow_in_heap);
+                let v = self.listed_shift_bounded(src, index, allow_in_heap, rows);
                 self.shifts.insert(key, v);
                 return Ok(Some(v));
             }
@@ -15605,7 +15609,7 @@ impl<'a> Lower<'a> {
                 self.lane_heap_index(src, false)?
             }
         };
-        Ok(Some(self.listed_shift_bounded(src, index, allow_in_heap)))
+        Ok(Some(self.listed_shift_bounded(src, index, allow_in_heap, rows)))
     }
 
     /// Decodes the 2-bit raw-view shift (`0, 4, 8, 12`) packed into bits
@@ -15632,12 +15636,12 @@ impl<'a> Lower<'a> {
     ///   (`shift_at`, bounded `<= 12`).
     /// - When mixed `Table` + `ResourceHeap`, reads `t253` with
     ///   `index & 0xCFFF_FFFF` (clears bits `28..29` while preserving bit 31).
-    fn listed_shift_bounded(&mut self, src: &Source, index: V, allow_in_heap: bool) -> (V, u32) {
+    fn listed_shift_bounded(&mut self, src: &Source, index: V, allow_in_heap: bool, rows: bool) -> (V, u32) {
         if !self.through_tables(src, false) {
             return (self.shift_at(index), 12);
         }
         let all_tabled = self.through_tables(src, true);
-        let key = (self.cur, index, all_tabled, allow_in_heap);
+        let key = (self.cur, index, all_tabled, allow_in_heap, rows);
         if let Some(&v) = self.listed_shifts.get(&key) {
             return v;
         }
@@ -15668,7 +15672,7 @@ impl<'a> Lower<'a> {
                 let offset = self
                     .s
                     .op(c, "binary.i32", Attr::ReadNone, self.s.t.i32, 40, &[offset, reach]);
-                let packed = self.packed_shift(index);
+                let packed = if rows { zero } else { self.packed_shift(index) };
                 let v = self.s.m.select(c, in_heap, offset, packed);
                 (v, reach_u)
             }
@@ -21247,7 +21251,8 @@ impl<'a> Lower<'a> {
         // no stride the code or the host knows, and stops below.)
         if (!typed || format.is_some())
             && index.is_none()
-            && let Some((shift, shift_max)) = self.view_shift_bounded(src, !uav)?
+            && let Some((shift, shift_max)) =
+                self.view_shift_bounded(src, !uav, !uav && used.is_some_and(|u| super::costly::whole_rows(u.stride)))?
         {
             off = if narrow.is_none() && format.is_none() {
                 self.shifted_raw(off, shift, shift_max <= 12)

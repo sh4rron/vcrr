@@ -2921,13 +2921,14 @@ pub fn with_e3_mesh_fold_dyn<R>(on: bool, f: impl FnOnce() -> R) -> R {
     with_opt_override(&E3_MESH_FOLD_DYN_OVR, on, f)
 }
 
-/// Whether legacy multiplies, multiply-adds and the addresses of raw loads take the form an NVIDIA
-/// card runs well (`Module::host_multiplies`, `Module::roomy_addresses`). `VCRR_HOST_MULTIPLIES=0`
-/// turns it off, 1 is the multiplies alone, 2 the multiply-adds alone, 4 the addresses alone.
+/// Whether legacy multiplies, multiply-adds, the addresses of raw loads and the rows they lie in take
+/// the form an NVIDIA card runs well (`Module::host_multiplies`, `Module::roomy_addresses`,
+/// [`costly::rows`]). `VCRR_HOST_MULTIPLIES=0` turns it off, 1 is the multiplies alone, 2 the
+/// multiply-adds alone, 4 the addresses alone, 8 the rows (which need the addresses).
 pub(crate) fn host_multiplies() -> u32 {
     static MASK: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     let mask = *MASK.get_or_init(|| {
-        std::env::var("VCRR_HOST_MULTIPLIES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(7)
+        std::env::var("VCRR_HOST_MULTIPLIES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(15)
     });
     if host_nvidia() { mask } else { 0 }
 }
