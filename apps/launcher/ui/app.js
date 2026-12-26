@@ -418,7 +418,8 @@ listen('prepare', p => {
     const f = pr.fraction;
     ring(f == null ? null : f, f == null ? '' : Math.round(f * 100) + '%');
     $('prep-title').textContent = t('g.' + pr.phase);
-    const count = pr.pipelines ? t('g.count', pr.pipelines.toLocaleString(lang)) + ' · ' : '';
+    const num = x => x.toLocaleString(lang);
+    const count = pr.pipelines ? t('g.count', (pr.left == null ? '' : num(pr.pipelines - pr.left) + ' / ') + num(pr.pipelines)) + ' · ' : '';
     $('prep-sub').textContent = count + t('g.elapsed', mins(pr.elapsed_s));
     renderHome();
     return;

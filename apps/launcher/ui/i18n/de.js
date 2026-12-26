@@ -58,7 +58,7 @@ STRINGS.de = {
   'p.series-x': "Hoch", 'p.series-x.d': "Die vollen Konsoleneinstellungen, mit mehr Details als Mittel.",
   'g.t': 'Grafik vorbereiten',
   'g.s': 'VCRR baut die Grafikprogramme des Spiels einmal vor dem Spielen, damit es beim Bauen nicht ruckelt.',
-  'g.n': 'Beim ersten Mal dauert es ein paar Minuten. Danach nur noch nach einem Update oder neuen Treiber.',
+  'g.n': 'Beim ersten Mal dauert es auf einem schnellen Prozessor etwa 10 Minuten, auf einem langsameren länger. Danach nur noch nach einem Update oder neuen Treiber.',
   'g.start': 'Vorbereitung starten', 'g.later': 'Vorerst überspringen', 'g.pause': 'Pausieren', 'g.again': 'Vorbereitung fortsetzen',
   'g.keep': 'Du kannst den Launcher im Hintergrund offen lassen.', 'g.starting': 'Startet...', 'g.loading': 'Spiel wird geladen',
   'g.building': 'Grafikprogramme werden gebaut', 'g.saving': 'Wird gespeichert', 'g.done': 'Die Grafik ist bereit',

@@ -65,7 +65,7 @@ STRINGS.es = {
   'p.series-x': "Alto", 'p.series-x.d': "Los ajustes de consola completos, con más detalle que Medio.",
   'g.t': 'Preparar los gráficos',
   'g.s': 'VCRR crea los programas gráficos del juego una sola vez, antes de jugar, para que no haya tirones mientras se crean.',
-  'g.n': 'La primera vez tarda unos minutos. Después solo se repite tras una actualización o un driver nuevo.',
+  'g.n': 'La primera vez tarda unos 10 minutos en un procesador rápido, más en uno lento. Después solo se repite tras una actualización o un driver nuevo.',
   'g.start': 'Empezar a preparar', 'g.later': 'Omitir por ahora', 'g.pause': 'Pausar', 'g.again': 'Reanudar la preparación',
   'g.keep': 'Puedes dejar el launcher abierto en segundo plano.', 'g.starting': 'Iniciando...',
   'g.loading': 'Cargando el juego', 'g.building': 'Creando programas gráficos', 'g.saving': 'Guardando',

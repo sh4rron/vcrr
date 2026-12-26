@@ -103,7 +103,7 @@ STRINGS.en = {
   // graphics preparation
   'g.t': 'Prepare the graphics',
   'g.s': 'VCRR builds the game\'s graphics programs once, before you play, so the game does not stutter while it builds them.',
-  'g.n': 'The first time takes a few minutes. Later runs only redo this after an update or a new driver.',
+  'g.n': 'The first time takes about 10 minutes on a fast processor, longer on a slower one. Later runs only redo this after an update or a new driver.',
   'g.start': 'Start preparing',
   'g.later': 'Skip for now',
   'g.pause': 'Pause',

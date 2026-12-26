@@ -58,7 +58,7 @@ STRINGS.fr = {
   'p.series-x': "Élevé", 'p.series-x.d': "Les réglages console complets, plus détaillés que Moyen.",
   'g.t': 'Préparer les graphismes',
   'g.s': 'VCRR construit une seule fois les programmes graphiques du jeu avant de jouer, pour éviter les saccades pendant leur construction.',
-  'g.n': 'La première fois prend quelques minutes. Ensuite, seulement après une mise à jour ou un nouveau pilote.',
+  'g.n': 'La première fois prend environ 10 minutes sur un processeur rapide, plus sur un processeur lent. Ensuite, seulement après une mise à jour ou un nouveau pilote.',
   'g.start': 'Lancer la préparation', 'g.later': 'Passer pour l\'instant', 'g.pause': 'Pause', 'g.again': 'Reprendre la préparation',
   'g.keep': 'Vous pouvez laisser le launcher ouvert en arrière-plan.', 'g.starting': 'Démarrage...', 'g.loading': 'Chargement du jeu',
   'g.building': 'Construction des programmes graphiques', 'g.saving': 'Enregistrement', 'g.done': 'Les graphismes sont prêts',

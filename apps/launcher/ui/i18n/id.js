@@ -94,7 +94,7 @@ STRINGS.id = {
 
   'g.t': 'Siapkan grafis',
   'g.s': 'VCRR membangun program grafis game sekali saja sebelum kamu main, supaya game tidak patah-patah saat membangunnya.',
-  'g.n': 'Pertama kali butuh beberapa menit. Berikutnya hanya diulang setelah update atau driver baru.',
+  'g.n': 'Pertama kali butuh sekitar 10 menit di prosesor cepat, lebih lama di prosesor yang lebih lambat. Berikutnya hanya diulang setelah update atau driver baru.',
   'g.start': 'Mulai persiapan',
   'g.later': 'Lewati dulu',
   'g.pause': 'Jeda',

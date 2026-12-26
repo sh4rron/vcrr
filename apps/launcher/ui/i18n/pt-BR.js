@@ -58,7 +58,7 @@ STRINGS['pt-BR'] = {
   'p.series-x': "Alto", 'p.series-x.d': "As configurações de console completas, com mais detalhes que o Médio.",
   'g.t': 'Preparar os gráficos',
   'g.s': 'O VCRR monta os programas gráficos do jogo uma vez, antes de você jogar, para o jogo não travar enquanto os monta.',
-  'g.n': 'A primeira vez leva alguns minutos. Depois só se repete após uma atualização ou um driver novo.',
+  'g.n': 'A primeira vez leva cerca de 10 minutos em um processador rápido, mais em um lento. Depois só se repete após uma atualização ou um driver novo.',
   'g.start': 'Começar a preparar', 'g.later': 'Pular por enquanto', 'g.pause': 'Pausar', 'g.again': 'Retomar a preparação',
   'g.keep': 'Pode deixar o launcher aberto em segundo plano.', 'g.starting': 'Iniciando...', 'g.loading': 'Carregando o jogo',
   'g.building': 'Montando programas gráficos', 'g.saving': 'Salvando', 'g.done': 'Os gráficos estão prontos',
