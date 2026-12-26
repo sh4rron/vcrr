@@ -233,6 +233,16 @@ const RAISE_NEAR: u64 = 96 << 20;
 /// The budget comes down only by more than this, so that the card's use going
 /// up and down by a little does not move it.
 const LOWER_LEAST: u64 = 32 << 20;
+/// The card's use over its budget that is let be. Windows makes room for as much in the memory other
+/// programs hold and do not use; from about 400 MB on it moves what the frame works with into the
+/// PC's memory, and does not bring it back: with ray reconstruction and frame generation on a card
+/// of 8 GB a drive in the city fell from 22 frames a second to 4 and stayed there.
+const PAST_MOST: u64 = 128 << 20;
+/// The most the pool gives up of its lowered budget for that ([`held_down`]), down to the least an
+/// automatic budget is.
+const DOWN_MOST: u64 = 768 << 20;
+/// Looks between two steps down: the title lets go over some frames, and the card's use follows.
+const DOWN_LOOKS: u64 = 30;
 /// The most the pool may hold in the title's streaming pause held now
 /// ([`Locked::pause_ceiling`]), set at the pause's first hand-out or
 /// release with figures of the card; 0 while none is set in one.
@@ -820,20 +830,44 @@ impl Locked {
     }
 
     /// The budget while the game runs: the lowered one, or more where the
-    /// pool is full and the card has memory free ([`standing_budget`]). Only
-    /// for the automatic budget: one asked for at launch stands as asked.
+    /// pool is full and the card has memory free ([`standing_budget`]), or
+    /// less where the card is far past its own ([`held_down`]). Only for the
+    /// automatic budget: one asked for at launch stands as asked.
     fn standing(&self, lowered: u64) -> u64 {
-        let now = STANDS.load(Relaxed).max(lowered);
         let (look, free) = crate::cardmem::free();
         let last = STANDS_LOOK.load(Relaxed);
-        if look == last || BUDGET_FROM.load(Relaxed) != BUDGET_AUTO {
+        let auto = BUDGET_FROM.load(Relaxed) == BUDGET_AUTO;
+        let now = match STANDS.load(Relaxed) {
+            stood if auto && stood != 0 => stood.max(least_budget(lowered)),
+            stood => stood.max(lowered),
+        };
+        if look == last || !auto {
             return now;
         }
         let Some(free) = free else { return now };
+        let since = look.wrapping_sub(last) & 0xFFFF_FFFF;
+        if let Some(to) = held_down(now, self.used(), crate::cardmem::past(), lowered, since) {
+            GRANTED.store(0, Relaxed);
+            if to != now {
+                STANDS.store(to, Relaxed);
+                STANDS_LOOK.store(look, Relaxed);
+                if (now < lowered) != (to < lowered) {
+                    tracing::info!(
+                        "streamed memory: the card's use is {} MB over its budget: the pool's budget goes from {} MB to {} MB, \
+                         with {} MB in use",
+                        crate::cardmem::past() >> 20,
+                        now >> 20,
+                        to >> 20,
+                        self.used() >> 20
+                    );
+                }
+            }
+            return to;
+        }
         let lowered = lowered + self.grant(look, lowered);
         let stood = now;
         let now = now.max(lowered);
-        let may_raise = look.wrapping_sub(last) & 0xFFFF_FFFF >= RAISE_LOOKS;
+        let may_raise = since >= RAISE_LOOKS;
         let to = standing_budget(now, self.used(), free, lowered, OWN.load(Relaxed), may_raise);
         if to != stood {
             STANDS.store(to, Relaxed);
@@ -988,6 +1022,24 @@ fn standing_budget(now: u64, used: u64, free: u64, lowered: u64, own: u64, may_r
         return fits.min(now + RAISE_STEP);
     }
     now
+}
+
+/// The least the pool's budget comes down to ([`held_down`]) from the `lowered` one.
+fn least_budget(lowered: u64) -> u64 {
+    lowered.saturating_sub(DOWN_MOST).max(AUTO_FLOOR.min(lowered))
+}
+
+/// The pool's budget where the card's use is `past` its own by more than is let be
+/// ([`PAST_MOST`]): so much less than what the pool holds, not under [`least_budget`]; and from
+/// there back to the `lowered` one, a step at a time, while a step fits. `None`: neither, the
+/// budget is [`standing_budget`]'s. `since`: the looks since it last changed.
+fn held_down(now: u64, used: u64, past: u64, lowered: u64, since: u64) -> Option<u64> {
+    if past > PAST_MOST {
+        let to = used.min(now).saturating_sub(past - PAST_MOST).max(least_budget(lowered)) & !0xFFFF;
+        return Some(if since >= DOWN_LOOKS && to.saturating_add(LOWER_LEAST) < now { to } else { now });
+    }
+    let fits = since >= RAISE_LOOKS && past + RAISE_STEP <= PAST_MOST;
+    (now < lowered).then(|| if fits { (now + RAISE_STEP).min(lowered) } else { now })
 }
 
 /// What the pool is granted over its lowered budget where the card has
@@ -2815,6 +2867,48 @@ mod tests {
         t.settle();
         assert_eq!(t.budget(), lowered);
         drop(t);
+        BUDGET_FROM.store(BUDGET_TITLES, Relaxed);
+        STANDS.store(0, Relaxed);
+    }
+
+    #[test]
+    fn a_card_far_past_its_budget_takes_the_pools_down_and_gives_it_back() {
+        let at = |now: u64, used: u64, past: u64, since: u64| {
+            held_down(now * MIB, used * MIB, past * MIB, 4000 * MIB, since).map(|to| to / MIB)
+        };
+        assert_eq!(at(4000, 3990, 128, 100), None, "a little over is let be");
+        assert_eq!(at(4000, 3990, 328, DOWN_LOOKS), Some(3790));
+        assert_eq!(at(4000, 3990, 328, DOWN_LOOKS - 1), Some(4000), "the use follows a step only later");
+        assert_eq!(at(4128, 4100, 158, 100), Some(4070), "a raised budget too");
+        assert_eq!(at(3790, 3700, 1000, 100), Some(3232), "not without end");
+        assert_eq!(at(3790, 3700, 100, 100), Some(3790), "no room for a step");
+        assert_eq!(at(3790, 3700, 64, RAISE_LOOKS), Some(3854));
+        assert_eq!(at(3790, 3700, 0, RAISE_LOOKS - 1), Some(3790));
+        assert_eq!(at(3990, 3700, 0, 100), Some(4000));
+        // A small card's budget is the least there is already.
+        assert_eq!(held_down(2560 * MIB, 2560 * MIB, 900 * MIB, 2560 * MIB, 100), Some(2560 * MIB));
+        assert_eq!(least_budget(3300 * MIB), AUTO_FLOOR);
+
+        let _serial = title_of_statics(4000 * MIB, 4000 * MIB);
+        BUDGET_FROM.store(BUDGET_AUTO, Relaxed);
+        STANDS_LOOK.store(crate::cardmem::free().0, Relaxed);
+        let t = Locked::take();
+        let after = |looks: u64, past: u64| {
+            crate::cardmem::set_past(past * MIB);
+            (0..looks).for_each(|_| crate::cardmem::set_free(Some(0)));
+            t.settle();
+            t.budget() / MIB
+        };
+        T_USED.store(3900 * MIB, Relaxed);
+        assert_eq!(after(DOWN_LOOKS, 100), 4000);
+        assert_eq!(after(1, 428), 3900, "it goes down with the use");
+        T_USED.store(3500 * MIB, Relaxed);
+        assert_eq!(after(1, 428), 3600);
+        assert_eq!(after(RAISE_LOOKS, 0), 3664);
+        assert!((0..8).all(|_| after(RAISE_LOOKS, 0) <= 4000));
+        assert_eq!(after(1, 0), 4000);
+        drop(t);
+        crate::cardmem::set_past(0);
         BUDGET_FROM.store(BUDGET_TITLES, Relaxed);
         STANDS.store(0, Relaxed);
     }

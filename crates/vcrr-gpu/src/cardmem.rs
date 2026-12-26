@@ -215,6 +215,20 @@ pub(crate) fn room() -> (u64, Option<u64>) {
 /// title's pool take past its lowered budget.
 static FREE_LOOK: AtomicU64 = AtomicU64::new(NO_FIGURES as u64);
 
+/// What the card's use was over its budget at the last look; 0 with no
+/// figures: past what `crate::pager` lets be, the title's pool gives way.
+pub(crate) fn past() -> u64 {
+    PAST.load(Relaxed)
+}
+
+static PAST: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+pub(crate) fn set_past(past: u64) {
+    PAST.store(past, Relaxed);
+}
+
+/// The card's memory free under its budget, with the count of looks.
 pub(crate) fn free() -> (u64, Option<u64>) {
     read_room(&FREE_LOOK)
 }
@@ -250,6 +264,7 @@ fn look() -> (std::sync::MutexGuard<'static, Look>, Option<Option<Figures>>) {
     });
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     publish_room(&ROOM_LOOK, l.figures.map(|f| f.target().saturating_sub(f.used)));
+    PAST.store(l.figures.map_or(0, |f| f.used.saturating_sub(f.budget)), Relaxed);
     publish_room(&FREE_LOOK, l.figures.map(|f| f.budget.saturating_sub(f.used)));
     l.placed = 0;
     (l.frame, l.at) = (frame, Some(Instant::now()));
