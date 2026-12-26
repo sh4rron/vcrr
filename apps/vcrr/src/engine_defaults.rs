@@ -20,7 +20,7 @@ pub(crate) const DEFAULTS: &[(&str, &str)] = &[
     ("VCRR_CARD_CLOCK", "0"),
     ("VCRR_XMEM_LAZY_COMMIT", "1"),
     ("VCRR_DEFERRED_DRAIN", "1"),
-    ("VCRR_PREWARM_TIER", "full"),
+    ("VCRR_PREWARM_TIER", "essential"),
     ("VCRR_KEEP_DRAWN_PIPELINES", "1"),
     ("VCRR_KEEP_LASTING_PIPELINES", "0"),
     ("VCRR_SHADER_DENSE_USER_DATA", "1"),
@@ -109,5 +109,6 @@ mod tests {
         }
         assert!(DEFAULTS.contains(&("VCRR_REFLEX_SLEEP", "0")));
         assert!(DEFAULTS.contains(&("VCRR_TEXEVENTS_OURS_ASYNC", "0")));
+        assert!(DEFAULTS.contains(&("VCRR_PREWARM_TIER", "essential")));
     }
 }
