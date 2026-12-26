@@ -45,7 +45,7 @@ mod tests {
     fn the_master_build_seeds_its_outer_draws_and_every_quad_was_drawn() {
         let drawn = keys(XBOX_SERIES_MASTER.drawn);
         let quads = keys(XBOX_SERIES_MASTER.quads);
-        assert_eq!((drawn.len(), quads.len()), (2403, 283));
+        assert_eq!((drawn.len(), quads.len()), (4853, 599));
         assert!(
             drawn
                 .binary_search(&"fe82fb68eae0270d80818df967132d79")
