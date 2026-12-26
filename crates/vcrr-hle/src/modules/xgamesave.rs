@@ -937,6 +937,10 @@ extern "system" fn delete_blob(_: This, update: *mut Update, name: *const c_char
 
 extern "system" fn submit_async(_: This, update: *const Update, block: *mut AsyncBlock) -> HRESULT {
     let hr = get(update).map_or(E_INVALIDARG, Update::submit);
+    if hr != S_OK {
+        let name = get(update).map_or("", |u| u.name.as_str());
+        tracing::warn!(container = name, "game save: an update was not written, the title is told {hr:#010x}");
+    }
     xasync::finished(block, (&raw const SUBMIT).cast(), hr)
 }
 extern "system" fn submit_result(_: This, block: *mut AsyncBlock) -> HRESULT {
