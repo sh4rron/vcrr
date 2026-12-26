@@ -673,6 +673,7 @@ unsafe fn kept_at_enqueue(t: &HeapEvents, image: usize, keeping: Keeping) -> Hel
 extern "system" fn enqueueing_lists(batch: usize, b: usize, c: usize) -> u64 {
     // SAFETY: the function as it was.
     let original: extern "system" fn(usize, usize, usize) -> u64 = unsafe { original(ENQUEUE_LISTS) };
+    let _registering = crate::subrender::order::registering(batch);
     if !heapfeed::on() {
         return original(batch, b, c);
     }

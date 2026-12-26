@@ -47,6 +47,7 @@
 //! at five: the moved arrays alone change nothing it does.
 
 mod async_pool;
+pub(crate) mod order;
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -571,34 +572,53 @@ extern "system" fn run_phases(list: usize, b: usize, c: usize, d: usize) -> u64 
 /// - `Dynamic`: hoist ALL independent phases with live EMA >= 1.2 ms descending
 ///   by EMA duration, keeping tiny tasks in FIFO order so `T_submit` stays fed.
 /// - `All`: full dynamic LPT (sort all independent phases descending by EMA).
+/// - `Behind` (default): every task by its length and what is registered
+///   behind it ([`order`]); `Dynamic` where the recorders' picks cannot be
+///   ours ([`CREDIT_HOOKS_READY`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum LptMode {
     Off,
     TopN(usize),
     Dynamic,
     All,
+    Behind,
+}
+
+impl LptMode {
+    /// Whether it goes by the lengths measured as the title runs.
+    fn measures(self) -> bool {
+        matches!(self, LptMode::Dynamic | LptMode::All | LptMode::Behind)
+    }
 }
 
 fn lpt_mode() -> LptMode {
     static MODE: OnceLock<LptMode> = OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("VCRR_SUBRENDER_LPT") {
+    let mode = *MODE.get_or_init(|| match std::env::var("VCRR_SUBRENDER_LPT") {
         Ok(val) => {
             let s = val.trim().to_ascii_lowercase();
             match s.as_str() {
                 "0" | "off" | "false" | "no" => LptMode::Off,
                 "all" | "full" => LptMode::All,
                 "dyn" | "dynamic" | "auto" => LptMode::Dynamic,
+                "behind" => LptMode::Behind,
                 "top6" => LptMode::TopN(6),
                 "1" | "on" | "true" | "top4" => LptMode::TopN(4),
                 _ => match s.parse::<usize>() {
                     Ok(0) => LptMode::Off,
                     Ok(n) => LptMode::TopN(n.min(32)),
-                    Err(_) => LptMode::Dynamic,
+                    Err(_) => LptMode::Behind,
                 },
             }
         }
-        Err(_) => LptMode::Dynamic,
-    })
+        Err(_) => LptMode::Behind,
+    });
+    possible(mode, CREDIT_HOOKS_READY.load(Ordering::Relaxed))
+}
+
+/// [`LptMode::Behind`] hands the tasks out of the title's order, and only the recorders' picks keep
+/// one of them to it ([`order::next`]): without those the frame could stand still.
+fn possible(mode: LptMode, picks: bool) -> LptMode {
+    if mode == LptMode::Behind && !picks { LptMode::Dynamic } else { mode }
 }
 
 static LPT_BASE: AtomicUsize = AtomicUsize::new(0);
@@ -681,7 +701,7 @@ fn begin_wave_credits(
 
 fn initial_hoist_limit(mode: LptMode, cap_hoist: usize, room: usize) -> usize {
     match mode {
-        LptMode::Off => 0,
+        LptMode::Off | LptMode::Behind => 0,
         LptMode::TopN(n) => n.min(room),
         LptMode::Dynamic | LptMode::All => cap_hoist.min(room),
     }
@@ -875,6 +895,16 @@ mod hoist_credit_tests {
         }
         assert_eq!(c.start_wave(LptMode::TopN(4), 6, 8, true), 3);
         assert_eq!(c.active(), 6);
+    }
+
+    /// Tasks are only handed out of the title's order where every pick is ours.
+    #[test]
+    fn the_order_by_what_is_behind_needs_the_recorders_picks() {
+        assert_eq!(possible(LptMode::Behind, true), LptMode::Behind);
+        assert_eq!(possible(LptMode::Behind, false), LptMode::Dynamic);
+        for mode in [LptMode::Off, LptMode::TopN(4), LptMode::Dynamic, LptMode::All] {
+            assert_eq!(possible(mode, false), mode);
+        }
     }
 
     #[test]
@@ -1131,7 +1161,8 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
     }
 
     let mode = lpt_mode();
-    if mode != LptMode::Off && (room > 0 || a2_first_enabled()) {
+    let ranked = mode == LptMode::Behind;
+    if mode != LptMode::Off && (room > 0 || ranked || a2_first_enabled()) {
         // SAFETY: we exclusively hold `queue_mutex` and workers have not yet been woken.
         unsafe {
             let ring = (base + 0x9C3_BA30) as *mut usize;
@@ -1145,7 +1176,7 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
                 let read_idx = read_idx + pinned;
                 let count = bounded - pinned;
                 let mut tasks: [(usize, u32, u8); 128] = [(0, 0, 0); 128];
-                let use_ema = matches!(mode, LptMode::Dynamic | LptMode::All);
+                let use_ema = mode.measures();
                 // `VCRR_LPT_HOIST_DEP`:
                 //   "0"/"off"  -> never hoist `dep_sem != 0` phases
                 //   "cap6"     -> hoist ready `dep_sem != 0` phases but cap total hoisted
@@ -1195,10 +1226,10 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
                                     false
                                 }
                             };
-                            if is_ready {
+                            if is_ready || ranked {
                                 let fn_ptr = ((phase + 0x08) as *const usize).read();
                                 let pid = ((phase + 0x1C) as *const u32).read();
-                                if held_back(phase) {
+                                if !ranked && held_back(phase) {
                                     0
                                 } else {
                                     let ema = if use_ema {
@@ -1258,6 +1289,18 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
                 let mut initial = 0;
                 match mode {
                     LptMode::Off => {}
+                    LptMode::Behind => {
+                        // (Tasks that cannot begin yet are stepped over as they are taken.)
+                        let places = || tasks[..count].iter().map(|t| order::place(t.0));
+                        if let (Some(first), Some(last)) = (places().min().flatten(), places().max().flatten()) {
+                            order::handed_out(first, last);
+                            let behind = order::behind();
+                            order::by_finish(&mut tasks[..count], |task| order::place(task).map_or(0, |place| behind[place]));
+                        }
+                        for (to, task) in out.iter_mut().zip(&tasks[..count]) {
+                            *to = task.0;
+                        }
+                    }
                     LptMode::Dynamic | LptMode::All => {
                         // Hoist heavy ready phases (>= 1.2 ms EMA) descending, optionally
                         // capped to `cap_hoist` ahead of FIFO task[0] so at least 2 workers
@@ -1410,6 +1453,31 @@ unsafe fn to_head(ring: *mut usize, read_idx: usize, j: usize) {
     }
 }
 
+/// Brings the task [`order::next`] says to the head of the queue, and notes that it is taken.
+///
+/// # Safety
+/// The queue's lock is held, `count` tasks wait, and the caller takes the head.
+unsafe fn take_in_order(ring: *mut usize, read_idx: usize, count: usize, base: usize) {
+    let mut waiting = [(0, false); 128];
+    let mut n = 0;
+    // SAFETY: by contract; a queued task begins with its phase, and a null one ends the lot.
+    unsafe {
+        for j in 0..count.min(waiting.len()) {
+            let task = ring.add((read_idx + 1 + j) & 127).read();
+            let Some(place) = order::place(task) else { break };
+            let ready = lpt_eval_phase((task as *const usize).read(), base, false, false).0;
+            waiting[n] = (place, ready);
+            n += 1;
+        }
+        if n == 0 {
+            return;
+        }
+        let next = order::next(&waiting[..n], order::running_after, LPT_THREADS.load(Ordering::Relaxed) as usize);
+        order::taken(waiting[next].0);
+        to_head(ring, read_idx, next);
+    }
+}
+
 /// Lets the oldest task that can begin go ahead of a head that would only stand still.
 ///
 /// # Safety
@@ -1522,6 +1590,10 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
         }
 
         let pop_idx = LPT_WAVE_POPS.fetch_add(1, Ordering::Relaxed);
+        if lpt_mode() == LptMode::Behind {
+            take_in_order(ring, read_idx, count, base);
+            return res;
+        }
         match pop_credit(
             pop_idx,
             INITIAL_HOISTS.load(Ordering::Relaxed),
@@ -1541,7 +1613,7 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
         }
 
         const DYN_HEAVY_US: u32 = 3_000;
-        let use_ema = matches!(lpt_mode(), LptMode::Dynamic | LptMode::All);
+        let use_ema = lpt_mode().measures();
         let head_phase = (head_ptr as *const usize).read();
         let revision = WEIGHT_REVISION.load(Ordering::Acquire);
         let (head_ready, head_w) = lpt_eval_phase(head_phase, base, use_ema, fast);
@@ -2992,7 +3064,7 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
         }
     }
 
-    let track_ema = ema_slot.is_some() && matches!(lpt_mode(), LptMode::Dynamic | LptMode::All);
+    let track_ema = ema_slot.is_some() && lpt_mode().measures();
     let t0 = if track_ema || (is_lighting && lighting_prof_enabled()) {
         light_prof_now_us()
     } else {
@@ -3024,6 +3096,9 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
     // SAFETY: `base + 0x43c4370` is `subrender_exec_task`.
     let exec: extern "system" fn(usize, usize, usize) -> u64 = unsafe { std::mem::transmute(base + 0x43C_4370) };
     let res = async_pool::with(task, |record| async_key(record, base), async_ctx, |context| exec(task, gctx, context));
+    if let Some(place) = order::place(task) {
+        order::done(place);
+    }
 
     let dt = if t0 != 0 { light_prof_now_us().saturating_sub(t0) } else { 0 };
     if phase_log {
@@ -3128,6 +3203,7 @@ fn install_lpt_scheduler(s: &Subrender, base: usize, threads: usize) {
         return;
     }
     LPT_THREADS.store(threads as u32, Ordering::Relaxed);
+    order::start(s, base);
     vcrr_core::phase::parity_init();
     LPT_BASE.store(base, Ordering::Release);
     if let Some(tls_idx) = vcrr_loader::title_tls_index() {
