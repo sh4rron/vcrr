@@ -217,11 +217,11 @@ pub struct OwnerInputs {
 pub const UNLIMITED_TITLE_NS: u64 = 1_000_000;
 
 pub fn choose_owner(i: OwnerInputs) -> Owner {
-    if !i.resolved || i.vendor_pacer || i.dynamic_target {
+    if !i.resolved || i.dynamic_target {
         Owner::Off
     } else if i.title_interval_ns >= i.cap_interval_ns {
         Owner::Title
-    } else if i.reflex_can_limit && i.title_interval_ns <= UNLIMITED_TITLE_NS {
+    } else if i.reflex_can_limit && !i.vendor_pacer && i.title_interval_ns <= UNLIMITED_TITLE_NS {
         Owner::Reflex
     } else {
         Owner::FallbackClock
@@ -915,11 +915,11 @@ mod tests {
                                 owner,
                             };
                             assert!(!(p.reflex_interval_us() != 0 && p.clock_override().is_some()), "{i:?}");
-                            if !resolved || vendor_pacer || dynamic_target {
+                            if !resolved || dynamic_target {
                                 assert_eq!(owner, Owner::Off);
                             } else if title_interval_ns >= 13_513_514 {
                                 assert_eq!(owner, Owner::Title, "a stricter title cap stays the sole owner");
-                            } else if reflex_can_limit && title_interval_ns <= UNLIMITED_TITLE_NS {
+                            } else if reflex_can_limit && !vendor_pacer && title_interval_ns <= UNLIMITED_TITLE_NS {
                                 assert_eq!((owner, p.reflex_interval_us()), (Owner::Reflex, 13_514));
                             } else {
                                 assert_eq!((owner, p.clock_override()), (Owner::FallbackClock, Some(Duration::from_nanos(13_513_514))));
@@ -929,6 +929,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Intel's swap chain spaces its pictures but holds no rate: with it the limit was nobody's, and the menu's
+    /// choice did nothing. Reflex rests then, so the frame clock keeps it, with Intel's picture counted.
+    #[test]
+    fn the_limit_holds_while_intels_swap_chain_presents() {
+        let intel = Observed { vendor_pacer: true, ..seen(1, 1, true, 1_000_000) };
+        let p = plan(CapRequest::ShownMilliHz(60_000), intel, 1, CapPolicy::default());
+        assert_eq!((p.owner, p.reflex_interval_us(), p.clock_override()), (Owner::FallbackClock, 0, Some(Duration::from_nanos(33_333_334))));
+        let off = plan(CapRequest::Off, intel, 2, CapPolicy::default());
+        assert_eq!((off.owner, off.clock_override()), (Owner::Off, None));
     }
 
     #[test]

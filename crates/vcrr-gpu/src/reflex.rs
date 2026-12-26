@@ -651,6 +651,10 @@ fn generated_counts() -> crate::pacing::FgCounts {
         let fg = crate::pacing::fg();
         let requested = if crate::dlssfg::asked_count() == 0 { 0 } else { fg.requested };
         crate::pacing::FgCounts { requested, ..fg }
+    } else if crate::xefg::on() {
+        // What it shows now, and one while it has not begun: it makes fewer than asked for on some cards.
+        let generated = crate::xefg::shown_each().saturating_sub(1);
+        crate::pacing::FgCounts { requested: generated.max(1), accepted: generated, dynamic: false }
     } else {
         let generated = crate::dlssfg::generated_each();
         crate::pacing::FgCounts { requested: generated, accepted: generated, dynamic: false }
