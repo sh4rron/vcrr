@@ -47,8 +47,11 @@ after numbers.
 
 ## Where it stands
 
-**v0.5.0: DLSS Ray Reconstruction rebuilt for cards from 8 GB up, PS5 Pro as the main preset, and long-session VRAM stability.** On an RTX 4060 Laptop (8 GB) the PS5 Pro preset renders about 26 fps at 1440p with Ray Reconstruction on and no frame generation. Highlights across v0.4.0 to v0.5.0:
+**v0.6.0: more frames with the same graphics, and a first start in minutes instead of hours.** On an RTX 4060 Laptop (8 GB) the PS5 Pro preset drives through the city at 1440p at 25 to 27 fps with Ray Reconstruction and 30 to 32 without it, no frame generation in either. Highlights across v0.4.0 to v0.6.0:
 
+- **Faster shaders and frames (v0.6.0):** the heaviest programs read their data in fewer steps, the recording threads take their work in a better order, and streaming on 8 GB cards goes round in circles far less when you stand or walk in the city.
+- **A much shorter first start (v0.6.0):** about 7,500 pipelines are made before you play instead of about 99,000. The rest is made in the background.
+- **Ray Reconstruction on or off as its own pick (v0.6.0):** a row on the Launcher's Home page, with the measured cost in fps beside it.
 - **Ray Reconstruction rebuilt (v0.5.0):** the game's own reflection filters are switched off and Ray Reconstruction gets a real reflection ray for every pixel, with guides for water, glass, motion and hit distance.
 - **VRAM creep & heap reclamation overhaul (v0.5.0):** upgraded texture allocation to 5 size-segregated D3D12MA pools (tiny 4 KiB, medium, large, xlarge, RT/DS), enabled texture-heap compaction for all GPUs under 20 GB (including 12 GB and 16 GB cards), extended the WDDM spill guard to 4-16 GB GPUs with proactive trimming before WDDM spills or Streamline `out of VRAM` (code 39) warnings, and immediately release the idle DLSS SR instance when Ray Reconstruction activates (~150-300 MB saved).
 - **Upgraded DLSS Ray Reconstruction guide pipeline (v0.5.0):** added a dedicated compute guide pass (`VCRR_RR_GUIDES`, on by default) generating reprojected specular motion vectors (`GBuffer.SpecularMvec`), temporal disocclusion/normal/hit-distance responsivity masks (`DLSSD.ResponsivityMask`), and HDR emissive reactive masks for cleaner reflections and less ghosting.
@@ -90,6 +93,8 @@ renders (generated frames not counted):
 | **VCRR v0.3.0**, DLSS Quality, no frame generation | **30 fps++** | not measured yet | not measured yet |
 | **VCRR v0.4.0** (LLVM PGO + submit-ahead), Series X 1440p, DLSS Quality, no frame generation | **35 fps++** | 0.2 ms frame-to-frame delta | -8.5 to -9.0 ms vs baseline |
 | **VCRR v0.5.0**, PS5 Pro preset at 1440p, Ray Reconstruction (Performance), no frame generation | **24.7** | not measured yet | not measured yet |
+| **VCRR v0.6.0**, PS5 Pro preset at 1440p, Ray Reconstruction (Performance), driving through the city, no frame generation | **25.3 to 26.6** | not measured yet | 52 to 55 ms |
+| **VCRR v0.6.0**, the same drive with DLSS Performance and no Ray Reconstruction | **30.2 to 31.9** | not measured yet | 43 to 50 ms |
 
 Run-to-run noise is about 1 fps. Every row ran with the monitor on a laptop port wired to the
 integrated GPU, so each frame was copied across to it, even with the laptop set to dGPU mode; on
