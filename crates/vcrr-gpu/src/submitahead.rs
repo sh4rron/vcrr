@@ -123,6 +123,14 @@ const LATE_US: u64 = 8_000;
 
 static STATS: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
 
+/// [`Drain::Present`]'s part of the waits, over the whole run: where the title stands while the card is behind.
+static PRESENT_WAITED_US: AtomicU64 = AtomicU64::new(0);
+
+/// How long the title has waited at its presents for its own submissions, in all.
+pub(crate) fn present_waited_us() -> u64 {
+    PRESENT_WAITED_US.load(Relaxed)
+}
+
 fn add(i: usize, n: u64) {
     STATS[i].fetch_add(n, Relaxed);
 }
@@ -198,8 +206,12 @@ fn wait_all(why: Drain) {
         line = RAN.wait(line).unwrap_or_else(|e| e.into_inner());
     }
     drop(line);
+    let waited = began.elapsed().as_micros() as u64;
+    if matches!(why, Drain::Present) {
+        PRESENT_WAITED_US.fetch_add(waited, Relaxed);
+    }
     add(DRAINS + 2 * why as usize, 1);
-    add(DRAINS + 2 * why as usize + 1, began.elapsed().as_micros() as u64);
+    add(DRAINS + 2 * why as usize + 1, waited);
 }
 
 fn run(work: Work) {

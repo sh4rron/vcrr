@@ -187,12 +187,25 @@ static VBLANK_HOLD_NS: AtomicU64 = AtomicU64::new(0);
 ///   oscillating scenes stay even while respecting active frame & focus caps.
 /// - `Static`: steady phase-locked interval (`VCRR_FRAME_PACING_FPS` or active cap),
 ///   re-anchoring on late frames to prevent catch-up bursts.
+/// - `Even`: the title held where the card is just not behind it ([`even_interval`]). Without the variable it is
+///   the mode while Intel's swap chain shows generated pictures ([`by_itself`]), else `Cap` is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PacingMode {
     Cap = 0,
     Smooth = 1,
     Static = 2,
+    Even = 3,
+}
+
+/// What [`PACING_MODE`] holds while neither the variable nor a call has chosen a mode.
+const UNCHOSEN: u8 = u8::MAX;
+
+/// The mode where none is chosen. With Intel's frame generation the title runs at the card's limit with nothing
+/// that spaces its frames: the card then lowers its clock for a quarter of a second at a time, and the pictures
+/// come in uneven steps. (NVIDIA's generator paces itself; there the hold gained nothing.)
+fn by_itself(intel_generates: bool) -> PacingMode {
+    if intel_generates { PacingMode::Even } else { PacingMode::Cap }
 }
 
 impl PacingMode {
@@ -200,21 +213,24 @@ impl PacingMode {
         match v {
             1 => Self::Smooth,
             2 => Self::Static,
+            3 => Self::Even,
             _ => Self::Cap,
         }
     }
 }
 
-static PACING_MODE: AtomicU8 = AtomicU8::new(PacingMode::Cap as u8);
+static PACING_MODE: AtomicU8 = AtomicU8::new(UNCHOSEN);
 /// Explicit target interval in microseconds from `VCRR_FRAME_PACING_FPS` (`0` = `auto`).
 static PACING_TARGET_US: AtomicU64 = AtomicU64::new(0);
 static PACING_INIT: std::sync::Once = std::sync::Once::new();
 
-fn parse_pacing_mode(raw: Option<&str>) -> PacingMode {
+fn parse_pacing_mode(raw: Option<&str>) -> Option<PacingMode> {
     match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("smooth") => PacingMode::Smooth,
-        Some("static") => PacingMode::Static,
-        _ => PacingMode::Cap,
+        Some("smooth") => Some(PacingMode::Smooth),
+        Some("static") => Some(PacingMode::Static),
+        Some("even") => Some(PacingMode::Even),
+        Some("cap") => Some(PacingMode::Cap),
+        _ => None,
     }
 }
 
@@ -236,9 +252,9 @@ fn ensure_pacing_initialized() {
     PACING_INIT.call_once(|| {
         let mode = parse_pacing_mode(std::env::var("VCRR_FRAME_PACING").ok().as_deref());
         let target_us = parse_pacing_fps_us(std::env::var("VCRR_FRAME_PACING_FPS").ok().as_deref()).unwrap_or(0);
-        PACING_MODE.store(mode as u8, Ordering::Release);
+        PACING_MODE.store(mode.map_or(UNCHOSEN, |mode| mode as u8), Ordering::Release);
         PACING_TARGET_US.store(target_us, Ordering::Release);
-        if mode != PacingMode::Cap || target_us != 0 {
+        if mode.is_some() || target_us != 0 {
             tracing::info!(
                 ?mode,
                 target_us,
@@ -248,10 +264,13 @@ fn ensure_pacing_initialized() {
     });
 }
 
-/// Returns the active frame pacing mode (`Cap`, `Smooth`, or `Static`).
+/// Returns the active frame pacing mode: the chosen one, else [`by_itself`]'s.
 pub fn pacing_mode() -> PacingMode {
     ensure_pacing_initialized();
-    PacingMode::from_u8(PACING_MODE.load(Ordering::Acquire))
+    match PACING_MODE.load(Ordering::Acquire) {
+        UNCHOSEN => by_itself(crate::xefg::shown_each() > 1),
+        mode => PacingMode::from_u8(mode),
+    }
 }
 
 /// Updates the active frame pacing mode and optional target FPS live at runtime (#72).
@@ -274,7 +293,40 @@ struct PacerState {
     smooth_last: Option<Instant>,
     /// Current EMA-smoothed frame interval in microseconds for `PacingMode::Smooth`.
     smooth_target_us: f64,
+    /// The hold of `PacingMode::Even`.
+    even: Option<Even>,
     generation: u64,
+}
+
+/// `PacingMode::Even`'s hold.
+#[derive(Clone, Copy)]
+struct Even {
+    /// When the next frame may go.
+    due: Instant,
+    /// When the frame before was let go.
+    let_go: Instant,
+    /// The interval held.
+    held: Duration,
+    /// What a frame takes while the card is behind.
+    full: Duration,
+    /// The title's waits at its presents up to now ([`crate::submitahead::present_waited_us`]).
+    waited_us: u64,
+    /// Whether the card was behind in the frame before, and for how many frames in a row it was the same.
+    behind: bool,
+    alike: u32,
+}
+
+/// The interval to hold, `held` so far. While the card is `behind`, the title waiting for it at its presents, the
+/// interval grows; else it shrinks a tenth as fast. So it stays where the card is just not behind: a few percent
+/// under its full rate, at which it keeps its clock. After many frames alike the scene is another one, and the
+/// steps are larger.
+fn even_interval(held: Duration, behind: bool, alike: u32) -> Duration {
+    held.mul_f64(match (behind, alike) {
+        (true, 0..20) => 1.005,
+        (true, _) => 1.015,
+        (false, 0..60) => 0.9995,
+        (false, _) => 0.9975,
+    })
 }
 
 fn pacer_floor(cap: Duration, explicit: Option<Duration>) -> Duration {
@@ -286,6 +338,7 @@ impl PacerState {
         self.static_deadline = None;
         self.smooth_last = None;
         self.smooth_target_us = 0.0;
+        self.even = None;
     }
 
     fn follow(&mut self, generation: u64) {
@@ -363,6 +416,41 @@ impl PacerState {
         sleep
     }
 
+    /// Computes wait duration for `PacingMode::Even` at timestamp `now`, `waited_us` being the title's waits at its
+    /// presents so far. A frame of over 150 ms (a load, a pause) says nothing of the scene and changes nothing.
+    fn pace_even(&mut self, now: Instant, cap: Duration, explicit: Option<Duration>, waited_us: u64) -> Duration {
+        const LOAD: Duration = Duration::from_millis(150);
+        /// A present this long behind its submissions waits for the card, not for a thread to take its turn.
+        const BEHIND_US: u64 = 1_000;
+        /// The most the hold may slow the title down, against a card that is always behind.
+        const MOST: f64 = 1.08;
+        let least = pacer_floor(cap, explicit);
+        let Some(mut even) = self.even else {
+            self.even = Some(Even { due: now + least, let_go: now, held: least, full: least, waited_us, behind: false, alike: 0 });
+            return Duration::ZERO;
+        };
+        let work = now.saturating_duration_since(even.let_go);
+        let behind = waited_us.saturating_sub(even.waited_us) > BEHIND_US;
+        even.waited_us = waited_us;
+        let mut wait = Duration::ZERO;
+        if work <= LOAD {
+            even.alike = if behind == even.behind { even.alike.saturating_add(1) } else { 0 };
+            even.behind = behind;
+            if behind {
+                even.full = even.full.mul_f64(0.9) + work.mul_f64(0.1);
+            }
+            let held = even_interval(even.held, behind, even.alike);
+            even.held = held.min(even.full.mul_f64(MOST).max(even.held.min(held))).max(least);
+            wait = even.due.saturating_duration_since(now);
+        }
+        // More than an interval late is not made up for.
+        let from = if work > LOAD || now > even.due + even.held { now } else { even.due };
+        even.due = from + even.held;
+        even.let_go = now + wait;
+        self.even = Some(even);
+        wait
+    }
+
     /// Runs the active pacer and clamps the wait to `limit` so a blocking wait
     /// never returns `TIMEOUT` after advancing the pacer's deadline, keeping the
     /// internal phase anchor aligned with `now + clamped`.
@@ -377,6 +465,7 @@ impl PacerState {
         let raw = match mode {
             PacingMode::Static => self.pace_static(now, cap, explicit),
             PacingMode::Smooth => self.pace_smooth(now, cap, explicit),
+            PacingMode::Even => self.pace_even(now, cap, explicit, crate::submitahead::present_waited_us()),
             PacingMode::Cap => Duration::ZERO,
         };
         if raw <= limit {
@@ -390,6 +479,9 @@ impl PacerState {
             PacingMode::Smooth => {
                 self.smooth_last = Some(now + clamped);
             }
+            PacingMode::Even => {
+                self.even = self.even.map(|even| Even { due: even.due - (raw - clamped), let_go: now + clamped, ..even });
+            }
             PacingMode::Cap => {}
         }
         clamped
@@ -400,6 +492,7 @@ static PACER: Mutex<PacerState> = Mutex::new(PacerState {
     static_deadline: None,
     smooth_last: None,
     smooth_target_us: 0.0,
+    even: None,
     generation: 0,
 });
 
@@ -1117,12 +1210,13 @@ pub(crate) mod tests {
 
     #[test]
     fn pacing_env_parsers_handle_cap_smooth_static_and_fps() {
-        assert_eq!(parse_pacing_mode(None), PacingMode::Cap);
-        assert_eq!(parse_pacing_mode(Some("")), PacingMode::Cap);
-        assert_eq!(parse_pacing_mode(Some("cap")), PacingMode::Cap);
-        assert_eq!(parse_pacing_mode(Some(" SMOOTH ")), PacingMode::Smooth);
-        assert_eq!(parse_pacing_mode(Some("Static")), PacingMode::Static);
-        assert_eq!(parse_pacing_mode(Some("invalid")), PacingMode::Cap);
+        assert_eq!(parse_pacing_mode(None), None);
+        assert_eq!(parse_pacing_mode(Some("")), None);
+        assert_eq!(parse_pacing_mode(Some("cap")), Some(PacingMode::Cap));
+        assert_eq!(parse_pacing_mode(Some(" SMOOTH ")), Some(PacingMode::Smooth));
+        assert_eq!(parse_pacing_mode(Some("Static")), Some(PacingMode::Static));
+        assert_eq!(parse_pacing_mode(Some("even")), Some(PacingMode::Even));
+        assert_eq!(parse_pacing_mode(Some("invalid")), None);
 
         assert_eq!(parse_pacing_fps_us(None), None);
         assert_eq!(parse_pacing_fps_us(Some("auto")), None);
@@ -1132,6 +1226,87 @@ pub(crate) mod tests {
         assert_eq!(parse_pacing_fps_us(Some("40")), Some(25_000));
         assert_eq!(parse_pacing_fps_us(Some("59.94")), Some(16_683));
         assert_eq!(parse_pacing_fps_us(Some("60")), Some(16_667));
+    }
+
+    #[test]
+    fn frames_are_held_even_by_themselves_only_with_intels_pictures() {
+        assert_eq!(by_itself(true), PacingMode::Even);
+        assert_eq!(by_itself(false), PacingMode::Cap);
+        for mode in [PacingMode::Cap, PacingMode::Smooth, PacingMode::Static, PacingMode::Even] {
+            assert_eq!(PacingMode::from_u8(mode as u8), mode);
+            assert_ne!(mode as u8, UNCHOSEN);
+        }
+    }
+
+    /// A title that runs one frame ahead of a card: its present waits while the card still has more than that to do.
+    struct Card {
+        now: Instant,
+        free: Instant,
+        waited_us: u64,
+        pacer: PacerState,
+    }
+
+    impl Card {
+        fn new() -> Self {
+            let now = Instant::now();
+            Self { now, free: now, waited_us: 0, pacer: PacerState::default() }
+        }
+
+        /// `frames` of `title` on the processor and `card` on the card, each present waiting `own_us` besides: the
+        /// interval held at the end, and a frame's wait at the present and its time.
+        fn run(&mut self, frames: u32, title: Duration, card: Duration, own_us: u64) -> (Duration, Duration, Duration) {
+            let (from, mut waits) = (self.now, Duration::ZERO);
+            for _ in 0..frames {
+                self.now += self.pacer.pace_even(self.now, Duration::from_millis(16), None, self.waited_us);
+                self.now += title;
+                let wait = self.free.saturating_duration_since(self.now);
+                self.now += wait;
+                self.waited_us += wait.as_micros() as u64 + own_us;
+                waits += wait;
+                self.free = self.free.max(self.now) + card;
+            }
+            (self.pacer.even.unwrap().held, waits / frames, (self.now - from) / frames)
+        }
+    }
+
+    #[test]
+    fn the_even_hold_settles_where_the_card_is_just_not_behind() {
+        let ms = |n: f64| Duration::from_secs_f64(n / 1000.0);
+        let mut pc = Card::new();
+        pc.run(400, ms(30.0), ms(44.0), 0);
+        let (held, waits, frame) = pc.run(2_000, ms(30.0), ms(44.0), 0);
+        assert!(held > ms(43.0) && held < ms(46.5), "{held:?}");
+        // Not held it would wait 14 ms at each present, for the same 44 ms a frame.
+        assert!(waits < ms(6.0), "{waits:?}");
+        assert!(frame < ms(44.5), "{frame:?}");
+        // A heavier scene and a lighter one, within some seconds.
+        let (held, _, _) = pc.run(150, ms(30.0), ms(60.0), 0);
+        assert!(held > ms(58.0) && held < ms(65.0), "{held:?}");
+        pc.run(200, ms(30.0), ms(40.0), 0);
+        let (_, _, frame) = pc.run(1_000, ms(30.0), ms(40.0), 0);
+        assert!(frame < ms(41.5), "{frame:?}");
+    }
+
+    #[test]
+    fn the_even_hold_leaves_a_title_alone_that_the_card_does_not_hold_up() {
+        let ms = |n: f64| Duration::from_secs_f64(n / 1000.0);
+        // The processor is the limit: nothing held.
+        let (_, _, frame) = Card::new().run(1_000, ms(40.0), ms(20.0), 0);
+        assert!(frame < ms(40.1), "{frame:?}");
+        // A present that always waits 3 ms, whatever the rate: the hold stops at a few percent.
+        let mut pc = Card::new();
+        pc.run(400, ms(40.0), ms(20.0), 3_000);
+        let (_, _, frame) = pc.run(1_000, ms(40.0), ms(20.0), 3_000);
+        assert!(frame < ms(44.0), "{frame:?}");
+        // The player's own limit stays the least, and a load changes nothing.
+        let mut pacer = PacerState::default();
+        let t0 = Instant::now();
+        let limit = ms(60.0);
+        assert_eq!(pacer.pace_even(t0, limit, None, 0), Duration::ZERO);
+        assert_eq!(pacer.pace_even(t0 + ms(45.0), limit, None, 0), ms(15.0));
+        assert_eq!(pacer.pace_even(t0 + ms(460.0), limit, None, 400_000), Duration::ZERO);
+        assert_eq!(pacer.even.unwrap().held, limit);
+        assert_eq!(pacer.pace_even(t0 + ms(480.0), limit, None, 400_000), ms(40.0));
     }
 
     #[test]
