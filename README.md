@@ -227,7 +227,7 @@ VCRR stands on the work of these projects and the people behind them. Thank you.
 - **CNF's original `larp`** (`GPL-3.0-or-later`): the compatibility layer everything here started from.
 - **[LarpCity](https://github.com/larpcity/larp)** and its contributors (`GPL-3.0-or-later`): the direct source base of VCRR.
 - **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors (`GPL-3.0-or-later`).
-- **[Darner](https://github.com/tyr0nsur/Darner)** and contributors (`GPL-3.0-or-later`): DualSense, button prompts, `nv-profile`, HDR10 and more.
+- **[Darner](https://github.com/tyr0nsur/Darner)** and contributors (`GPL-3.0-or-later`): DualSense, button prompts, `nv-profile`, HDR10, guards against three crashes of the title, and more.
 - **[VODKA](https://github.com/skuza-oss/vodka)** by skuza and contributors (`GPL-3.0-or-later`): a fellow fork whose performance work showed the way.
 - **BEER** (`GPL-3.0-or-later`): newer shader optimiser passes and shadow rules (its own and those of the projects it credits), Ray Reconstruction guide pipeline research, size-segregated texture pool ideas, and heat-haze shader stripping reference.
 - **SFL-Larp** by skodar (`GPL-3.0`): Streamline frame generation pacing insights.
