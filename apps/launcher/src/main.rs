@@ -1209,7 +1209,7 @@ fn prepare_start(handle: AppHandle, app: State<'_, Arc<App>>) -> Res<()> {
         let _ = std::fs::write(app.log_path("prepare"), app.scrub(&tail));
         let _ = handle.emit(
             "prepare",
-            json!({ "state": if done { "done" } else { "stopped" }, "error": error, "details": details, "minutes": tracker.elapsed_s() / 60, "prepared": app.prepared() }),
+            json!({ "state": if done { "done" } else { "stopped" }, "error": error, "details": details, "minutes": tracker.elapsed_s() / 60, "first": tracker.first(), "prepared": app.prepared() }),
         );
     });
     Ok(())

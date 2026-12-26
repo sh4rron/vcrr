@@ -50,7 +50,7 @@ after numbers.
 **v0.6.0: more frames with the same graphics, and a first start in minutes instead of hours.** On an RTX 4060 Laptop (8 GB) the PS5 Pro preset drives through the city at 1440p at 25 to 27 fps with Ray Reconstruction and 30 to 32 without it, no frame generation in either. Highlights across v0.4.0 to v0.6.0:
 
 - **Faster shaders and frames (v0.6.0):** the heaviest programs read their data in fewer steps, the recording threads take their work in a better order, and streaming on 8 GB cards goes round in circles far less when you stand or walk in the city.
-- **A much shorter first start (v0.6.0):** about 7,500 pipelines are made before you play instead of about 99,000. The rest is made in the background.
+- **A much shorter first start (v0.6.0):** about 10,000 pipelines are made before you play instead of about 99,000. The rest is made in the background.
 - **Ray Reconstruction on or off as its own pick (v0.6.0):** a row on the Launcher's Home page, with the measured cost in fps beside it.
 - **Ray Reconstruction rebuilt (v0.5.0):** the game's own reflection filters are switched off and Ray Reconstruction gets a real reflection ray for every pixel, with guides for water, glass, motion and hit distance.
 - **VRAM creep & heap reclamation overhaul (v0.5.0):** upgraded texture allocation to 5 size-segregated D3D12MA pools (tiny 4 KiB, medium, large, xlarge, RT/DS), enabled texture-heap compaction for all GPUs under 20 GB (including 12 GB and 16 GB cards), extended the WDDM spill guard to 4-16 GB GPUs with proactive trimming before WDDM spills or Streamline `out of VRAM` (code 39) warnings, and immediately release the idle DLSS SR instance when Ray Reconstruction activates (~150-300 MB saved).

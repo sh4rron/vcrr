@@ -430,7 +430,7 @@ listen('prepare', p => {
   if (p.state === 'done') {
     ring(1, icon('i-check', 'ic xl'));
     $('prep-title').textContent = t('g.done');
-    $('prep-sub').textContent = t('g.done.s');
+    $('prep-sub').textContent = t(p.first ? 'g.done.first' : 'g.done.s');
     $('prep-start').textContent = t(S.prepFrom === 'setup' ? 'cont' : 'play');
     $('prep-start').classList.remove('hidden');
     $('prep-start').onclick = () => { $('prep-start').onclick = null; rebindPrepStart(); if (S.prepFrom === 'setup') finishSetup(); else { showMain('home'); doPlay(); } };

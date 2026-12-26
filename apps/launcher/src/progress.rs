@@ -26,6 +26,8 @@ pub struct Tracker {
     phase: &'static str,
     pipelines: Option<u64>,
     left: Option<u64>,
+    /// How many the list of earlier runs named.
+    listed: Option<u64>,
     /// The largest share shown: the title queues more while the run goes on, the bar never goes back.
     share: f64,
     started: Instant,
@@ -36,7 +38,7 @@ pub struct Tracker {
 
 impl Tracker {
     pub fn new(last_seconds: Option<u64>) -> Tracker {
-        Tracker { phase: "starting", pipelines: None, left: None, share: 0.0, started: Instant::now(), building_since: None, last: last_seconds.filter(|&s| s >= 10) }
+        Tracker { phase: "starting", pipelines: None, left: None, listed: None, share: 0.0, started: Instant::now(), building_since: None, last: last_seconds.filter(|&s| s >= 10) }
     }
 
     /// Takes one printed line; true when it changed the progress.
@@ -67,6 +69,7 @@ impl Tracker {
             self.building_since = Some(Instant::now());
         }
         self.phase = phase;
+        self.listed = self.listed.or(count);
         self.pipelines = count.or(self.pipelines);
         true
     }
@@ -88,6 +91,12 @@ impl Tracker {
 
     pub fn done(&self) -> bool {
         self.phase == "done"
+    }
+
+    /// Whether no earlier run named its pipelines: the title creates its second batch only when
+    /// its world loads, so the first loading screen makes those.
+    pub fn first(&self) -> bool {
+        self.listed == Some(0)
     }
 
     pub fn elapsed_s(&self) -> u64 {
@@ -128,6 +137,7 @@ mod tests {
         assert!(!t.line(QUEUED));
         assert!(t.line("INFO vcrr_gpu::pipeline::make: pipelines: preload done, leaving made=84466 blobs_not_written=0"));
         assert!(t.done());
+        assert!(!t.first(), "earlier runs named the whole set");
         assert_eq!(t.progress().fraction, Some(1.0));
     }
 
@@ -141,6 +151,7 @@ mod tests {
         let mut t = Tracker::new(Some(240));
         assert!(!t.line(&report(5)), "counts only once the queue is known");
         assert!(t.line(&QUEUED.replace("83808", "0")));
+        assert!(t.first(), "the first loading screen makes the second batch");
         assert!(t.line(&report(2000)));
         assert!(t.line(&report(1000)));
         let p = t.progress();

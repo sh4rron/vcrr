@@ -94,7 +94,7 @@ STRINGS.id = {
 
   'g.t': 'Siapkan grafis',
   'g.s': 'VCRR membangun program grafis game sekali saja sebelum kamu main, supaya game tidak patah-patah saat membangunnya.',
-  'g.n': 'Pertama kali butuh sekitar 10 menit di prosesor cepat, lebih lama di prosesor yang lebih lambat. Berikutnya hanya diulang setelah update atau driver baru.',
+  'g.n': 'Pertama kali butuh sekitar 20 menit di prosesor cepat, lebih lama di prosesor yang lebih lambat. Berikutnya hanya diulang setelah update atau driver baru.',
   'g.start': 'Mulai persiapan',
   'g.later': 'Lewati dulu',
   'g.pause': 'Jeda',
@@ -106,6 +106,7 @@ STRINGS.id = {
   'g.saving': 'Menyimpan',
   'g.done': 'Grafis sudah siap',
   'g.done.s': 'Semua sudah dibangun dan disimpan. Selamat bermain.',
+  'g.done.first': 'Sisanya dibangun game di layar loading pertama. Penghitung di atas menunjukkan berapa yang tersisa. Start berikutnya cepat.',
   'g.ready': 'Grafis sudah siap',
   'g.ready.s': 'Tidak ada yang perlu disiapkan sekarang.',
   'g.stopped': 'Persiapan dijeda',
