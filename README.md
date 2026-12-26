@@ -92,9 +92,9 @@ renders (generated frames not counted):
 | **VCRR v0.2.1**, DLSS Quality, no frame generation | **28.8 to 29.3** | **27.0 to 27.3 fps** | **42.6 to 44.8 ms** |
 | **VCRR v0.3.0**, DLSS Quality, no frame generation | **30 fps++** | not measured yet | not measured yet |
 | **VCRR v0.4.0** (LLVM PGO + submit-ahead), Series X 1440p, DLSS Quality, no frame generation | **35 fps++** | 0.2 ms frame-to-frame delta | -8.5 to -9.0 ms vs baseline |
-| **VCRR v0.5.0**, PS5 Pro preset at 1440p, Ray Reconstruction (Performance), no frame generation | **24.7** | not measured yet | not measured yet |
-| **VCRR v0.6.0**, PS5 Pro preset at 1440p, Ray Reconstruction (Performance), driving through the city, no frame generation | **25.3 to 26.6** | not measured yet | 52 to 55 ms |
-| **VCRR v0.6.0**, the same drive with DLSS Performance and no Ray Reconstruction | **30.2 to 31.9** | not measured yet | 43 to 50 ms |
+| **VCRR v0.5.0**, PS5 Pro preset at 1440p, Ray Reconstruction (Performance), no frame generation | **27.9fps to 29.9fps** | not measured yet | not measured yet |
+| **VCRR v0.6.0**, PS5 Pro preset at 1440p, Ray Reconstruction (Performance), driving through the city, no frame generation (v0.5.1 on the same drive: 22.9 to 23.0) | **25.3 to 26.6** | not measured yet | 52 to 55 ms |
+| **VCRR v0.6.0**, the same drive with DLSS Performance and no Ray Reconstruction (v0.5.1: 26.9 to 28.6) | **30.2 to 31.9** | not measured yet | 43 to 50 ms |
 
 Run-to-run noise is about 1 fps. Every row ran with the monitor on a laptop port wired to the
 integrated GPU, so each frame was copied across to it, even with the laptop set to dGPU mode; on
