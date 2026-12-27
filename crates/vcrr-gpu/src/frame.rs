@@ -324,8 +324,8 @@ fn even_interval(held: Duration, behind: bool, alike: u32) -> Duration {
     held.mul_f64(match (behind, alike) {
         (true, 0..20) => 1.005,
         (true, _) => 1.015,
-        (false, 0..60) => 0.9995,
-        (false, _) => 0.9975,
+        (false, 0..30) => 0.9995,
+        (false, _) => 0.996,
     })
 }
 
@@ -423,7 +423,7 @@ impl PacerState {
         /// A present this long behind its submissions waits for the card, not for a thread to take its turn.
         const BEHIND_US: u64 = 1_000;
         /// The most the hold may slow the title down, against a card that is always behind.
-        const MOST: f64 = 1.08;
+        const MOST: f64 = 1.04;
         let least = pacer_floor(cap, explicit);
         let Some(mut even) = self.even else {
             self.even = Some(Even { due: now + least, let_go: now, held: least, full: least, waited_us, behind: false, alike: 0 });
@@ -1297,7 +1297,7 @@ pub(crate) mod tests {
         let mut pc = Card::new();
         pc.run(400, ms(40.0), ms(20.0), 3_000);
         let (_, _, frame) = pc.run(1_000, ms(40.0), ms(20.0), 3_000);
-        assert!(frame < ms(44.0), "{frame:?}");
+        assert!(frame < ms(42.0), "{frame:?}");
         // The player's own limit stays the least, and a load changes nothing.
         let mut pacer = PacerState::default();
         let t0 = Instant::now();
@@ -1307,6 +1307,15 @@ pub(crate) mod tests {
         assert_eq!(pacer.pace_even(t0 + ms(460.0), limit, None, 400_000), Duration::ZERO);
         assert_eq!(pacer.even.unwrap().held, limit);
         assert_eq!(pacer.pace_even(t0 + ms(480.0), limit, None, 400_000), ms(40.0));
+    }
+
+    #[test]
+    fn even_interval_steps_down_faster_after_thirty_calm_frames() {
+        let ms = |n: f64| Duration::from_secs_f64(n / 1000.0);
+        let calm = even_interval(ms(50.0), false, 10);
+        let recovering = even_interval(ms(50.0), false, 30);
+        assert!(recovering < calm, "recovering {recovering:?} should shrink faster than equilibrium {calm:?}");
+        assert!(ms(50.0) - recovering > ms(0.15), "recovering {recovering:?}");
     }
 
     #[test]
