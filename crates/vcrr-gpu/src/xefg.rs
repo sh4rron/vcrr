@@ -17,10 +17,11 @@
 //! While Intel's XeSS swap chain presents, FSR/DLSS frame generation
 //! ([`crate::dlssfg`]) and AMD's swap chain ([`crate::fsrfg`]) stay off: one generator.
 
+use std::any::Any;
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_STATES, D3D12_VIEWPORT, ID3D12CommandQueue, ID3D12Device, ID3D12GraphicsCommandList, ID3D12Resource};
@@ -334,6 +335,8 @@ unsafe extern "C" fn log(message: *const c_char, level: u32, _: *mut c_void) {
     }
 }
 
+type KeptCopy = Arc<dyn Any + Send + Sync>;
+
 /// The running context: XeSS FG's and XeLL's, the present id both carry, the flags it was made with.
 struct Running {
     fg: Handle,
@@ -579,11 +582,9 @@ const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1
 /// Without inputs (no dispatch of the layer's upscaler this frame) generation pauses, and so it does for a frame that
 /// was not tagged at all ([`before_present`]).
 ///
-/// Returns the depth and motion vector copies tagged: the caller holds them on the list until it has run. Intel's
-/// swap chain records its reads of them into `list` (valid only now), and the copies' other holders (the layer's
-/// slot, the title's list that wrote them) may let go of them before this list runs: a new pair is made when the
-/// title's textures change size, and the title's list is reset once it has landed, while this one may still wait
-/// on the card. Without this hold the card could read freed memory.
+/// Returns the depth and motion vector copies holder: the caller holds it on the list until it has run so
+/// `crate::dlssfg`'s pool does not reuse or overwrite the copy pair while Intel's recorded copy commands are still
+/// queued on the card.
 #[must_use]
 pub(crate) fn tag(
     list: &ID3D12GraphicsCommandList,
@@ -591,7 +592,7 @@ pub(crate) fn tag(
     hudless_state: D3D12_RESOURCE_STATES,
     size: [u32; 2],
     bars: Option<D3D12_VIEWPORT>,
-) -> Option<[ID3D12Resource; 2]> {
+) -> Option<KeptCopy> {
     let mut running = held();
     let r = running.as_mut()?;
     let api = api()?;
@@ -616,6 +617,7 @@ pub(crate) fn tag(
             tracing::warn!(made = r.flags, frame = want, "XeSS frame generation: the frame's motion vectors or depth are of another kind; presented as they are (said once)");
         }
         set_enabled(api, r, false);
+        crate::host::retire(input.keep);
         return None;
     }
     let tag = |kind: u32, res: &ID3D12Resource, (base, size): ([u32; 2], [u32; 2]), state: D3D12_RESOURCE_STATES| ResourceData {
@@ -637,13 +639,13 @@ pub(crate) fn tag(
         frame_render_time: 0.0,
     };
     let raw = list.as_raw();
-    let (inputs, picture) = (([0, 0], input.vectors_size), picture_area(bars, size));
-    // SAFETY: a live context and an open list; the resources live until the list has run (the frame's copies are
-    // kept by the next frame's dispatch only after this present).
+    let (depth_area, mv_area) = input_areas(input.render, input.vectors_size);
+    let picture = picture_area(bars, size);
+    // SAFETY: a live context and an open list; `input.keep` holds the `Arc<InputCopies>` on `list` until it finishes.
     let code = unsafe {
-        let mut code = (api.tag_resource)(r.fg, raw, id, &tag(RES_DEPTH, &input.depth, inputs, rest));
+        let mut code = (api.tag_resource)(r.fg, raw, id, &tag(RES_DEPTH, &input.depth, depth_area, rest));
         if code == SUCCESS {
-            code = (api.tag_resource)(r.fg, raw, id, &tag(RES_MOTION_VECTOR, &input.vectors, inputs, rest));
+            code = (api.tag_resource)(r.fg, raw, id, &tag(RES_MOTION_VECTOR, &input.vectors, mv_area, rest));
         }
         if code == SUCCESS {
             code = (api.tag_resource)(r.fg, raw, id, &tag(RES_HUDLESS_COLOR, hudless, picture, hudless_state));
@@ -664,11 +666,16 @@ pub(crate) fn tag(
         }
         set_enabled(api, r, false);
         // Some may have been tagged (recorded into the list) before the failure.
-        return Some([input.depth, input.vectors]);
+        return Some(input.keep);
     }
     r.tagged = true;
     set_enabled(api, r, true);
-    Some([input.depth, input.vectors])
+    Some(input.keep)
+}
+
+/// Depth stays at render resolution even when motion vectors are provided at output resolution.
+fn input_areas(render: [u32; 2], vectors_size: [u32; 2]) -> (([u32; 2], [u32; 2]), ([u32; 2], [u32; 2])) {
+    (([0, 0], render), ([0, 0], vectors_size))
 }
 
 /// The part of a back buffer of `size` that the picture takes inside its bars: its corner and its size.
@@ -769,6 +776,14 @@ mod tests {
     #[test]
     fn the_settings_multiplier_stays_within_intels() {
         assert_eq!([0, 1, 2, 3, 5].map(super::multiplier), [2, 2, 3, 4, 4]);
+    }
+
+    #[test]
+    fn depth_area_uses_render_size_independently_of_motion_vectors() {
+        assert_eq!(
+            super::input_areas([1280, 720], [2560, 1440]),
+            (([0, 0], [1280, 720]), ([0, 0], [2560, 1440]))
+        );
     }
 
     /// 1080p on a 2560x1600 screen (bars above and below) and on a 3440x1440 one (at the sides): only the picture is
