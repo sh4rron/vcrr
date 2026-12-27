@@ -387,11 +387,11 @@ pub(crate) fn fix_bound_split_render_res() -> bool {
 }
 
 /// Wait on the copy queue only up to the copies a submission names, and carry
-/// copy waits transitively across inter-queue fences (`VCRR_PRECISE_COPY_WAIT`, default OFF).
+/// copy waits transitively across inter-queue fences (`VCRR_PRECISE_COPY_WAIT`, default ON).
 #[inline]
 pub(crate) fn precise_copy_wait() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    env_bool_default_off(
+    env_bool_default_on(
         &ON,
         PRECISE_COPY_WAIT,
         "a host queue waits for the copy queue only up to the copies it names",
@@ -399,11 +399,11 @@ pub(crate) fn precise_copy_wait() -> bool {
 }
 
 /// Spin-poll the memory value a queue stands at for up to 250 us before
-/// falling back to 100 us sleeps (`VCRR_FAST_VALUE_WATCH`, default OFF).
+/// falling back to 100 us sleeps (`VCRR_FAST_VALUE_WATCH`, default ON).
 #[inline]
 pub(crate) fn fast_value_watch() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    env_bool_default_off(
+    env_bool_default_on(
         &ON,
         FAST_VALUE_WATCH,
         "spin-poll the memory value a queue stands at before sleeping",
@@ -489,12 +489,6 @@ mod tests {
         for on in ["1", " 1 ", "on", "ON", "true", "YES"] {
             assert!(flag_on_default_off(Some(OsStr::new(on))), "{on:?}");
         }
-        if std::env::var_os(super::PRECISE_COPY_WAIT).is_none() {
-            assert!(!super::precise_copy_wait());
-        }
-        if std::env::var_os(super::FAST_VALUE_WATCH).is_none() {
-            assert!(!super::fast_value_watch());
-        }
         if std::env::var_os(super::INLINE_GFX_PIECES).is_none() {
             assert!(!super::inline_gfx_pieces());
         }
@@ -531,7 +525,18 @@ mod tests {
         if std::env::var_os(super::PLANE_MAIN_HEAP).is_none() {
             assert!(super::plane_main_heap());
         }
+        if std::env::var_os(super::PRECISE_COPY_WAIT).is_none() {
+            assert!(super::precise_copy_wait());
+        }
+        if std::env::var_os(super::FAST_VALUE_WATCH).is_none() {
+            assert!(super::fast_value_watch());
+        }
+        if std::env::var_os("VCRR_ECL_COALESCE").is_none() {
+            assert!(super::ecl_coalesce());
+        }
         super::with_forced(super::PLANE_MAIN_HEAP, false, || assert!(!super::plane_main_heap()));
+        super::with_forced(super::PRECISE_COPY_WAIT, false, || assert!(!super::precise_copy_wait()));
+        super::with_forced(super::FAST_VALUE_WATCH, false, || assert!(!super::fast_value_watch()));
     }
 
     /// Submit ahead is on unless the switch turns it off.
@@ -558,7 +563,7 @@ mod tests {
 #[inline]
 pub(crate) fn ecl_coalesce() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    env_bool_default_off(&ON, "VCRR_ECL_COALESCE", "append independent DIRECT preludes in place")
+    env_bool_default_on(&ON, "VCRR_ECL_COALESCE", "append independent DIRECT preludes in place")
 }
 
 #[inline]
