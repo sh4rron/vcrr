@@ -13187,11 +13187,51 @@ impl Host {
             vec![0; heaps.len()]
         } else {
             self.settle(submitted, WHY_POOL);
-            crate::descriptor::remake_placed_in(&slots, &heaps)
+            let let_go = crate::descriptor::remake_placed_in(&slots, &heaps);
+            bury(FINISHED.load(Ordering::Acquire));
+            let_go
         };
         // The kept views of the lists show its textures too.
         crate::descriptor::stage::sweep_whole();
         crate::poolheap::replaced_looked(now, &heaps, &let_go);
+    }
+
+    /// Reclaims replaced alias-pool heaps and retired old-preset resources
+    /// synchronously when the title replaces its alias-pool reservation (e.g.
+    /// switching upscaler presets), before the next layout allocates a new
+    /// heap. Without this, stepping up from a lighter preset (768 MB) to a
+    /// heavier preset (832+ MB) allocates a second heap while the old 1+ GB
+    /// pool and NGX feature are still resident, exceeding 8 GB VRAM budgets
+    /// and causing WDDM to evict working targets permanently.
+    #[inline(never)]
+    pub(crate) fn reclaim_replaced_pools_now() {
+        if !crate::poolheap::has_layouts_or_replaced() {
+            return;
+        }
+        let Some(host) = host_if_initialized() else {
+            return;
+        };
+        crate::rrraw::clear();
+        crate::rrwater::clear();
+        crate::rrglass::clear();
+        crate::rrguides::clear();
+        crate::rrhit::invalidate();
+        if crate::submitahead::on() {
+            crate::submitahead::drain(crate::submitahead::Drain::Other);
+        }
+        let mut submitted = host.submitted.lock().unwrap_or_else(|e| e.into_inner());
+        host.settle(&mut submitted, WHY_POOL);
+        let flush_retired = || {
+            bury(FINISHED.load(Ordering::Acquire));
+            if let Some(reaper) = completion_reaper() {
+                reaper.flush_ready(std::time::Duration::from_millis(500));
+            }
+        };
+        flush_retired();
+        let now = COARSE_MS.load(Ordering::Relaxed);
+        host.let_replaced_pools_go(&mut submitted, now);
+        flush_retired();
+        crate::poolheap::reclaim_replaced_now();
     }
 
     /// [`Host::let_replaced_pools_go`] at time `now`, as a submission then

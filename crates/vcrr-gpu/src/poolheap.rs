@@ -460,6 +460,26 @@ pub(crate) fn replaced_due(now: u64) -> Option<Vec<usize>> {
     (!heaps.is_empty()).then_some(heaps)
 }
 
+/// Whether any alias-pool layout is active or waiting in `replaced`.
+pub(crate) fn has_layouts_or_replaced() -> bool {
+    OLDEST.load(Relaxed) != u64::MAX || DUE.load(Relaxed) != u64::MAX
+}
+
+/// Drops any replaced layouts whose heaps no resource holds any longer.
+/// Called right after settling and sweeping descriptor slots on a pool
+/// replacement so the old alias pool's VRAM is freed before the next layout
+/// allocates.
+pub(crate) fn reclaim_replaced_now() {
+    let ended = {
+        let mut g = state();
+        let Some(s) = g.as_mut() else { return };
+        let ended = s.ended(left);
+        s.publish();
+        ended
+    };
+    ended.into_iter().for_each(Ended::say);
+}
+
 /// The slots that showed resources in `heaps` ([`replaced_due`]'s at `now`)
 /// were looked for, and as many as `slots` has for each let go of them. A
 /// layout's heaps are let go here with the last resource in them, or after
@@ -604,6 +624,15 @@ mod replaced_tests {
         assert_eq!(pick_spare(std::iter::empty::<(bool, usize, u64)>().collect::<Vec<_>>().into_iter(), 1), None);
     }
 
+    #[test]
+    fn spare_chunk_count_matches_remaining_layout_tiles() {
+        assert_eq!(needed_chunks(100, 100), 0);
+        assert_eq!(needed_chunks(80, 100), 0);
+        assert_eq!(needed_chunks(101, 100), 1);
+        assert_eq!(needed_chunks(100 + CHUNK_TILES, 100), 1);
+        assert_eq!(needed_chunks(100 + CHUNK_TILES + 1, 100), 2);
+    }
+
     /// What goes on holding a heap is looked for a number of times, ever
     /// further apart, and the layout is then let go with it; a look for
     /// another layout's slots does not count.
@@ -678,13 +707,15 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<Where> {
         // title freed, are replaced: a submission has their heaps let go.
         let live = crate::regions::pool_ranges();
         s.replace(placement, &live);
+        let ended = s.ended(left);
         s.publish();
+        ended.into_iter().for_each(Ended::say);
         s.refused.retain(|r| r.2 == placement && live.contains(&(r.0, r.1)));
         if s.refused.contains(&(range.0, range.1, placement)) {
             return None;
         }
         let (members, replaced) = (&s.members, &mut s.replaced);
-        match lay_out(members, range, placement, |bytes| take_spare(replaced, bytes)) {
+        match lay_out(members, range, placement, |bytes, all_tiles| take_spare(replaced, bytes, all_tiles)) {
             Ok(layout) => {
                 s.layouts.push(layout);
                 s.publish();
@@ -730,7 +761,7 @@ fn chunk(first: &ID3D12Heap, n: usize) -> Option<ID3D12Heap> {
     let mut heap: Option<ID3D12Heap> = None;
     // SAFETY: plain creation.
     let made = unsafe { host.device.CreateHeap(&desc, &mut heap) };
-    let key = windows::core::GUID { data1: CHUNK.data1 + n as u32, ..CHUNK };
+    let key = chunk_key(n);
     // SAFETY: a plain call on live objects; the first heap takes a reference of its own.
     let held = made.and_then(|()| heap.as_ref().map_or(Ok(()), |heap| unsafe { first.SetPrivateDataInterface(&key, heap) }));
     if let Err(e) = held {
@@ -749,6 +780,32 @@ fn chunk(first: &ID3D12Heap, n: usize) -> Option<ID3D12Heap> {
 /// it has the first number `n` higher.
 // {2F6A91C0-7D35-4B8E-A1D4-60C9E85B3F17}
 const CHUNK: windows::core::GUID = windows::core::GUID::from_u128(0x2f6a91c0_7d35_4b8e_a1d4_60c9e85b3f17);
+
+fn chunk_key(n: usize) -> windows::core::GUID {
+    windows::core::GUID { data1: CHUNK.data1 + n as u32, ..CHUNK }
+}
+
+/// How many chunk heaps of [`CHUNK_TILES`] tiles a tiled layout with `all_tiles`
+/// total tiles can use past a first heap holding `first_tiles` tiles.
+fn needed_chunks(all_tiles: u32, first_tiles: u32) -> usize {
+    all_tiles.saturating_sub(first_tiles).div_ceil(CHUNK_TILES) as usize
+}
+
+/// Releases the private-data reference `first` holds on excess chunks beyond
+/// `keep` and retires those chunks once the GPU is done with them, so stepping
+/// down from a heavier upscaler preset does not keep unused chunk heaps pinned.
+fn trim_chunks(first: &ID3D12Heap, chunks: &mut Vec<ID3D12Heap>, keep: usize) {
+    if chunks.len() <= keep {
+        return;
+    }
+    let dropped: Vec<ID3D12Heap> = chunks.drain(keep..).collect();
+    for n in keep..(keep + dropped.len()) {
+        let key = chunk_key(n);
+        // SAFETY: clears the private-data interface reference attached by `chunk()`.
+        let _ = unsafe { first.SetPrivateDataInterface(&key, None) };
+    }
+    crate::host::retire(dropped);
+}
 
 fn tiled_size(host: &crate::host::Host, desc: &D3D12_RESOURCE_DESC) -> Option<u64> {
     let desc = reserved_desc(desc);
@@ -1288,12 +1345,15 @@ fn pick_spare(replaced: impl DoubleEndedIterator<Item = (bool, usize, u64)> + Ex
 /// freed. The title is done with the old layout (it freed the reservation),
 /// so its memory can be the new one's; what still shows an old texture
 /// keeps an object with tiles, not memory.
-fn take_spare(replaced: &mut Vec<Replaced>, needed: u64) -> Option<(ID3D12Heap, Vec<ID3D12Heap>)> {
+fn take_spare(replaced: &mut Vec<Replaced>, needed: u64, all_tiles: u32) -> Option<(ID3D12Heap, Vec<ID3D12Heap>)> {
     // SAFETY: plain queries of live heaps.
     let bytes = |r: &Replaced| r.heaps.first().map_or(0, |heap| unsafe { heap.GetDesc() }.SizeInBytes);
     let at = pick_spare(replaced.iter().map(|r| (r.tiled, r.heaps.len(), bytes(r))).collect::<Vec<_>>().into_iter(), needed)?;
-    let Replaced { mut heaps, chunks, .. } = replaced.remove(at);
+    let Replaced { mut heaps, mut chunks, .. } = replaced.remove(at);
     let heap = heaps.pop()?;
+    // SAFETY: plain query of a live heap.
+    let first_tiles = u32::try_from(unsafe { heap.GetDesc() }.SizeInBytes / PAGE as u64).unwrap_or(u32::MAX);
+    trim_chunks(&heap, &mut chunks, needed_chunks(all_tiles, first_tiles));
     let all = std::iter::once(&heap).chain(&chunks).cloned().collect();
     WIPES.lock().unwrap_or_else(|e| e.into_inner()).push(Wipe(all));
     MAPPINGS_DUE.store(true, Release);
@@ -1304,7 +1364,7 @@ fn lay_out(
     members: &BTreeMap<usize, Member>,
     range: (usize, usize),
     placement: u64,
-    spare: impl FnOnce(u64) -> Option<(ID3D12Heap, Vec<ID3D12Heap>)>,
+    spare: impl FnOnce(u64, u32) -> Option<(ID3D12Heap, Vec<ID3D12Heap>)>,
 ) -> Result<Layout, Why> {
     let host = crate::host::host().ok_or(Why::NoHeap)?;
     let pages = crate::regions::pool_pages(range.0, range.1).ok_or(Why::Busy)?;
@@ -1521,7 +1581,7 @@ fn lay_out(
         if tiled {
             slots = Slots::new((top / PAGE as u64) as u32, all_tiles);
         }
-        if let Some((heap, more)) = spare.take().and_then(|spare| spare(top)) {
+        if let Some((heap, more)) = spare.take().and_then(|spare| spare(top, all_tiles)) {
             again = true;
             chunks.heaps = more;
             // SAFETY: a plain query of a live heap.
