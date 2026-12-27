@@ -439,6 +439,12 @@ pub(crate) fn note_rays(rays: usize) {
     *RAYS.lock().unwrap_or_else(|e| e.into_inner()) = copy;
 }
 
+/// Drops the noted opaque ray texture at a frame reset so an old alias-pool
+/// texture is neither reused at the new render size nor kept pinning its heap.
+pub(crate) fn clear() {
+    *RAYS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// A live GPU buffer range bound as a raw `ByteAddressBuffer` SRV (`t` slot).
 #[derive(Clone)]
 pub(crate) struct BufferSlice {

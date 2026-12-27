@@ -330,6 +330,16 @@ unsafe impl Send for Heaps {}
 static HEAP_LIST: Mutex<Heaps> = Mutex::new(Heaps(Vec::new()));
 static NEXT_HEAP: AtomicUsize = AtomicUsize::new(0);
 
+/// Retires the guide state at a frame reset so old-resolution committed
+/// textures are freed before the next preset's allocations and temporal
+/// history restarts cleanly.
+pub(crate) fn clear() {
+    let old = STATE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(old) = old {
+        crate::host::retire(old);
+    }
+}
+
 fn tex(device: &ID3D12Device, size: [u32; 2], format: DXGI_FORMAT) -> Result<ID3D12Resource, &'static str> {
     let desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
@@ -472,10 +482,12 @@ pub(crate) fn record(list: &crate::host::HostList, input: &Inputs<'_>) -> Option
     };
 
     let cur_vp = mat_mul(&input.camera[0], &input.camera[1]);
+    let mut retired_state = None;
     let (spec_mv, resp, hist_in, hist_out, clip_prev) = {
         let mut slot = STATE.lock().unwrap_or_else(|e| e.into_inner());
         let needs_new = slot.as_ref().is_none_or(|s| s.size != input.size);
         if needs_new {
+            retired_state = slot.take();
             let made = State {
                 size: input.size,
                 specular_mv: tex(device, input.size, DXGI_FORMAT_R32G32_FLOAT).ok()?,
@@ -504,6 +516,9 @@ pub(crate) fn record(list: &crate::host::HostList, input: &Inputs<'_>) -> Option
             clip_prev,
         )
     };
+    if let Some(old) = retired_state {
+        crate::host::retire(old);
+    }
 
     let heap = {
         let mut heaps = HEAP_LIST.lock().unwrap_or_else(|e| e.into_inner());
@@ -625,5 +640,12 @@ mod tests {
                 assert!((rel[r][c] - want).abs() < 1e-4, "at ({r},{c}): {}", rel[r][c]);
             }
         }
+    }
+
+    #[test]
+    fn frame_reset_clears_rr_caches_without_device() {
+        crate::dlss::resetting();
+        assert!(STATE.lock().unwrap_or_else(|e| e.into_inner()).is_none());
+        assert!(crate::rrhit::newest().is_none());
     }
 }

@@ -92,6 +92,14 @@ pub(crate) fn note_owner(owner: usize) {
     *LATEST_OWNER.lock().unwrap_or_else(|e| e.into_inner()) = Some((frame, owner));
 }
 
+/// Drops noted water pre-pass and resolve inputs at a frame reset so old
+/// render-size alias-pool textures are neither fed into the next preset nor
+/// kept pinning their replaced heap.
+pub(crate) fn clear() {
+    *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *LATEST_OWNER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 const SOURCE: &str = r#"
 #define RS "RootConstants(num32BitConstants=16, b0), DescriptorTable(SRV(t0, numDescriptors=6), UAV(u0, numDescriptors=3))"
 cbuffer Constants : register(b0) {

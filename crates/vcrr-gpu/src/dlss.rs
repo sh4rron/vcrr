@@ -426,6 +426,11 @@ pub(crate) fn on() -> bool {
 pub fn resetting() {
     crate::slotfree::frame_reset();
     crate::gbuffer::clear();
+    crate::rrraw::clear();
+    crate::rrwater::clear();
+    crate::rrglass::clear();
+    crate::rrguides::clear();
+    crate::rrhit::invalidate();
     let asked = asked_for();
     let was = TAKEN.swap(asked, Relaxed);
     if was != asked {
@@ -1625,6 +1630,11 @@ fn unregister_live_context(ptr: usize) {
     if guard.is_empty() {
         crate::gbuffer::watch(false);
         crate::gbuffer::clear();
+        crate::rrraw::clear();
+        crate::rrwater::clear();
+        crate::rrglass::clear();
+        crate::rrguides::clear();
+        crate::rrhit::invalidate();
         crate::dlss5::clear();
     }
 }
