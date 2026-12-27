@@ -67,24 +67,33 @@ pub(crate) fn stats() -> [u64; 5] {
 
 /// Pure free-span tracker for a single slab (coalesces adjacent spans).
 #[derive(Default)]
-struct FreeRuns {
+pub(crate) struct FreeRuns {
     /// Offset -> length, strictly disjoint and non-adjacent.
     spans: BTreeMap<u64, u64>,
     bytes: u64,
 }
 
 impl FreeRuns {
-    fn take(&mut self, len: u64) -> Option<u64> {
-        let (&at, &span_len) = self.spans.iter().find(|&(_, &n)| n >= len)?;
-        self.spans.remove(&at);
+    pub(crate) fn candidate(&self, len: u64) -> Option<u64> {
+        self.spans.iter().find(|&(_, &n)| n >= len).map(|(&at, _)| at)
+    }
+
+    pub(crate) fn take_at(&mut self, at: u64, len: u64) {
+        let span_len = self.spans.remove(&at).expect("candidate span exists");
+        debug_assert!(span_len >= len);
         if span_len > len {
             self.spans.insert(at + len, span_len - len);
         }
         self.bytes -= len;
+    }
+
+    fn take(&mut self, len: u64) -> Option<u64> {
+        let at = self.candidate(len)?;
+        self.take_at(at, len);
         Some(at)
     }
 
-    fn give(&mut self, mut at: u64, mut len: u64) {
+    pub(crate) fn give(&mut self, mut at: u64, mut len: u64) {
         let added = len;
         if let Some((&prev_at, &prev_len)) = self.spans.range(..at).next_back()
             && prev_at + prev_len == at

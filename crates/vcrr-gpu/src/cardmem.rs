@@ -160,6 +160,16 @@ impl Figures {
     pub(crate) fn reserve(&self) -> u64 {
         (self.budget / 16).clamp(RESERVE_LEAST, RESERVE_MOST)
     }
+
+    /// Whether current usage exceeds the active budget.
+    pub(crate) fn over_budget(&self) -> bool {
+        self.budget > 0 && self.used > self.budget
+    }
+
+    /// Whether the active budget is below [`SHARE_UNDER`] (e.g. 8 GB GPUs).
+    pub(crate) fn tight_budget(&self) -> bool {
+        self.budget > 0 && self.budget < SHARE_UNDER
+    }
 }
 
 /// The least margin between the budget and the target.
@@ -427,6 +437,7 @@ fn trim_spill_caches() {
     crate::mips::trim_if_needed();
     crate::heaps::trim_idle();
     crate::directslab::reclaim();
+    crate::ownedslab::sweep();
     let keep_card_pool = if past() > 0 { 0 } else { SPILL_CARD_POOL_KEEP_EMPTY };
     crate::card_pool::trim(keep_card_pool);
 }
@@ -518,6 +529,21 @@ pub(crate) fn figures() -> Option<Figures> {
     drop(l);
     trim_empty_heaps(refreshed);
     figures
+}
+
+/// Last cached card memory figures without querying DXGI or triggering trims.
+pub(crate) fn figures_readonly() -> Option<Figures> {
+    LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).figures
+}
+
+/// Whether this card has a tight VRAM budget (`< SHARE_UNDER`).
+pub(crate) fn tight_budget() -> bool {
+    figures().is_some_and(|f| f.tight_budget())
+}
+
+/// Whether the last sampled figures show a tight card currently over budget.
+pub(crate) fn tight_over_budget() -> bool {
+    figures_readonly().is_some_and(|f| f.tight_budget() && f.over_budget())
 }
 
 /// The texture detail the player asked for (`vcrr_game` `settings.rs`

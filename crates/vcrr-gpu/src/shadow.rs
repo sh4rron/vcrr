@@ -156,9 +156,6 @@ pub(crate) struct Shadow {
     slab: Option<crate::copyslab::Slab>,
     /// Offset and lifetime of a suballocation in a GPU_UPLOAD buffer.
     direct_slab: Option<(u64, Arc<crate::directslab::DirectLease>)>,
-    /// Place in a heap shared by owned copies (`crate::ownedslab`): counts
-    /// the copy's bytes until it goes.
-    owned_slab: Option<crate::ownedslab::Placed>,
     /// What the copy holds of final ranges (streamed chunks, the
     /// write-combined heap's buffers), and at which generation
     /// (`crate::finals`).
@@ -2535,7 +2532,6 @@ impl Shadow {
             readback: None,
             slab: None,
             direct_slab: None,
-            owned_slab: None,
             held: Default::default(),
         }
     }
@@ -2599,24 +2595,18 @@ impl Shadow {
             Self::direct_copy(start, len, slice)
         } else {
             // Else placed with other copies (`crate::ownedslab`), zeroed as
-            // a committed buffer is: a range is never placed twice.
-            let mut owned_slab = None;
+            // a committed buffer is.
             let buffer = match pooled {
                 Some(buffer) => buffer,
-                None => match crate::ownedslab::owned_buffer(size) {
-                    Some((buffer, placed)) => {
-                        owned_slab = Some(placed);
-                        buffer
-                    }
+                None => match crate::ownedslab::buffer(size, crate::ownedslab::PoolKind::Owned) {
+                    Some(buffer) => buffer,
                     None => host()?.owned_title_buffer(size, None)?,
                 },
             };
             crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}, the GPU's"));
             // SAFETY: a live buffer.
             let gpu = unsafe { buffer.GetGPUVirtualAddress() };
-            let mut shadow = Self::new(buffer, std::ptr::null_mut(), gpu, start, len);
-            shadow.owned_slab = owned_slab;
-            shadow
+            Self::new(buffer, std::ptr::null_mut(), gpu, start, len)
         };
         *shadow.watched.get_mut() = NOT_WATCHED;
         shadow.window = window;
@@ -2811,7 +2801,10 @@ impl Shadow {
             Self::direct_copy(start, len, slice)
         } else {
             let size = len.next_multiple_of(1 << 16);
-            let buffer = host()?.uav_buffer(crate::hostmem::Pool::Copies, size)?;
+            let buffer = match crate::ownedslab::buffer(size, crate::ownedslab::PoolKind::Uploaded) {
+                Some(buffer) => buffer,
+                None => host()?.uav_buffer(crate::hostmem::Pool::Copies, size)?,
+            };
             crate::host::name(&buffer, || format!("buffer object {start:#x}+{len:#x}, uploaded"));
             // SAFETY: a live buffer.
             let gpu = unsafe { buffer.GetGPUVirtualAddress() };

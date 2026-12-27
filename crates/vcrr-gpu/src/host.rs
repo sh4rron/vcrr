@@ -1115,6 +1115,7 @@ fn sweep() {
     crate::rt::trim_spare_slabs();
     crate::heaps::trim_idle();
     crate::card_pool::trim(2);
+    crate::ownedslab::sweep();
     crate::copyslab::warm();
     crate::perf_flags::log_crown_cpu_flags();
     crate::drivercache::second();
@@ -9719,6 +9720,7 @@ impl Host {
     #[inline(never)]
     fn small_and_heap_send(&self, number: u64, queue: usize) {
         let _zone = vcrr_tracy::zone!("small_and_heap_send");
+        self.flush_slab_zeros(number);
         let pieces = crate::pieces::take();
         let owned_all = if crate::shadow::owned_sends_waiting() {
             crate::shadow::owned_sends(number)
@@ -9873,6 +9875,7 @@ impl Host {
     #[inline(never)]
     fn small_send(&self, number: u64) {
         let _zone = vcrr_tracy::zone!("small_send");
+        self.flush_slab_zeros(number);
         let owned = if crate::shadow::owned_sends_waiting() { crate::shadow::owned_sends(number) } else { Vec::new() };
         if owned.is_empty() {
             return;
@@ -10237,6 +10240,43 @@ impl Host {
         self.copy_sent.store(value, Ordering::Release);
         COPY_COUNTS[COPY_SIGNAL_COUNT].fetch_add(1, Ordering::Relaxed);
         Some(value)
+    }
+
+    fn flush_slab_zeros(&self, number: u64) {
+        if !crate::ownedslab::zeros_waiting() {
+            return;
+        }
+        let zeros = crate::ownedslab::take_pending_zeros();
+        if zeros.is_empty() {
+            return;
+        }
+        let Some(source) = crate::ownedslab::zero_source() else {
+            fail(format_args!("reused owned slab slots have no zero source"));
+        };
+        let clears: Vec<CopyRef<'_>> = zeros
+            .iter()
+            .map(|(to, len)| CopyRef {
+                class: CopyClass::Object,
+                to,
+                from: source,
+                offset: 0,
+                at: 0,
+                len: *len,
+                shadow: None,
+            })
+            .collect();
+        self.copy_send_refs(number, &clears);
+        drop(clears);
+        retire(zeros);
+        for queue in [crate::queues::GRAPHICS, crate::queues::COMPUTE] {
+            self.behind_every_copy(queue);
+        }
+    }
+
+    fn behind_every_copy(&self, queue: usize) {
+        if let Some(owed) = self.behind_copies_named(queue, || None) {
+            self.copies_owed(queue, owed);
+        }
     }
 
     fn behind_copies_named<'t>(&self, queue: usize, touch: impl FnOnce() -> Option<&'t Touch>) -> Option<u64> {
@@ -14021,10 +14061,11 @@ impl Host {
         // (`crate::shadow::owned_sends`): up ahead of everything.
         stages.to(crate::submitzones::Place::SmallSend);
         crate::poolheap::send(self);
+        self.flush_slab_zeros(this_submission);
         if crate::perf_flags::opt_copy_batch() {
             self.small_and_heap_send(this_submission, queue);
         } else {
-            if crate::shadow::owned_sends_waiting() {
+            if crate::shadow::owned_sends_waiting() || crate::ownedslab::zeros_waiting() {
                 self.small_send(this_submission);
             }
             // The fed heap's copies (`crate::heapfeed`), whichever threads
