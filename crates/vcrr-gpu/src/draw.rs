@@ -554,6 +554,8 @@ pub(crate) struct State {
     promo_deltas_wide: [u32; 4],
     promo_kept: KeepCache,
     promo_fast_use_at: PromoFastUseAt,
+    stand_records: Vec<[u64; 4]>,
+    const_raw_srv: Option<Box<ConstRawSrvCache>>,
     nvapi_views: Option<Box<crate::host::FastMap<(usize, u64), u32>>>,
     pipeline: usize,
     /// View heap, sampler heap.
@@ -1335,6 +1337,9 @@ impl State {
         self.input_copies.clear();
         // The staged slots its lists named may be given back.
         self.live.end();
+        if let Some(cache) = self.const_raw_srv.as_deref_mut() {
+            cache.forget();
+        }
         if let Some(v) = self.nvapi_views.as_mut() {
             v.clear();
         }
@@ -3906,6 +3911,8 @@ impl State {
             promo_deltas_wide,
             promo_kept,
             promo_fast_use_at: _,
+            stand_records,
+            const_raw_srv,
             nvapi_views,
             pipeline,
             heaps,
@@ -3991,6 +3998,10 @@ impl State {
         *promo_deltas = 0;
         *promo_deltas_wide = [0; 4];
         *promo_kept = KeepCache::default();
+        stand_records.clear();
+        if let Some(cache) = const_raw_srv.as_deref_mut() {
+            cache.forget();
+        }
         if let Some(v) = nvapi_views.as_mut() {
             v.clear();
         }
@@ -5634,6 +5645,36 @@ impl State {
         views.retain(|&(addr, _), _| addr != key.0);
         views.insert(key, index);
         Some(index)
+    }
+
+    #[inline(never)]
+    fn table_raw_at(
+        &mut self,
+        heap_key: usize,
+        host: &crate::descriptor::host::HostHeap,
+        buffer: &ID3D12Resource,
+        offset: u64,
+        len: u64,
+    ) -> Option<(u32, bool)> {
+        let key = (heap_key, host.paging_id(), buffer.as_raw() as usize, offset, len);
+        self.table_raw_slot(key, |state| {
+            let slot = state.single(heap_key, host)?;
+            host.raw_at(slot, buffer, offset, len);
+            Some(slot)
+        })
+    }
+
+    fn table_raw_slot(
+        &mut self,
+        key: ConstRawSrvKey,
+        make: impl FnOnce(&mut Self) -> Option<u32>,
+    ) -> Option<(u32, bool)> {
+        if let Some(&slot) = self.const_raw_srv.as_deref().and_then(|cache| cache.slots.get(&key)) {
+            return Some((slot, false));
+        }
+        let slot = make(self)?;
+        self.const_raw_srv.get_or_insert_with(Box::default).slots.insert(key, slot);
+        Some((slot, true))
     }
 
     // Leave the stage's root-view loop outside table and constant binding.
@@ -8649,6 +8690,7 @@ impl State {
         let single_read = single_read && matches!(described, Described::Transient(_));
         let handle = |k: u32| table + u64::from(k) * 32;
         let read_record = |k: u32| TableRecord::read(handle(k), k < in_heap, single_read);
+        let batch_in_heap = single_read.then_some(in_heap);
         let promo_reaches = (single_read && (!stands || built.counts.moved != now.moved))
             .then(|| table_promo_reaches(promo_cbvs, table_slot));
         let min_reach = |k| {
@@ -8665,7 +8707,7 @@ impl State {
         if !stands
             && self.rebuild_table_list(
                 list, host, heap_key, staged_here, (table, described), now, reads, promo_cbvs,
-                tail, need_view, built, single_read, writes, &read_record, &min_reach,
+                tail, need_view, built, single_read, writes, &read_record, &min_reach, batch_in_heap,
             )?
         {
             return Some(());
@@ -8676,7 +8718,12 @@ impl State {
             // the draws recorded before read the list where it lies.
             tablefill::add(N::Retaken, 1);
             let mut changed = false;
-            for e in &mut built.entries {
+            if let Some(in_heap) = batch_in_heap {
+                crate::descriptor::read_records_table_batch(
+                    table, in_heap, &built.entries, tablefill::INDEX, &mut self.stand_records,
+                );
+            }
+            for (i, e) in built.entries.iter_mut().enumerate() {
                 let k = *e & tablefill::INDEX;
                 // (Bytes named by their place lie there for the run.)
                 if built.bytes.contains(&(k as TableSlot)) {
@@ -8688,8 +8735,12 @@ impl State {
                     Own::Place => Some((Own::Place, *word)),
                     own => Some((own, table_word_slot(*word))),
                 };
+                let input = match batch_in_heap {
+                    Some(in_heap) => batched_record(&self.stand_records, i, k, in_heap),
+                    None => read_record(k),
+                };
                 let entry =
-                    self.list_entry(list, read_record(k), host, heap_key, staged_here, entry_kind(*e), reads.has(k), kept, min_reach(k), ScratchCbvMemo::None, reads.writes.at(k, entry_kind(*e)));
+                    self.list_entry(list, input, host, heap_key, staged_here, entry_kind(*e), reads.has(k), kept, min_reach(k), ScratchCbvMemo::None, reads.writes.at(k, entry_kind(*e)));
                 let Some((entry, promo_upd)) = entry else {
                     built.made = false;
                     return None;
@@ -8817,6 +8868,7 @@ impl State {
         writes: u64,
         read_record: &impl Fn(u32) -> TableRecord,
         min_reach: &impl Fn(u32) -> u64,
+        batch_in_heap: Option<u32>,
     ) -> Option<bool> {
         use crate::tablefill::{self, N};
         let handle = |k: u32| table + u64::from(k) * 32;
@@ -8944,6 +8996,11 @@ impl State {
             }
             hash
         });
+        if let Some(in_heap) = batch_in_heap {
+            crate::descriptor::read_records_table_batch(
+                table, in_heap, &built.entries, tablefill::INDEX, &mut self.stand_records,
+            );
+        }
         for i in 0..built.entries.len() {
             let e = built.entries[i];
             let k = e & tablefill::INDEX;
@@ -8953,7 +9010,10 @@ impl State {
                 SortedEntry::Read(record) => record,
                 // Read here once: what the word is made of below is the record the list
                 // keeps beside it, and each read asks for the stripe's sequence twice.
-                SortedEntry::Unread => read_record(k).snapshot(),
+                SortedEntry::Unread => match batch_in_heap {
+                    Some(in_heap) => batched_record(&self.stand_records, i, k, in_heap),
+                    None => read_record(k).snapshot(),
+                },
             };
             let record = input.words();
             if let Some(hash) = &mut memo_probe {
@@ -9232,15 +9292,15 @@ impl State {
                 Some(Constants::At(buffer, offset, avail_bytes, source)) => {
                     let bytes = u64::from(size).next_multiple_of(256);
                     let in_scratch = matches!(&source, ConstantSource::Scratch | ConstantSource::CardScratch);
-                    let index = if memo_scratch_cbv != ScratchCbvMemo::None && in_scratch {
-                        self.memo_scratch_cbv(host, heap_key, &buffer, offset, bytes, memo_scratch_cbv)?
+                    let (index, made) = if memo_scratch_cbv != ScratchCbvMemo::None && in_scratch {
+                        (self.memo_scratch_cbv(host, heap_key, &buffer, offset, bytes, memo_scratch_cbv)?, true)
                     } else {
-                        let index = self.single(heap_key, host)?;
-                        host.raw_at(index, &buffer, offset, bytes);
-                        index
+                        self.table_raw_at(heap_key, host, &buffer, offset, bytes)?
                     };
                     count(constant_kind);
-                    count(constant_made_kind);
+                    if made {
+                        count(constant_made_kind);
+                    }
                     let width = buffer_width(&buffer);
                     let shadow = match source {
                         ConstantSource::Shadow(sh) => sh,
@@ -9878,15 +9938,15 @@ impl State {
                 Some(Constants::At(buffer, offset, avail_bytes, source)) => {
                     let bytes = u64::from(size).next_multiple_of(256);
                     let in_scratch = matches!(&source, ConstantSource::Scratch | ConstantSource::CardScratch);
-                    let index = if memo_scratch_cbv != ScratchCbvMemo::None && in_scratch {
-                        self.memo_scratch_cbv(host, heap_key, &buffer, offset, bytes, memo_scratch_cbv)?
+                    let (index, made) = if memo_scratch_cbv != ScratchCbvMemo::None && in_scratch {
+                        (self.memo_scratch_cbv(host, heap_key, &buffer, offset, bytes, memo_scratch_cbv)?, true)
                     } else {
-                        let index = self.single(heap_key, host)?;
-                        host.raw_at(index, &buffer, offset, bytes);
-                        index
+                        self.table_raw_at(heap_key, host, &buffer, offset, bytes)?
                     };
                     count(constant_kind);
-                    count(constant_made_kind);
+                    if made {
+                        count(constant_made_kind);
+                    }
                     let width = buffer_width(&buffer);
                     let shadow = match source {
                         ConstantSource::Shadow(sh) => sh,
@@ -11520,6 +11580,24 @@ fn entry_kind(entry: u32) -> ResourceType {
         crate::tablefill::UAV => ResourceType::Uav,
         _ => ResourceType::Cbv,
     }
+}
+
+type ConstRawSrvKey = (usize, u64, usize, u64, u64);
+
+#[derive(Default)]
+struct ConstRawSrvCache {
+    slots: crate::host::FastMap<ConstRawSrvKey, u32>,
+}
+
+impl ConstRawSrvCache {
+    fn forget(&mut self) {
+        self.slots.clear();
+    }
+}
+
+#[inline]
+fn batched_record(records: &[[u64; 4]], i: usize, k: u32, in_heap: u32) -> TableRecord {
+    if k < in_heap { TableRecord::Snapshot(records[i]) } else { TableRecord::Missing }
 }
 
 /// Descriptor input shared by the carry check, view translation and owed work.

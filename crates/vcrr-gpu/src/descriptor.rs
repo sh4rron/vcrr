@@ -1799,6 +1799,77 @@ pub(crate) fn record_words(handle: u64) -> [u64; 4] {
     unsafe { std::mem::transmute(read_record::<8>(handle)) }
 }
 
+const RECORD_BATCH: usize = 32;
+
+pub(crate) fn read_records_table_batch(
+    table: u64,
+    in_heap: u32,
+    entries: &[u32],
+    index_mask: u32,
+    out: &mut Vec<[u64; 4]>,
+) {
+    out.resize(entries.len(), [0; 4]);
+    read_records_batch(
+        entries,
+        out,
+        |&entry| table_record_handle(table, in_heap, entry & index_mask),
+        read_words::<8>,
+        read_record::<8>,
+    );
+}
+
+#[inline]
+fn table_record_handle(table: u64, in_heap: u32, k: u32) -> u64 {
+    if table == 0 || k >= in_heap {
+        return 0;
+    }
+    table.checked_add(u64::from(k) * 32).filter(|&handle| handle <= u64::MAX - 31).unwrap_or(0)
+}
+
+fn read_records_batch<T>(
+    entries: &[T],
+    out: &mut [[u64; 4]],
+    handle_of: impl Fn(&T) -> u64,
+    mut read: impl FnMut(u64) -> [u32; 8],
+    mut again: impl FnMut(u64) -> [u32; 8],
+) {
+    use std::sync::atomic::{Ordering, fence};
+    debug_assert_eq!(entries.len(), out.len());
+    let mut pending: [(u64, Option<&'static Stripe>, u64); RECORD_BATCH] = [(0, None, 0); RECORD_BATCH];
+    for (entries, out) in entries.chunks(RECORD_BATCH).zip(out.chunks_mut(RECORD_BATCH)) {
+        let batch = &mut pending[..entries.len()];
+        for (slot, entry) in batch.iter_mut().zip(entries) {
+            let handle = handle_of(entry);
+            *slot = if handle == 0 {
+                (0, None, 0)
+            } else {
+                let s = stripe(handle);
+                (handle, Some(s), s.sequence.load(Ordering::Acquire))
+            };
+        }
+        for (&(handle, stripe, before), words) in batch.iter().zip(out.iter_mut()) {
+            *words = if stripe.is_some() && before.is_multiple_of(STRIPE_DONE) {
+                record_u64s(read(handle))
+            } else {
+                [0; 4]
+            };
+        }
+        fence(Ordering::Acquire);
+        for (&(handle, stripe, before), words) in batch.iter().zip(out.iter_mut()) {
+            if let Some(stripe) = stripe
+                && (!before.is_multiple_of(STRIPE_DONE) || stripe.sequence.load(Ordering::Relaxed) != before)
+            {
+                *words = record_u64s(again(handle));
+            }
+        }
+    }
+}
+
+#[inline]
+fn record_u64s(words: [u32; 8]) -> [u64; 4] {
+    std::array::from_fn(|i| u64::from(words[2 * i]) | u64::from(words[2 * i + 1]) << 32)
+}
+
 /// The first `N` words of the record at `handle` (3: tag, index,
 /// generation; 4: a sampler slot; 8: a view's whole record), never parts of two writes
 /// ([`Stripe`]).
