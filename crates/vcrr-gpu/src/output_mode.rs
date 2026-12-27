@@ -25,6 +25,14 @@ pub(crate) fn fits(width: u32, height: u32) -> bool {
     SELECTED.get().or(MAX_IMPLICIT.get()).is_some_and(|&(w, h)| w <= width && h <= height)
 }
 
+pub(crate) fn configured_size() -> Option<[u32; 2]> {
+    SELECTED
+        .get()
+        .or(MAX_IMPLICIT.get())
+        .map(|&(w, h)| [w, h])
+        .or_else(|| vcrr_core::NATIVE_OUTPUT.get().map(|&(w, h)| [w, h]))
+}
+
 pub(crate) fn for_planes(scene: Size, overlays: impl Iterator<Item = Size>) -> Size {
     resolve(SELECTED.get().copied(), MAX_IMPLICIT.get().copied(), scene, overlays)
 }

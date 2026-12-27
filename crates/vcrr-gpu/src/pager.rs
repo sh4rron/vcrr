@@ -237,12 +237,12 @@ const LOWER_LEAST: u64 = 32 << 20;
 /// programs hold and do not use; from about 400 MB on it moves what the frame works with into the
 /// PC's memory, and does not bring it back: with ray reconstruction and frame generation on a card
 /// of 8 GB a drive in the city fell from 22 frames a second to 4 and stayed there.
-const PAST_MOST: u64 = 128 << 20;
+const PAST_MOST: u64 = 32 << 20;
 /// The most the pool gives up of its lowered budget for that ([`held_down`]), down to the least an
 /// automatic budget is.
 const DOWN_MOST: u64 = 768 << 20;
 /// Looks between two steps down: the title lets go over some frames, and the card's use follows.
-const DOWN_LOOKS: u64 = 30;
+const DOWN_LOOKS: u64 = 15;
 /// The most the pool may hold in the title's streaming pause held now
 /// ([`Locked::pause_ceiling`]), set at the pause's first hand-out or
 /// release with figures of the card; 0 while none is set in one.
@@ -310,16 +310,35 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
 
 const AUTO_FLOOR: u64 = 2880 << 20;
 const EIGHT_GB_AUTO_CEIL: u64 = 4000 << 20;
+/// Lower startup ceiling on <=8 GiB cards when frame generation is active at >=1440p,
+/// leaving headroom for FG surfaces so the title's category budgets match the card from frame 1.
+const EIGHT_GB_FG_HIGHRES_AUTO_CEIL: u64 = 3200 << 20;
+const EIGHT_GB_VRAM_MAX: u64 = (8 << 30) + (512 << 20);
 
-/// The pool budget to lower the title's to. An explicit budget takes precedence.
-/// Without one, cards under 7 GiB start at a third of the available budget.
-/// Cards from 7 to under 10 GiB start at three fifths, limited to 4000 MiB.
-/// Both tiers target a 2880 MiB floor, capped at half the process budget.
-/// The 7 to under 10 GiB tier also caps the result at two thirds of the
-/// process budget. On larger cards the title's own budget stands.
-/// Available budget is the smaller of dedicated memory and process budget.
-/// [`lower_budget`] only applies a result below the title's own budget.
+fn is_highres_for_fg(size: Option<[u32; 2]>) -> bool {
+    size.is_some_and(|[w, h]| u64::from(w).saturating_mul(u64::from(h)) >= 2560 * 1440)
+}
+
+fn fg_highres_active() -> bool {
+    let fg_on = crate::dlssfg::asked_count() > 0
+        || crate::xefg::on()
+        || crate::xefg::presents()
+        || crate::slfg::live()
+        || crate::framewarp::wanted();
+    if !fg_on {
+        return false;
+    }
+    let size = crate::output_mode::configured_size()
+        .or_else(|| crate::dlss::live_sizes().map(|(_, out)| out));
+    size.map_or(true, |s| is_highres_for_fg(Some(s)))
+}
+
+#[cfg(test)]
 fn auto_stream_budget(asked: u64, process_budget: u64, physical: u64) -> u64 {
+    auto_stream_budget_for(asked, process_budget, physical, false)
+}
+
+fn auto_stream_budget_for(asked: u64, process_budget: u64, physical: u64, fg_highres: bool) -> u64 {
     if asked != 0 {
         return asked;
     }
@@ -330,8 +349,13 @@ fn auto_stream_budget(asked: u64, process_budget: u64, physical: u64) -> u64 {
     if physical < crate::heaps::TINY_CARD {
         return (process_budget.min(physical) / 3).max(floor) & !0xFFFF;
     }
+    let ceil = if fg_highres && physical <= EIGHT_GB_VRAM_MAX {
+        EIGHT_GB_FG_HIGHRES_AUTO_CEIL
+    } else {
+        EIGHT_GB_AUTO_CEIL
+    };
     let avail = process_budget.min(physical);
-    let target = (avail * 3 / 5).min(EIGHT_GB_AUTO_CEIL);
+    let target = (avail * 3 / 5).min(ceil);
     cap_eight_gb_budget(target.max(floor), process_budget) & !0xFFFF
 }
 
@@ -525,7 +549,7 @@ fn lower_budget() {
             }
         }
     }
-    let asked = auto_stream_budget(asked, process, physical);
+    let asked = auto_stream_budget_for(asked, process, physical, fg_highres_active());
     if asked == 0 {
         return;
     }
@@ -846,7 +870,7 @@ impl Locked {
         }
         let Some(free) = free else { return now };
         let since = look.wrapping_sub(last) & 0xFFFF_FFFF;
-        if let Some(to) = held_down(now, self.used(), crate::cardmem::past(), lowered, since) {
+        if let Some(to) = held_down(now, self.used(), crate::cardmem::past(), free, lowered, since) {
             GRANTED.store(0, Relaxed);
             if to != now {
                 STANDS.store(to, Relaxed);
@@ -864,7 +888,7 @@ impl Locked {
             }
             return to;
         }
-        let lowered = lowered + self.grant(look, lowered);
+        let lowered = lowered + self.grant(look, lowered, free);
         let stood = now;
         let now = now.max(lowered);
         let may_raise = since >= RAISE_LOOKS;
@@ -885,7 +909,7 @@ impl Locked {
 
     /// What the pool is granted over the `lowered` budget ([`granted`]),
     /// settled once a look at the card.
-    fn grant(&self, look: u64, lowered: u64) -> u64 {
+    fn grant(&self, look: u64, lowered: u64, free: u64) -> u64 {
         let held = GRANTED.load(Relaxed);
         if GRANT_LOOK.swap(look, Relaxed) == look {
             return held;
@@ -894,7 +918,7 @@ impl Locked {
         let looked = LOOKED.load(Relaxed) + 1;
         let whole = looked >= STORM_LOOKS;
         LOOKED.store(if whole { 0 } else { looked }, Relaxed);
-        let storm = whole && TURNED_AWAY.swap(0, Relaxed) >= STORM;
+        let storm = whole && TURNED_AWAY.swap(0, Relaxed) >= STORM && free >= LEAST_FREE;
         let left = if used.saturating_add(RAISE_NEAR) < lowered { LEFT_LOOKS.load(Relaxed) + 1 } else { 0 };
         LEFT_LOOKS.store(left, Relaxed);
         let to = granted(held, storm, left);
@@ -1033,12 +1057,12 @@ fn least_budget(lowered: u64) -> u64 {
 /// ([`PAST_MOST`]): so much less than what the pool holds, not under [`least_budget`]; and from
 /// there back to the `lowered` one, a step at a time, while a step fits. `None`: neither, the
 /// budget is [`standing_budget`]'s. `since`: the looks since it last changed.
-fn held_down(now: u64, used: u64, past: u64, lowered: u64, since: u64) -> Option<u64> {
+fn held_down(now: u64, used: u64, past: u64, free: u64, lowered: u64, since: u64) -> Option<u64> {
     if past > PAST_MOST {
         let to = used.min(now).saturating_sub(past - PAST_MOST).max(least_budget(lowered)) & !0xFFFF;
         return Some(if since >= DOWN_LOOKS && to.saturating_add(LOWER_LEAST) < now { to } else { now });
     }
-    let fits = since >= RAISE_LOOKS && past + RAISE_STEP <= PAST_MOST;
+    let fits = since >= RAISE_LOOKS && past == 0 && free >= RAISE_STEP;
     (now < lowered).then(|| if fits { (now + RAISE_STEP).min(lowered) } else { now })
 }
 
@@ -2873,44 +2897,59 @@ mod tests {
 
     #[test]
     fn a_card_far_past_its_budget_takes_the_pools_down_and_gives_it_back() {
-        let at = |now: u64, used: u64, past: u64, since: u64| {
-            held_down(now * MIB, used * MIB, past * MIB, 4000 * MIB, since).map(|to| to / MIB)
+        let at = |now: u64, used: u64, past: u64, free: u64, since: u64| {
+            held_down(now * MIB, used * MIB, past * MIB, free * MIB, 4000 * MIB, since).map(|to| to / MIB)
         };
-        assert_eq!(at(4000, 3990, 128, 100), None, "a little over is let be");
-        assert_eq!(at(4000, 3990, 328, DOWN_LOOKS), Some(3790));
-        assert_eq!(at(4000, 3990, 328, DOWN_LOOKS - 1), Some(4000), "the use follows a step only later");
-        assert_eq!(at(4128, 4100, 158, 100), Some(4070), "a raised budget too");
-        assert_eq!(at(3790, 3700, 1000, 100), Some(3232), "not without end");
-        assert_eq!(at(3790, 3700, 100, 100), Some(3790), "no room for a step");
-        assert_eq!(at(3790, 3700, 64, RAISE_LOOKS), Some(3854));
-        assert_eq!(at(3790, 3700, 0, RAISE_LOOKS - 1), Some(3790));
-        assert_eq!(at(3990, 3700, 0, 100), Some(4000));
+        assert_eq!(at(4000, 3990, 32, 0, 100), None, "within PAST_MOST is let be");
+        assert_eq!(at(4000, 3990, 232, 0, DOWN_LOOKS), Some(3790));
+        assert_eq!(at(4000, 3990, 232, 0, DOWN_LOOKS - 1), Some(4000), "the use follows a step only later");
+        assert_eq!(at(4128, 4100, 158, 0, 100), Some(3974), "a raised budget too");
+        assert_eq!(at(3790, 3700, 1000, 0, 100), Some(3232), "not without end");
+        assert_eq!(at(3790, 3700, 0, 32, 100), Some(3790), "no room for a step");
+        assert_eq!(at(3790, 3700, 0, 64, RAISE_LOOKS), Some(3854));
+        assert_eq!(at(3790, 3700, 0, 64, RAISE_LOOKS - 1), Some(3790));
+        assert_eq!(at(3990, 3700, 0, 64, 100), Some(4000));
         // A small card's budget is the least there is already.
-        assert_eq!(held_down(2560 * MIB, 2560 * MIB, 900 * MIB, 2560 * MIB, 100), Some(2560 * MIB));
+        assert_eq!(held_down(2560 * MIB, 2560 * MIB, 900 * MIB, 0, 2560 * MIB, 100), Some(2560 * MIB));
         assert_eq!(least_budget(3300 * MIB), AUTO_FLOOR);
 
         let _serial = title_of_statics(4000 * MIB, 4000 * MIB);
         BUDGET_FROM.store(BUDGET_AUTO, Relaxed);
         STANDS_LOOK.store(crate::cardmem::free().0, Relaxed);
         let t = Locked::take();
-        let after = |looks: u64, past: u64| {
+        let after = |looks: u64, past: u64, free: u64| {
             crate::cardmem::set_past(past * MIB);
-            (0..looks).for_each(|_| crate::cardmem::set_free(Some(0)));
+            (0..looks).for_each(|_| crate::cardmem::set_free(Some(free * MIB)));
             t.settle();
             t.budget() / MIB
         };
         T_USED.store(3900 * MIB, Relaxed);
-        assert_eq!(after(DOWN_LOOKS, 100), 4000);
-        assert_eq!(after(1, 428), 3900, "it goes down with the use");
+        assert_eq!(after(DOWN_LOOKS, 32, 0), 4000);
+        assert_eq!(after(1, 332, 0), 3900, "it goes down with the use");
         T_USED.store(3500 * MIB, Relaxed);
-        assert_eq!(after(1, 428), 3600);
-        assert_eq!(after(RAISE_LOOKS, 0), 3664);
-        assert!((0..8).all(|_| after(RAISE_LOOKS, 0) <= 4000));
-        assert_eq!(after(1, 0), 4000);
+        assert_eq!(after(1, 332, 0), 3600);
+        assert_eq!(after(RAISE_LOOKS, 0, 0), 3600, "does not raise back without free card memory");
+        assert_eq!(after(RAISE_LOOKS, 0, 64), 3664);
+        assert!((0..8).all(|_| after(RAISE_LOOKS, 0, 64) <= 4000));
+        assert_eq!(after(1, 0, 64), 4000);
         drop(t);
         crate::cardmem::set_past(0);
         BUDGET_FROM.store(BUDGET_TITLES, Relaxed);
         STANDS.store(0, Relaxed);
+    }
+
+    #[test]
+    fn eight_gb_fg_highres_auto_stream_budget_caps_to_3200_mib() {
+        let normal = auto_stream_budget_for(0, 7200 * MIB, 8192 * MIB, false);
+        let fg_1440p = auto_stream_budget_for(0, 7200 * MIB, 8192 * MIB, true);
+        assert_eq!(normal, EIGHT_GB_AUTO_CEIL);
+        assert_eq!(fg_1440p, EIGHT_GB_FG_HIGHRES_AUTO_CEIL);
+        assert_eq!(auto_stream_budget_for(0, 9 << 30, 10 << 30, true), 0);
+        assert_eq!(auto_stream_budget_for(3500 * MIB, 7200 * MIB, 8192 * MIB, true), 3500 * MIB);
+        assert!(is_highres_for_fg(Some([2560, 1440])));
+        assert!(is_highres_for_fg(Some([3840, 2160])));
+        assert!(!is_highres_for_fg(Some([1920, 1080])));
+        assert!(!is_highres_for_fg(None));
     }
 
     #[test]
@@ -2925,20 +2964,22 @@ mod tests {
         let _serial = title_of_statics(2000 * MIB, 2000 * MIB);
         BUDGET_FROM.store(BUDGET_AUTO, Relaxed);
         let t = Locked::take();
-        let look = |refused: u64| {
+        let look = |refused: u64, free: u64| {
             TURNED_AWAY.fetch_add(refused, Relaxed);
-            crate::cardmem::set_free(Some(0));
+            crate::cardmem::set_free(Some(free));
             t.settle();
             t.budget() / MIB
         };
-        assert!((1..STORM_LOOKS).all(|_| look(1) == 2000));
-        assert_eq!(look(1), 2000, "a pool being filled is refused too");
-        assert!((1..STORM_LOOKS).all(|i| look(if i == 7 { STORM } else { 0 }) == 2000));
-        assert_eq!(look(0), 2064, "nothing free on the card, but the title does not stop asking");
-        assert!((0..2 * STORM_LOOKS).all(|_| look(0) == 2064), "it stands");
+        // No free card VRAM: refusal storm must not push the pool over budget.
+        assert!((1..STORM_LOOKS).all(|i| look(if i == 7 { STORM } else { 0 }, 0) == 2000));
+        assert_eq!(look(0, 0), 2000);
+        // With LEAST_FREE headroom, a refusal storm grants +64 MiB and releases it once the area is left.
+        assert!((1..STORM_LOOKS).all(|i| look(if i == 7 { STORM } else { 0 }, LEAST_FREE) == 2000));
+        assert_eq!(look(0, LEAST_FREE), 2064);
+        assert!((0..2 * STORM_LOOKS).all(|_| look(0, LEAST_FREE) == 2064), "it stands");
         T_USED.store(1800 * MIB, Relaxed);
-        assert!((1..LEFT_LASTS).all(|_| look(0) == 2064));
-        assert_eq!(look(0), 2000);
+        assert!((1..LEFT_LASTS).all(|_| look(0, LEAST_FREE) == 2064));
+        assert_eq!(look(0, LEAST_FREE), 2000);
         drop(t);
         BUDGET_FROM.store(BUDGET_TITLES, Relaxed);
         STANDS.store(0, Relaxed);
