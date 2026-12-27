@@ -2961,6 +2961,7 @@ impl HostPipeline {
             heap_structures: false,
             quad: false,
             layer_constants: None,
+            nvapi_extn_param: None,
             fallback: false,
             specialized: None,
             plan,
