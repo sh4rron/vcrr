@@ -554,6 +554,7 @@ pub(crate) struct State {
     promo_deltas_wide: [u32; 4],
     promo_kept: KeepCache,
     promo_fast_use_at: PromoFastUseAt,
+    nvapi_views: Option<Box<crate::host::FastMap<(usize, u64), u32>>>,
     pipeline: usize,
     /// View heap, sampler heap.
     heaps: [usize; 2],
@@ -1334,6 +1335,9 @@ impl State {
         self.input_copies.clear();
         // The staged slots its lists named may be given back.
         self.live.end();
+        if let Some(v) = self.nvapi_views.as_mut() {
+            v.clear();
+        }
         if self.tables_gone && self.dynamic.is_empty() {
             return;
         }
@@ -3902,6 +3906,7 @@ impl State {
             promo_deltas_wide,
             promo_kept,
             promo_fast_use_at: _,
+            nvapi_views,
             pipeline,
             heaps,
             graphics,
@@ -3986,6 +3991,9 @@ impl State {
         *promo_deltas = 0;
         *promo_deltas_wide = [0; 4];
         *promo_kept = KeepCache::default();
+        if let Some(v) = nvapi_views.as_mut() {
+            v.clear();
+        }
         *pipeline = 0;
         *heaps = [0; 2];
         graphics.reuse();
@@ -5569,6 +5577,24 @@ impl State {
                 unsafe { self.sent.set(list, compute, param, Arg::Cbv, gpu) };
             }
             self.scratch.promo_vas = promo_vas;
+            if let Some(param) = stage.nvapi_extn_param {
+                let key = self.heaps[0];
+                if key == 0 {
+                    return false;
+                }
+                let Some(heap) = crate::descriptor::heap(key as This).host() else {
+                    return false;
+                };
+                let Some(index) = self.nvapi_extn_slot((key, heap.paging_id()), |state| {
+                    let index = state.single(key, heap)?;
+                    crate::nvapi::null_extn_view(heap, index);
+                    Some(index)
+                }) else {
+                    return false;
+                };
+                // SAFETY: the slot is held with the list and belongs to its bound heap.
+                unsafe { self.sent.set(list, true, param, Arg::Table, heap.gpu_handle(index).ptr) };
+            }
             if !stage.canon_unused_cbvs.is_empty() && (p.gfx_canon || !cs_canon_skip_zero_fill_enabled()) {
                 let mut zero_va = 0u64;
                 for &param in &stage.canon_unused_cbvs {
@@ -5593,6 +5619,21 @@ impl State {
             }
         }
         true
+    }
+
+    fn nvapi_extn_slot(
+        &mut self,
+        key: (usize, u64),
+        make: impl FnOnce(&mut Self) -> Option<u32>,
+    ) -> Option<u32> {
+        if let Some(&index) = self.nvapi_views.as_deref().and_then(|views| views.get(&key)) {
+            return Some(index);
+        }
+        let index = make(self)?;
+        let views = self.nvapi_views.get_or_insert_with(Box::default);
+        views.retain(|&(addr, _), _| addr != key.0);
+        views.insert(key, index);
+        Some(index)
     }
 
     // Leave the stage's root-view loop outside table and constant binding.

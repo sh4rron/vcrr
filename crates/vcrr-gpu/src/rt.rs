@@ -4601,6 +4601,18 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
     Some(job)
 }
 
+fn elide_native_position_copies() -> bool {
+    vcrr_shader::emit::sites::nvapi_op98()
+        && crate::nvapi::elide_copies_requested()
+        && !crate::shader_replace::replacements_read_positions()
+}
+
+fn nvapi_triangles(geometries: &[D3D12_RAYTRACING_GEOMETRY_DESC]) -> bool {
+    vcrr_shader::emit::sites::nvapi_op98()
+        && !geometries.is_empty()
+        && geometries.iter().all(|g| g.Type == D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES)
+}
+
 /// The host's sizes of `job` built in full (an update's scratch beside them), into
 /// [`Job::info`]: the prebuild of the inputs the build will take, with the addresses the
 /// build sets later (transforms, decoded indices and positions, the instances) present.
@@ -4617,12 +4629,28 @@ fn size_job(ready: &Ready, job: &mut Job) {
         geometries[g].Anonymous.Triangles.VertexBuffer.StartAddress = stand_in;
     }
     let instances = if job.top && job.count > 0 { stand_in } else { 0 };
-    let inputs = host_inputs(job.top, job.flags & !0x20, job.count, &geometries, instances);
+    let mut inputs = host_inputs(job.top, job.flags & !0x20, job.count, &geometries, instances);
+    let native = !job.top && nvapi_triangles(&geometries);
+    let raw_flags = inputs.Flags.0 as u32;
+    if native {
+        inputs.Flags.0 |= crate::nvapi::NVAPI_BUILD_FLAG_ALLOW_DATA_ACCESS_EX as i32;
+    }
     if opt::prebuild_known(&inputs, &geometries, &mut job.info) {
         return;
     }
-    // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
-    unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut job.info) };
+    if native {
+        if !crate::nvapi::prebuild_blas_ex(&ready.device, raw_flags, &geometries, &mut job.info)
+            || job.info.ResultDataMaxSizeInBytes == 0
+        {
+            tracing::warn!("NVAPI triangle BLAS prebuild refused; falling back to standard prebuild");
+            inputs.Flags.0 = raw_flags as i32;
+            // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
+            unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut job.info) };
+        }
+    } else {
+        // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
+        unsafe { ready.device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut job.info) };
+    }
     opt::prebuild_asked(&job.info);
 }
 
@@ -6351,7 +6379,11 @@ fn plan_job_builds(l: &HostList, jobs: &mut [Job], plan: BuildPlanning<'_>) {
             job.array.clone().map(RangeOwner::new)
         } else {
             let (len, triangles) = copy_len(&job.geometries);
-            let triangles = opt::copied_triangles(triangles);
+            let triangles = if crate::nvapi::native_rt_requested() {
+                triangles
+            } else {
+                opt::copied_triangles(triangles)
+            };
             let own = m
                 .get(&job.dest)
                 .filter(|s| s.gpu == gpu)
@@ -6359,7 +6391,10 @@ fn plan_job_builds(l: &HostList, jobs: &mut [Job], plan: BuildPlanning<'_>) {
                 .filter(|r| can_reuse_range_in_place(r.is_exclusive(), r.len, len))
                 .map(RangeOwner::arc);
             // The pool serves both SM 6.6 translations and external overrides.
-            let range = if triangles == 0 || !crate::shader_replace::positions_read() {
+            let range = if triangles == 0
+                || !crate::shader_replace::positions_read()
+                || elide_native_position_copies()
+            {
                 None
             } else if let Some(own) = own {
                 POS[X_IN_PLACE].fetch_add(1, Ordering::Relaxed);
@@ -6785,7 +6820,13 @@ fn record_direct_job_builds(
                 DestBuffer: post_gpu + 8 * u64::from(s),
                 InfoType: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE,
             });
-            l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
+            if !jobs[*k].top && nvapi_triangles(&jobs[*k].geometries) {
+                if !crate::nvapi::build_blas_ex(l4, desc, info.as_ref()) {
+                    l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
+                }
+            } else {
+                l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
+            }
         }
         if parallel_rt {
             // Loom C50A/C67A: defer the post-build RT barrier until opposite-level RT,

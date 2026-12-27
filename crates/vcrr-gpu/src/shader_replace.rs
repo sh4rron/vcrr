@@ -243,6 +243,31 @@ pub(crate) fn positions_read() -> bool {
     })
 }
 
+static REPLACEMENTS_READ_POSITIONS: OnceLock<bool> = OnceLock::new();
+
+pub(crate) fn replacements_read_positions() -> bool {
+    let folder = FOLDER.get();
+    if folder.is_none() {
+        return true;
+    }
+    *REPLACEMENTS_READ_POSITIONS.get_or_init(|| {
+        let read = match folder {
+            Some(Ok(files)) => files.values().any(reads_positions_in_any_variant),
+            _ => true,
+        };
+        tracing::info!(read, "shader replacements: a variant of one binds the triangles' positions pool");
+        read
+    })
+}
+
+fn reads_positions_in_any_variant(file: &File) -> bool {
+    reads_positions(file)
+        || [&file.wide, &file.od, &file.at_6_10]
+            .into_iter()
+            .flatten()
+            .any(|variant| reads_positions_in_any_variant(variant))
+}
+
 /// Programs replaced; files refused (when the folder was read, or at a
 /// program's first use); files whose program does not translate.
 static REPLACED: AtomicU64 = AtomicU64::new(0);

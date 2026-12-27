@@ -218,7 +218,11 @@ impl Recording {
                 {
                     crate::barriers::t4_order_builds(&self.list);
                 }
-                self.list.BuildRaytracingAccelerationStructure(&desc, None);
+                if top || !vcrr_shader::emit::sites::nvapi_op98()
+                    || !crate::nvapi::build_blas_ex(&self.list, &desc, None)
+                {
+                    self.list.BuildRaytracingAccelerationStructure(&desc, None);
+                }
             }
             crate::barriers::t4_order_builds(&self.list);
             self.list.ResourceBarrier(&[crate::host::transition(scratch, uav, common)]);

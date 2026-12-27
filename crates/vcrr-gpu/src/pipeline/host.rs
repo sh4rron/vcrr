@@ -423,6 +423,8 @@ pub(crate) struct Stage {
     pub(crate) quad: bool,
     /// Root parameter of the layer's constants (`b13 space50`, `crate::tonemap`) when bound.
     pub(crate) layer_constants: Option<u32>,
+    /// Root parameter of the NVAPI op98 extension UAV table (`u127, space99`) when bound.
+    pub(crate) nvapi_extn_param: Option<u32>,
     /// The stage fell back to the unreplaced translation after D3D12 refused
     /// a pipeline using a shader replacement (`Shader::unreplaced_translated`).
     pub(crate) fallback: bool,
@@ -1104,6 +1106,12 @@ impl HostPipeline {
             stages.get(i).and_then(|&(s, _, q)| translation(s, q, fallback))
         }
 
+        let uses_nvapi = |shader: &Shader, translated: &Translated| -> Option<bool> {
+            if compute.is_none() || !vcrr_shader::emit::sites::nvapi_op98() {
+                return Some(false);
+            }
+            Some(vcrr_shader::emit::uses_nvapi_op98(&translated.dxil_bytes(shader)?))
+        };
         let mut bound = Vec::with_capacity(stages.len());
         let mut places = Vec::new();
         let mut canon_made: Option<(ID3D12RootSignature, Arc<[u8]>)> = None;
@@ -1158,6 +1166,7 @@ impl HostPipeline {
                             heap_structures: uses_heap_structures(&shader.hash, translated.replaced, &t.root_srvs),
                             quad,
                             layer_constants: None,
+                            nvapi_extn_param: None,
                             fallback,
                             specialized: specialized_stages[i].clone(),
                             plan: Plan::of(translated),
@@ -1173,12 +1182,16 @@ impl HostPipeline {
             let (shader, _, quad) = stages[0];
             let translated = resolve_stage(&stages, &specialized_stages, 0, fallback)?;
             let t = &translated.host;
+            let native = uses_nvapi(shader, translated)?;
             let global = cs_single_root && super::cs_canon::global_title_eligible(t, translated.replaced);
             let (promoted_samplers, mapped) = if global {
-                (super::cs_canon::title_static_samplers(aniso16), super::cs_canon::map_compute_stage_global(t))
+                (
+                    super::cs_canon::title_static_samplers(aniso16),
+                    super::cs_canon::map_compute_stage_global(t, native),
+                )
             } else {
                 let (registers, promoted) = super::cs_canon::declared_static_samplers(t, aniso16);
-                let mapped = super::cs_canon::map_compute_stage_with_samplers(t, &registers, &promoted);
+                let mapped = super::cs_canon::map_compute_stage_with_samplers(t, &registers, &promoted, native);
                 (promoted, mapped)
             };
             let root_key = |key: super::cs_canon::CsCanonKey| {
@@ -1187,6 +1200,7 @@ impl HostPipeline {
                         kind: key.kind,
                         root_data: RootDataStatic::Off,
                         aniso16,
+                        nvapi_extn: key.nvapi_extn,
                     }
                 } else {
                     super::cs_canon::CsCanonRootKey::Keyed(key, RootDataStatic::Off)
@@ -1222,6 +1236,7 @@ impl HostPipeline {
                                 heap_structures: uses_heap_structures(&shader.hash, translated.replaced, &t.root_srvs),
                                 quad,
                                 layer_constants: None,
+                                nvapi_extn_param: mapped.nvapi_extn_param,
                                 fallback,
                                 specialized: specialized_stages[0].clone(),
                                 plan: Plan::of(translated),
@@ -1301,10 +1316,15 @@ impl HostPipeline {
                         heap_structures: uses_heap_structures(&shader.hash, translated.replaced, &t.root_srvs),
                         quad,
                         layer_constants: None,
+                        nvapi_extn_param: None,
                         fallback,
                         specialized: specialized_stages[i].clone(),
                         plan: Plan::of(translated),
                     };
+                    if uses_nvapi(shader, translated)? {
+                        stage.nvapi_extn_param = Some(params.len() as u32);
+                        super::cs_canon::push_nvapi_table(&mut params, &mut ranges, visibility);
+                    }
                     if hdr_layer_constants(&shader.hash) {
                         stage.layer_constants = Some(params.len() as u32);
                         params.push(hdr_layer_cbv(visibility));
@@ -1597,8 +1617,10 @@ impl HostPipeline {
                 CS: code(0),
                 ..Default::default()
             };
+            let native = bound[0].nvapi_extn_param.is_some();
+            let salt = if native { "nvapi-u127-s99" } else { "" };
             let hdr_layer = has_layer_constants;
-            let name = super::blobs::name_with_hdr_mode("compute", &root_blob, &[code_bytes(&code(0))], "", hdr_layer, hdr_mode);
+            let name = super::blobs::name_with_hdr_mode("compute", &root_blob, &[code_bytes(&code(0))], salt, hdr_layer, hdr_mode);
             // Before the host compiles it: a crash in the driver's compiler
             // leaves this line without the "made" line after it.
             tracing::trace!(?shaders, "host pipeline: creating");
@@ -1607,8 +1629,19 @@ impl HostPipeline {
                 "compute",
                 // SAFETY: the description points at live data; the cached
                 // blob outlives the call.
-                |cached| unsafe {
-                    host.device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
+                |cached| {
+                    let _slot = native
+                        .then(|| {
+                            crate::nvapi::enter_extn_slot_space(
+                                &host.device,
+                                crate::nvapi::NVAPI_EXTN_REGISTER,
+                                crate::nvapi::NVAPI_EXTN_SPACE,
+                            )
+                        })
+                        .transpose()?;
+                    unsafe {
+                        host.device.CreateComputePipelineState(&*with_cached(&desc, cached, |d, c| d.CachedPSO = c))
+                    }
                 },
             );
             let pso = match made {
@@ -1644,6 +1677,7 @@ impl HostPipeline {
                     && !s.plan.structures
                     && !s.heap_structures
                     && s.layer_constants.is_none()
+                    && s.nvapi_extn_param.is_none()
                     && !s.walks_listed
                     && s.flat_tables.is_empty()
                     && s.promo_cbvs.is_empty()
@@ -1772,6 +1806,7 @@ impl HostPipeline {
                     && !s.plan.structures
                     && !s.heap_structures
                     && s.layer_constants.is_none()
+                    && s.nvapi_extn_param.is_none()
                     && !s.walks_listed
                     && s.flat_tables.is_empty()
                     && s.promo_cbvs.is_empty()
@@ -1932,6 +1967,7 @@ impl HostPipeline {
                 && !s.plan.structures
                 && !s.heap_structures
                 && s.layer_constants.is_none()
+                && s.nvapi_extn_param.is_none()
                 && !s.walks_listed
                 && s.flat_tables.is_empty()
                 && s.promo_cbvs.is_empty()

@@ -1625,6 +1625,11 @@ impl HostHeap {
         self.shifts.as_ref().map(|s| &s.0)
     }
 
+    #[inline]
+    pub(crate) fn paging_id(&self) -> u64 {
+        self.paging_id
+    }
+
     /// Host slot `index` now holds a view that begins `shift` bytes before
     /// the console's view it was made from (0: any view but a raw buffer
     /// view made so; see the field). Written with the slot's descriptor,

@@ -2616,6 +2616,7 @@ fn create() -> windows::core::Result<Host> {
             crate::shader_replace::triangle_positions(),
             native && vendor_id == Some(0x8086),
         );
+        crate::nvapi::qualify_rt_positions_on(&device, vendor_id, native);
         // NVIDIA graphics stages add `USER_ZERO` to user-data rows to avoid stale root constants (#2811).
         vcrr_shader::emit::set_host_nvidia(vendor_id == Some(0x10de));
         // Pass the actual adapter capability through to the shader compiler.
