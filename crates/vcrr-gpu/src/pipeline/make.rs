@@ -689,8 +689,18 @@ pub(super) fn failed(p: &Pending) -> bool {
 
 /// The host pipeline if it is made (or is made within the frame's budget);
 /// queues it on first use.
-#[inline(never)]
+#[inline]
 pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
+    if p.asked.load(Ordering::Relaxed) != u64::MAX
+        && let Some(made) = p.made.get()
+    {
+        return made.as_ref();
+    }
+    ready_slow(p)
+}
+
+#[inline(never)]
+fn ready_slow(p: &Arc<Pending>) -> Option<&HostPipeline> {
     let frame = crate::frame::current();
     if first_ask(p, frame) {
         if let Some(base) = &p.base {

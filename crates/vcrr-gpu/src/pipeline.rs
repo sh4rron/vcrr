@@ -1049,6 +1049,9 @@ struct Pipeline {
     /// What its host pipeline is made from, and the host pipeline once made
     /// (by a worker: the title may release the pipeline meanwhile).
     host: Arc<make::Pending>,
+    /// Cached pointer to `host.made` once settled, avoiding OnceLock/first_ask
+    /// overhead on every draw/dispatch after the pipeline is ready.
+    settled: std::sync::atomic::AtomicPtr<host::HostPipeline>,
     /// Its quad mask variant's ([`quad_pipeline`]): the one queued at the
     /// start if the list had it (`make::listed`), else queued when a draw
     /// first asks for it.
@@ -1107,7 +1110,16 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
             return Some(sub);
         }
     }
-    make::ready(&p.host)
+    let settled = p.settled.load(std::sync::atomic::Ordering::Acquire);
+    if !settled.is_null() {
+        // SAFETY: borrows from `p.host.made` OnceLock, which is never cleared.
+        return Some(unsafe { &*settled });
+    }
+    let made = make::ready(&p.host);
+    if let Some(host) = made {
+        p.settled.store(std::ptr::from_ref(host).cast_mut(), std::sync::atomic::Ordering::Release);
+    }
+    made
 }
 
 /// Stable pipeline key and first shader hash for an indirect-drop report.
@@ -1342,6 +1354,7 @@ fn hand_out(
         object: Object::new(&FUNCTIONS),
         packet: [0; 8],
         host,
+        settled: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
         quad,
         builder,
         skipped,
@@ -1757,6 +1770,7 @@ pub(crate) fn test_indirect_split_compute_pipeline(
         shaders,
         bound: std::sync::atomic::AtomicBool::new(true),
         host: pending,
+        settled: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
         quad: OnceLock::new(),
         builder: false,
         skipped: false,
