@@ -426,7 +426,9 @@ fn trim_spill_caches() {
     crate::rt::trim_spare_slabs();
     crate::mips::trim_if_needed();
     crate::heaps::trim_idle();
-    crate::card_pool::trim(SPILL_CARD_POOL_KEEP_EMPTY);
+    crate::directslab::reclaim();
+    let keep_card_pool = if past() > 0 { 0 } else { SPILL_CARD_POOL_KEEP_EMPTY };
+    crate::card_pool::trim(keep_card_pool);
 }
 
 struct SpillTrimRunning;
@@ -481,7 +483,7 @@ pub(crate) fn past_target_now() -> Option<bool> {
 
 fn trim_empty_heaps(refreshed: Option<Option<Figures>>) {
     if let Some(figures) = refreshed {
-        crate::texheap::keep_empty(spare_bytes(figures, crate::texheap::empty_bytes()));
+        crate::texheap::keep_empty(spare_bytes_for(figures, crate::texheap::empty_bytes(), crate::texheap::block()));
         check_wddm_spill_guard(figures);
     }
 }
@@ -490,18 +492,22 @@ fn trim_empty_heaps(refreshed: Option<Option<Figures>>) {
 /// together, however much room the card has.
 pub(crate) const SPARE_MOST: u64 = 1 << 30;
 /// The bytes of empty heaps the pools keep together however tight the card
-/// is, retaining the heaps that emptied most recently.
+/// is on default 64 MiB blocks, retaining the heaps that emptied most recently.
+#[cfg(test)]
 pub(crate) const SPARE_LEAST: u64 = 2 * crate::texheap::BLOCK;
 
 /// How many bytes of empty heaps the streamed textures' pools keep
 /// together, by the card's room: half of what the use other than the
-/// `kept` empty heaps leaves under the target, between [`SPARE_LEAST`] and
-/// [`SPARE_MOST`]; with no figures, [`SPARE_LEAST`].
-pub(crate) fn spare_bytes(figures: Option<Figures>, kept: u64) -> u64 {
+/// `kept` empty heaps leaves under the target, bounded by `block` (one block
+/// when already past target, two blocks otherwise) and [`SPARE_MOST`].
+pub(crate) fn spare_bytes_for(figures: Option<Figures>, kept: u64, block: u64) -> u64 {
+    let block = block.max(crate::texheap::TINY_CARD_BLOCK);
+    let tight = figures.is_some_and(|f| f.used > f.target());
+    let least = if tight { block } else { 2 * block };
     let room = figures.map_or(0, |f| {
         f.target().saturating_sub(f.used.saturating_sub(kept))
     });
-    (room / 2).clamp(SPARE_LEAST, SPARE_MOST)
+    (room / 2).clamp(least, SPARE_MOST)
 }
 
 /// The card's memory as the layer goes by it this frame; `None`: the
@@ -976,6 +982,21 @@ mod share_tests {
         assert!(!near_or_over_budget(budget, budget - 429 * MIB));
         assert!(near_or_over_budget(budget, budget - 428 * MIB));
         assert!(near_or_over_budget(budget, budget + 256 * MIB));
+    }
+
+    #[test]
+    fn spare_bytes_for_scales_to_small_card_block_and_tightens_past_target() {
+        use super::{Figures, spare_bytes_for};
+        const MIB: u64 = 1 << 20;
+        let block_8g = crate::texheap::SMALL_CARD_BLOCK;
+        let budget = 7000 * MIB;
+        let target = Figures { budget, system: budget, used: 0 }.target();
+        let calm = Figures { budget, system: budget, used: target - 32 * MIB };
+        let tight = Figures { budget, system: budget, used: target + 32 * MIB };
+        assert_eq!(spare_bytes_for(None, 0, block_8g), 2 * block_8g);
+        assert_eq!(spare_bytes_for(Some(calm), 0, block_8g), 2 * block_8g);
+        assert_eq!(spare_bytes_for(Some(tight), 0, block_8g), block_8g);
+        assert_eq!(spare_bytes_for(Some(tight), 0, crate::texheap::TINY_CARD_BLOCK), crate::texheap::TINY_CARD_BLOCK);
     }
 
     #[test]
