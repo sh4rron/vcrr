@@ -237,7 +237,7 @@ const LOWER_LEAST: u64 = 32 << 20;
 /// programs hold and do not use; from about 400 MB on it moves what the frame works with into the
 /// PC's memory, and does not bring it back: with ray reconstruction and frame generation on a card
 /// of 8 GB a drive in the city fell from 22 frames a second to 4 and stayed there.
-const PAST_MOST: u64 = 32 << 20;
+const PAST_MOST: u64 = 192 << 20;
 /// The most the pool gives up of its lowered budget for that ([`held_down`]), down to the least an
 /// automatic budget is.
 const DOWN_MOST: u64 = 768 << 20;
@@ -312,7 +312,7 @@ const AUTO_FLOOR: u64 = 2880 << 20;
 const EIGHT_GB_AUTO_CEIL: u64 = 4000 << 20;
 /// Lower startup ceiling on <=8 GiB cards when frame generation is active at >=1440p,
 /// leaving headroom for FG surfaces so the title's category budgets match the card from frame 1.
-const EIGHT_GB_FG_HIGHRES_AUTO_CEIL: u64 = 3200 << 20;
+const EIGHT_GB_FG_HIGHRES_AUTO_CEIL: u64 = 3600 << 20;
 const EIGHT_GB_VRAM_MAX: u64 = (8 << 30) + (512 << 20);
 
 fn is_highres_for_fg(size: Option<[u32; 2]>) -> bool {
@@ -2900,10 +2900,10 @@ mod tests {
         let at = |now: u64, used: u64, past: u64, free: u64, since: u64| {
             held_down(now * MIB, used * MIB, past * MIB, free * MIB, 4000 * MIB, since).map(|to| to / MIB)
         };
-        assert_eq!(at(4000, 3990, 32, 0, 100), None, "within PAST_MOST is let be");
-        assert_eq!(at(4000, 3990, 232, 0, DOWN_LOOKS), Some(3790));
-        assert_eq!(at(4000, 3990, 232, 0, DOWN_LOOKS - 1), Some(4000), "the use follows a step only later");
-        assert_eq!(at(4128, 4100, 158, 0, 100), Some(3974), "a raised budget too");
+        assert_eq!(at(4000, 3990, 192, 0, 100), None, "within PAST_MOST is let be");
+        assert_eq!(at(4000, 3990, 392, 0, DOWN_LOOKS), Some(3790));
+        assert_eq!(at(4000, 3990, 392, 0, DOWN_LOOKS - 1), Some(4000), "the use follows a step only later");
+        assert_eq!(at(4128, 4100, 318, 0, 100), Some(3974), "a raised budget too");
         assert_eq!(at(3790, 3700, 1000, 0, 100), Some(3232), "not without end");
         assert_eq!(at(3790, 3700, 0, 32, 100), Some(3790), "no room for a step");
         assert_eq!(at(3790, 3700, 0, 64, RAISE_LOOKS), Some(3854));
@@ -2924,10 +2924,10 @@ mod tests {
             t.budget() / MIB
         };
         T_USED.store(3900 * MIB, Relaxed);
-        assert_eq!(after(DOWN_LOOKS, 32, 0), 4000);
-        assert_eq!(after(1, 332, 0), 3900, "it goes down with the use");
+        assert_eq!(after(DOWN_LOOKS, 192, 0), 4000);
+        assert_eq!(after(1, 492, 0), 3900, "it goes down with the use");
         T_USED.store(3500 * MIB, Relaxed);
-        assert_eq!(after(1, 332, 0), 3600);
+        assert_eq!(after(1, 492, 0), 3600);
         assert_eq!(after(RAISE_LOOKS, 0, 0), 3600, "does not raise back without free card memory");
         assert_eq!(after(RAISE_LOOKS, 0, 64), 3664);
         assert!((0..8).all(|_| after(RAISE_LOOKS, 0, 64) <= 4000));
@@ -2939,7 +2939,7 @@ mod tests {
     }
 
     #[test]
-    fn eight_gb_fg_highres_auto_stream_budget_caps_to_3200_mib() {
+    fn eight_gb_fg_highres_auto_stream_budget_caps_to_3600_mib() {
         let normal = auto_stream_budget_for(0, 7200 * MIB, 8192 * MIB, false);
         let fg_1440p = auto_stream_budget_for(0, 7200 * MIB, 8192 * MIB, true);
         assert_eq!(normal, EIGHT_GB_AUTO_CEIL);
