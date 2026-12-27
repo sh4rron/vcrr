@@ -348,6 +348,41 @@ pub(crate) fn remake(handle: u64, by: host::By) {
     with_host_or_pending(handle, |host, index| host.remake(index, handle, by));
 }
 
+/// Batched [`remake`]: caches the resolved shader-visible heap across handles
+/// in the same heap (99%+ of texture/mip drain remakes) to avoid repeated heap
+/// scans on the submit thread.
+pub(crate) fn remake_batch(handles: &[u64], by: host::By) {
+    if handles.is_empty() {
+        return;
+    }
+    let Some(heaps) = (unsafe { SHADER_HEAPS_READ.load(std::sync::atomic::Ordering::Acquire).as_ref() }) else {
+        return;
+    };
+    let mut cached: Option<(u64, u64, &Heap, &host::HostHeap)> = None;
+    for &handle in handles {
+        if let Some((start, end, heap, host)) = cached
+            && (start..end).contains(&handle)
+        {
+            if let Some(index) = heap.index(handle) {
+                host.remake(index, handle, by);
+            }
+            continue;
+        }
+        if let Some(&(start, end, at)) = heaps.iter().find(|&&(s, e, _)| (s..e).contains(&handle)) {
+            // SAFETY: registered heaps live until Drop, matching `shader_slot`.
+            let heap = unsafe { &*(at as *const Heap) };
+            if let Some(Some(host)) = heap.host.get() {
+                cached = Some((start, end, heap, host));
+                if let Some(index) = heap.index(handle) {
+                    host.remake(index, handle, by);
+                }
+                continue;
+            }
+        }
+        remake(handle, by);
+    }
+}
+
 /// The view slots, as (title heap, index), that show a resource placed in
 /// one of `heaps`, by address those of replaced layouts of the title's alias
 /// pool (`crate::poolheap`), which their records do not name any more. The
@@ -981,8 +1016,7 @@ fn shape_known(shape: &Shape, h: u64) -> Option<u32> {
 /// buffer view at `address` of shape `shape`: a ring name for a view of
 /// per-frame memory whose shape has no number and was not seen in earlier
 /// frames, else the shape's number and the address as before.
-fn named_words(view: &View, shape: Shape, address: u64) -> Option<[u32; 2]> {
-    let h = shape_hash(&shape);
+fn named_words_hashed(view: &View, shape: Shape, h: u64, address: u64) -> Option<[u32; 2]> {
     if desc_shape_fast_on() {
         if let Some(n) = shape_known(&shape, h) {
             return Some(placed_words(n, address));
@@ -996,12 +1030,17 @@ fn named_words(view: &View, shape: Shape, address: u64) -> Option<[u32; 2]> {
         return shape_number_hashed(shape, h).map(|n| placed_words(n, address));
     }
     if shape_known(&shape, h).is_some() || !stage::per_frame(view) || setnames::recurring(h) {
-        return shape_number(shape).map(|n| placed_words(n, address));
+        return shape_number_hashed(shape, h).map(|n| placed_words(n, address));
     }
     if let Some(name) = setnames::name(view) {
         return Some(placed_words(setnames::FRAMED_SHAPE, name));
     }
-    shape_number(shape).map(|n| placed_words(n, address))
+    shape_number_hashed(shape, h).map(|n| placed_words(n, address))
+}
+
+fn named_words(view: &View, shape: Shape, address: u64) -> Option<[u32; 2]> {
+    let h = shape_hash(&shape);
+    named_words_hashed(view, shape, h, address)
 }
 
 /// Whether the record words `i`, `generation` name a view by the ring of
@@ -1099,17 +1138,22 @@ fn normalize_placed_desc(unordered: bool, desc: &[u32; 16]) -> [u32; 16] {
     out
 }
 
-/// A placed view's shape and its address.
-fn shape_of(unordered: bool, resource: &[u32; 14], desc: &[u32; 16]) -> (Shape, u64) {
-    let resource = crate::resource::placed_desc_key(resource);
-    let desc = normalize_placed_desc(unordered, desc);
+/// A placed view's shape and its address when `resource` and `desc` are already normalized.
+fn shape_of_normalized(unordered: bool, resource: &[u32; 14], desc: &[u32; 16]) -> (Shape, u64) {
     let mut rest = [0u32; 14];
     rest[..10].copy_from_slice(&desc[..10]);
     rest[10..].copy_from_slice(&desc[12..]);
     (
-        (unordered, resource, rest),
+        (unordered, *resource, rest),
         u64::from(desc[10]) | u64::from(desc[11]) << 32,
     )
+}
+
+/// A placed view's shape and its address.
+fn shape_of(unordered: bool, resource: &[u32; 14], desc: &[u32; 16]) -> (Shape, u64) {
+    let resource = crate::resource::placed_desc_key(resource);
+    let desc = normalize_placed_desc(unordered, desc);
+    shape_of_normalized(unordered, &resource, &desc)
 }
 
 /// The record words that name the view of placed memory at `address` with
@@ -1312,15 +1356,49 @@ fn words_for(view: View) -> [u32; 2] {
         }
         _ => {}
     }
+    interned_words(&view)
+}
+
+fn interned_words(view: &View) -> [u32; 2] {
     // Fast read-lock lookup: avoids exclusive lock contention across 8
     // recording workers for the 99%+ of views already interned in `VIEWS`.
     {
         let views = VIEWS.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(&i) = views.index.get(&view) {
+        if let Some(&i) = views.index.get(view) {
             return [i, views.list[i as usize].1];
         }
     }
-    VIEWS.write().unwrap_or_else(|e| e.into_inner()).entry(view)
+    VIEWS.write().unwrap_or_else(|e| e.into_inner()).entry(view.clone())
+}
+
+/// Single-hash fast path for already-normalized placed views (`placed_record`):
+/// avoids re-normalizing `resource`/`desc`, avoids cloning `View`, and hashes
+/// `shape` once across `mips`, `setnames`, and `shape_number`.
+fn words_for_placed_normalized(view: &View) -> [u32; 2] {
+    let View::Placed(unordered, resource, desc) = view else {
+        return words_for(view.clone());
+    };
+    let (shape, address) = shape_of_normalized(*unordered, resource, desc);
+    let h = shape_hash(&shape);
+    if crate::mips::is_handle(address)
+        && let Some(n) = shape_number_hashed(shape, h)
+    {
+        return mip_words(n, address);
+    }
+    if address >> PLACED_ADDRESS_BITS == 0 {
+        if setnames::on()
+            && resource[0] == 1
+            && let Some(words) = named_words_hashed(view, shape, h, address)
+        {
+            return words;
+        }
+        if let Some(n) = shape_number_hashed(shape, h) {
+            #[cfg(feature = "diagnostics")]
+            NAMED_WHOLE[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return placed_words(n, address);
+        }
+    }
+    interned_words(view)
 }
 
 /// For the memory line: the distinct views kept ([`Views`]), those of them
@@ -2859,9 +2937,8 @@ fn placed_record(handle: u64, view: View) {
     if handle == 0 {
         return;
     }
-    let host = view.clone();
-    let [i, generation] = words_for(view);
-    let carried = stage::carry(&host, i, generation);
+    let [i, generation] = words_for_placed_normalized(&view);
+    let carried = stage::carry(&view, i, generation);
     write_words(handle, i, generation, Some(carried));
     // With the padding normalized ([`normalize_placed_desc`]) a view of a
     // texture placed where one of the same shape was gets the record that
@@ -3152,6 +3229,28 @@ mod tests {
         assert_eq!(norm_uav[10], uav[10]);
         assert_eq!(norm_uav[11], uav[11]);
         assert_eq!(&norm_uav[12..], &[0; 4]);
+    }
+
+    #[test]
+    fn words_for_placed_normalized_matches_words_for() {
+        let mut res = [0u32; 14];
+        res[0] = 3; // Texture2D
+        res[4] = 256;
+        res[6] = 256;
+        res[7] = 1 | (1 << 16);
+        res[8] = 28;
+        let mut desc = [0u32; 16];
+        desc[0] = 28;
+        desc[1] = 4; // Texture2D SRV
+        desc[2] = 0x1688;
+        desc[3] = 0;
+        desc[4] = 1;
+        desc[10] = 0x1234_0000;
+        desc[11] = 0x0000_0001;
+        let norm_res = crate::resource::placed_desc_key(&res);
+        let norm_desc = normalize_placed_desc(false, &desc);
+        let v = super::View::placed(false, norm_res, norm_desc);
+        assert_eq!(super::words_for_placed_normalized(&v), super::words_for(v.clone()));
     }
 }
 
