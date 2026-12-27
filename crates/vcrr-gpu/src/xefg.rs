@@ -40,6 +40,7 @@ const RES_HUDLESS_COLOR: u32 = 0;
 const RES_DEPTH: u32 = 1;
 const RES_MOTION_VECTOR: u32 = 2;
 const RES_BACK_BUFFER: u32 = 4;
+const RV_UNTIL_NEXT_PRESENT: u32 = 0;
 const RV_ONLY_NOW: u32 = 1;
 const UI_MODE_BACKBUFFER_HUDLESS: u32 = 4;
 const LOG_WARNING: u32 = 2;
@@ -347,6 +348,9 @@ struct Running {
     tagged: bool,
     /// The frame id last given to `xellSleep`.
     slept: Option<u32>,
+    /// Keeps the last 2 tagged depth/MV `InputCopies` alive across `Present` so
+    /// `RV_UNTIL_NEXT_PRESENT` inputs are never reused before XeSS finishes reading them.
+    kept_inputs: std::collections::VecDeque<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
     meter: Meter,
 }
 
@@ -427,10 +431,13 @@ fn held() -> std::sync::MutexGuard<'static, Option<Running>> {
 /// The presenter let go of its swap chain: if it was Intel's, its context and XeLL's are destroyed (the card has run
 /// all that used them, and no reference of ours to the swap chain is left).
 pub(crate) fn gone() {
-    let Some(r) = held().take() else { return };
+    let Some(mut r) = held().take() else { return };
     PRESENTS.store(false, Release);
     SHOWN_EACH.store(0, Relaxed);
     CAPPED_TO.store(0, Relaxed);
+    for kept in r.kept_inputs.drain(..) {
+        crate::host::retire(kept);
+    }
     if let Some(api) = api() {
         destroy(api, r.fg, r.xell);
         tracing::info!("XeSS frame generation: its swap chain is gone");
@@ -560,7 +567,17 @@ fn make(
         multiplier = interpolated.saturating_add(1),
         "XeSS frame generation: its swap chain presents"
     );
-    *held() = Some(Running { fg, xell, id: 0, flags, enabled: false, tagged: false, slept: None, meter: Meter::new() });
+    *held() = Some(Running {
+        fg,
+        xell,
+        id: 0,
+        flags,
+        enabled: false,
+        tagged: false,
+        slept: None,
+        kept_inputs: std::collections::VecDeque::with_capacity(3),
+        meter: Meter::new(),
+    });
     SHOWN_EACH.store(0, Relaxed);
     PRESENTS.store(true, Release);
     Some(swap_chain)
@@ -620,9 +637,9 @@ pub(crate) fn tag(
         crate::host::retire(input.keep);
         return None;
     }
-    let tag = |kind: u32, res: &ID3D12Resource, (base, size): ([u32; 2], [u32; 2]), state: D3D12_RESOURCE_STATES| ResourceData {
+    let tag = |kind: u32, validity: u32, res: &ID3D12Resource, (base, size): ([u32; 2], [u32; 2]), state: D3D12_RESOURCE_STATES| ResourceData {
         kind,
-        validity: RV_ONLY_NOW,
+        validity,
         base,
         size,
         resource: res.as_raw(),
@@ -641,18 +658,20 @@ pub(crate) fn tag(
     let raw = list.as_raw();
     let (depth_area, mv_area) = input_areas(input.render, input.vectors_size);
     let picture = picture_area(bars, size);
-    // SAFETY: a live context and an open list; `input.keep` holds the `Arc<InputCopies>` on `list` until it finishes.
+    // SAFETY: a live context and an open list; `input.keep` holds `depth` and
+    // `vectors` alive in `r.kept_inputs` across Present until retired behind GPU
+    // completion, so `RV_UNTIL_NEXT_PRESENT` avoids XeSS copying depth/MV every frame.
     let code = unsafe {
-        let mut code = (api.tag_resource)(r.fg, raw, id, &tag(RES_DEPTH, &input.depth, depth_area, rest));
+        let mut code = (api.tag_resource)(r.fg, raw, id, &tag(RES_DEPTH, RV_UNTIL_NEXT_PRESENT, &input.depth, depth_area, rest));
         if code == SUCCESS {
-            code = (api.tag_resource)(r.fg, raw, id, &tag(RES_MOTION_VECTOR, &input.vectors, mv_area, rest));
+            code = (api.tag_resource)(r.fg, raw, id, &tag(RES_MOTION_VECTOR, RV_UNTIL_NEXT_PRESENT, &input.vectors, mv_area, rest));
         }
         if code == SUCCESS {
-            code = (api.tag_resource)(r.fg, raw, id, &tag(RES_HUDLESS_COLOR, hudless, picture, hudless_state));
+            code = (api.tag_resource)(r.fg, raw, id, &tag(RES_HUDLESS_COLOR, RV_ONLY_NOW, hudless, picture, hudless_state));
         }
         if code == SUCCESS && bars.is_some() {
             // Of this one only the part is read: the back buffer is the swap chain's own.
-            code = (api.tag_resource)(r.fg, raw, id, &tag(RES_BACK_BUFFER, hudless, picture, hudless_state));
+            code = (api.tag_resource)(r.fg, raw, id, &tag(RES_BACK_BUFFER, RV_ONLY_NOW, hudless, picture, hudless_state));
         }
         if code == SUCCESS {
             code = (api.tag_constants)(r.fg, id, &constants);
@@ -667,6 +686,12 @@ pub(crate) fn tag(
         set_enabled(api, r, false);
         // Some may have been tagged (recorded into the list) before the failure.
         return Some(input.keep);
+    }
+    r.kept_inputs.push_back(input.keep.clone());
+    while r.kept_inputs.len() > 2 {
+        if let Some(old) = r.kept_inputs.pop_front() {
+            crate::host::retire(old);
+        }
     }
     r.tagged = true;
     set_enabled(api, r, true);

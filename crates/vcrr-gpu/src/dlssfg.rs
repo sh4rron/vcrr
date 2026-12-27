@@ -981,7 +981,7 @@ struct Inputs {
 }
 
 static COPIES: Mutex<VecDeque<Arc<InputCopies>>> = Mutex::new(VecDeque::new());
-const MAX_COPIES: usize = 4;
+const MAX_COPIES: usize = 6;
 
 /// Streamline may still be reading tags from earlier presents when the next
 /// dispatch writes inputs. Hold distinct pairs until both the recording and
