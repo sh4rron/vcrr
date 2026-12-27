@@ -267,23 +267,26 @@ void weight_norm(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dt
         uint start = h0 % 81u;
         uint stride = 11u + 3u * ((h0 >> 8) & 15u);
 
+        uint k = start;
         for (uint step = 0u; step < 81u && cnt < group_size; ++step) {
-            uint k = (start + step * stride) % 81u;
-            if (k == 40u)
-                continue;
-            int dy = int(k / 9u) - 4;
-            int dx = int(k % 9u) - 4;
-            uint nx = uint(int(lx) + dx);
-            uint ny = uint(int(ly) + dy);
-            float2 yrn = tile_yr[ny * 32u + nx];
-            if (yrn.y < 0.0 || abs(yrn.y - r0) > max_rough_diff)
-                continue;
-            if (dot(unpack_n10(tile_n[ny * 32u + nx]), n0) < NORMAL_DOT_MIN)
-                continue;
-            float w1n = 1.0 / (1.0 + s1 * yrn.x);
-            sum_wy += w1n * yrn.x;
-            sum_w1 += w1n;
-            cnt += 1u;
+            if (k != 40u) {
+                uint q = (k * 57u) >> 9u;
+                int dy = int(q) - 4;
+                int dx = int(k - q * 9u) - 4;
+                uint nx = uint(int(lx) + dx);
+                uint ny = uint(int(ly) + dy);
+                float2 yrn = tile_yr[ny * 32u + nx];
+                if (yrn.y >= 0.0 && abs(yrn.y - r0) <= max_rough_diff
+                    && dot(unpack_n10(tile_n[ny * 32u + nx]), n0) >= NORMAL_DOT_MIN) {
+                    float w1n = 1.0 / (1.0 + s1 * yrn.x);
+                    sum_wy += w1n * yrn.x;
+                    sum_w1 += w1n;
+                    cnt += 1u;
+                }
+            }
+            k += stride;
+            if (k >= 81u)
+                k -= 81u;
         }
         float a = sum_wy / sum_w1;
         w2_tile[wy * 24u + wx] = 1.0 / (1.0 + s2 * a);
@@ -334,21 +337,42 @@ void weight_norm(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dt
     float cnt_w2 = 0.0;
     float wide = smoothstep(WIDE_FROM, WIDE_FULL, r0);
     float4 mean = 0.0;
-    for (int dy = -wr; dy <= wr; ++dy) {
-        for (int dx = -wr; dx <= wr; ++dx) {
-            float w2n = w2_tile[(uint(int(wy) + dy)) * 24u + (uint(int(wx) + dx))];
-            if (w2n <= 0.0)
-                continue;
-            uint nx = uint(int(lx) + dx);
-            uint ny = uint(int(ly) + dy);
-            if (abs(tile_yr[ny * 32u + nx].y - r0) > max_rough_diff)
-                continue;
-            if (dot(unpack_n10(tile_n[ny * 32u + nx]), n0) < NORMAL_DOT_MIN)
-                continue;
-            sum_w2 += w2n;
-            cnt_w2 += 1.0;
-            uint2 cn = tile_c[ny * 32u + nx];
-            mean += float4(f16tof32(cn.x), f16tof32(cn.x >> 16), f16tof32(cn.y), 1.0) / (1.0 + s1 * tile_yr[ny * 32u + nx].x);
+    if (wide > 0.0) {
+        for (int dy = -wr; dy <= wr; ++dy) {
+            uint wrow = uint(int(wy) + dy) * 24u;
+            uint lrow = uint(int(ly) + dy) * 32u;
+            for (int dx = -wr; dx <= wr; ++dx) {
+                float w2n = w2_tile[wrow + uint(int(wx) + dx)];
+                if (w2n <= 0.0)
+                    continue;
+                uint ti = lrow + uint(int(lx) + dx);
+                float2 yrn = tile_yr[ti];
+                if (abs(yrn.y - r0) > max_rough_diff)
+                    continue;
+                if (dot(unpack_n10(tile_n[ti]), n0) < NORMAL_DOT_MIN)
+                    continue;
+                sum_w2 += w2n;
+                cnt_w2 += 1.0;
+                uint2 cn = tile_c[ti];
+                mean += float4(f16tof32(cn.x), f16tof32(cn.x >> 16), f16tof32(cn.y), 1.0) / (1.0 + s1 * yrn.x);
+            }
+        }
+    } else {
+        for (int dy = -wr; dy <= wr; ++dy) {
+            uint wrow = uint(int(wy) + dy) * 24u;
+            uint lrow = uint(int(ly) + dy) * 32u;
+            for (int dx = -wr; dx <= wr; ++dx) {
+                float w2n = w2_tile[wrow + uint(int(wx) + dx)];
+                if (w2n <= 0.0)
+                    continue;
+                uint ti = lrow + uint(int(lx) + dx);
+                if (abs(tile_yr[ti].y - r0) > max_rough_diff)
+                    continue;
+                if (dot(unpack_n10(tile_n[ti]), n0) < NORMAL_DOT_MIN)
+                    continue;
+                sum_w2 += w2n;
+                cnt_w2 += 1.0;
+            }
         }
     }
     float w1_0 = 1.0 / (1.0 + s1 * y0);
@@ -516,29 +540,29 @@ pub(crate) fn apply(
     exposure_words: Option<[u32; 10]>,
     lit: usize,
     c: Inputs,
-) -> bool {
-    let Some(rays) = RAYS.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return false };
+) -> Option<bool> {
+    let rays = RAYS.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
     if c.scales_gpu.is_none()
         && (!c.in_scale.is_finite() || !c.out_scale.is_finite() || c.in_scale <= 0.0 || c.out_scale <= 0.0)
     {
-        return false;
+        return None;
     }
     if c.frame_gpu.is_none() && (!c.s1_const.is_finite() || !c.s2_const.is_finite() || c.s2_const <= 0.0) {
-        return false;
+        return None;
     }
-    let (Some(pass), Some(host)) = (pass(), crate::host::host()) else { return false };
+    let (Some(pass), Some(host)) = (pass(), crate::host::host()) else { return None };
     let [Some((to, to_layout)), Some((from, from_layout)), Some((mat, mat_layout)), Some((light, light_layout))] =
         [lit, samples, material, exposure].map(|t| texture(list, t))
     else {
-        return false;
+        return None;
     };
-    let Some(rays_layout) = list.layout_now(&rays) else { return false };
+    let rays_layout = list.layout_now(&rays)?;
     // The target takes unordered access where it is (the resolve just wrote it so).
     if !crate::barriers::unordered_layout(to_layout) {
         if SKIPPED.fetch_add(1, Relaxed) == 0 {
             tracing::info!(layout = to_layout, "Ray Reconstruction: reflection weight pass skipped, its target is not in an unordered access layout");
         }
-        return false;
+        return None;
     }
     // SAFETY: live textures' descriptions.
     let [to_desc, from_desc, words_desc, mat_desc] =
@@ -560,7 +584,7 @@ pub(crate) fn apply(
                 "Ray Reconstruction: reflection weight pass skipped due to mismatched texture size or format"
             );
         }
-        return false;
+        return None;
     }
     let win_radius: u32 = 4;
     // The read textures to a shader resource layout and back where they are not in one already.
@@ -573,8 +597,16 @@ pub(crate) fn apply(
             back.push(home);
         }
     }
-    let first = pass.next.fetch_add(1, Relaxed) % RUNS * RUN;
-    let cpu = |k: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + ((first + k) * pass.step) as usize };
+    let (base_cpu, base_gpu, step, heaps_kept) = match list.take_bound_ring_run(RUN as usize) {
+        Some((cpu, gpu, step)) => (cpu, gpu, step, true),
+        None => {
+            let first = pass.next.fetch_add(1, Relaxed) % RUNS * RUN;
+            let cpu = pass.cpu + (first * pass.step) as usize;
+            let gpu = pass.gpu + u64::from(first * pass.step);
+            (cpu, gpu, pass.step, false)
+        }
+    };
+    let cpu = |k: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: base_cpu + (k * step) as usize };
     let mat_srv = material_words.map(|w| crate::descriptor::host::srv_desc(&w));
     let exp_srv = exposure_words.map(|w| crate::descriptor::host::srv_desc(&w));
     // Every ray of the opaque layer is traced ([`KEEP_ALL`]): no adaptive rate, no rate scale.
@@ -592,7 +624,7 @@ pub(crate) fn apply(
     ];
     let l = &list.list;
     // SAFETY: an open list; every texture and buffer is live and held by the list below; the
-    // views go into slots of our own heap no list in flight still reads (a ring of RUNS).
+    // views go into either the currently bound title heap's PlaneRing (fence-guarded) or pass.views.
     unsafe {
         host.device.CreateShaderResourceView(&from.texture, None, cpu(0));
         host.device.CreateShaderResourceView(&rays.texture, None, cpu(1));
@@ -603,11 +635,13 @@ pub(crate) fn apply(
         host.device.CreateUnorderedAccessView(&to.texture, None, None, cpu(6));
         crate::barriers::record_textures(l, &to_read);
         l.ResourceBarrier(&[uav_barrier(&to.texture)]);
-        l.SetDescriptorHeaps(&[Some(pass.views.clone())]);
+        if !heaps_kept {
+            l.SetDescriptorHeaps(&[Some(pass.views.clone())]);
+        }
         l.SetComputeRootSignature(&pass.root);
         l.SetPipelineState(&pass.stage);
         l.SetComputeRoot32BitConstants(0, root_constants.len() as u32, root_constants.as_ptr().cast(), 0);
-        l.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: pass.gpu + u64::from(first * pass.step) });
+        l.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: base_gpu });
         l.Dispatch((to_desc.Width as u32).div_ceil(16), to_desc.Height.div_ceil(16), 1);
         l.ResourceBarrier(&[uav_barrier(&to.texture)]);
         crate::barriers::record_textures(l, &back);
@@ -626,11 +660,12 @@ pub(crate) fn apply(
             size = ?(to_desc.Width, to_desc.Height),
             gpu_scales = c.scales_gpu.is_some(),
             gpu_frame = c.frame_gpu.is_some(),
+            heaps_kept,
             win_radius,
             "Ray Reconstruction: raw reflections, two-stage reflection weight normalisation active"
         );
     }
-    true
+    Some(heaps_kept)
 }
 
 #[cfg(all(test, windows))]

@@ -3237,6 +3237,10 @@ impl PlaneRing {
         self.slots().take(needed, finished)
     }
 
+    fn take_contiguous(&self, needed: usize, finished: u64) -> Option<u16> {
+        self.slots().take_contiguous(needed, finished)
+    }
+
     fn let_go(&self, taken: &[u16], until: u64) {
         self.slots().let_go(taken, until);
     }
@@ -3283,6 +3287,26 @@ impl PlaneSlots {
         }
         self.next = (usize::from(free[needed - 1]) + 1) % ring;
         Some(free)
+    }
+
+    fn take_contiguous(&mut self, needed: usize, finished: u64) -> Option<u16> {
+        let ring = self.until.len();
+        if needed == 0 || needed > ring {
+            return None;
+        }
+        let max_start = ring - needed;
+        let start = if self.next > max_start { 0 } else { self.next };
+        for step in 0..=max_start {
+            let at = (start + step) % (max_start + 1);
+            if (0..needed).all(|k| slot_free(self.until[at + k], finished)) {
+                for k in 0..needed {
+                    self.until[at + k] = SLOT_HELD;
+                }
+                self.next = (at + needed) % ring;
+                return Some(at as u16);
+            }
+        }
+        None
     }
 
     fn let_go(&mut self, taken: &[u16], until: u64) {
@@ -3341,7 +3365,7 @@ fn overflow_views(device: &ID3D12Device, count: u32) -> windows::core::Result<Ov
 pub(crate) struct PlaneViews {
     lease: PlaneLease,
     sent: u64,
-    _resources: [ID3D12Resource; 2],
+    _resources: Option<[ID3D12Resource; 2]>,
 }
 
 impl Drop for PlaneViews {
@@ -3668,7 +3692,7 @@ fn record_plane_pass(
     Ok(PlaneViews {
         lease,
         sent: SLOT_FREE,
-        _resources: [depth.clone(), plane.clone()],
+        _resources: Some([depth.clone(), plane.clone()]),
     })
 }
 
@@ -10632,13 +10656,9 @@ impl Host {
         if !unique_uploads.is_empty() {
             retire(unique_uploads);
         }
-        for handle in drained.mirrors {
-            crate::descriptor::remake(handle, crate::descriptor::host::By::Drain);
-        }
+        crate::descriptor::remake_batch(&drained.mirrors, crate::descriptor::host::By::Drain);
         // (`VCRR_FILLED_LEVELS`) Slots whose texture's first level with bytes changed.
-        for handle in drained.remakes {
-            crate::descriptor::remake(handle, crate::descriptor::host::By::Drain);
-        }
+        crate::descriptor::remake_batch(&drained.remakes, crate::descriptor::host::By::Drain);
     }
 
     /// [`Host::texture_send`]'s part for the mip handles (`crate::mips`):
@@ -10878,9 +10898,7 @@ impl Host {
         drop(shows);
         let slots = crate::texevents::slots_showing_batch(&handles);
         crate::mips::remade(slots.len() as u64);
-        for slot in slots {
-            crate::descriptor::remake(slot, crate::descriptor::host::By::Drain);
-        }
+        crate::descriptor::remake_batch(&slots, crate::descriptor::host::By::Drain);
     }
 
     /// Ahead of submission `number`'s lists: the uploads of
@@ -15776,6 +15794,30 @@ impl HostList {
 
     pub(crate) fn bound_ring(&self) -> Option<std::sync::Arc<PlaneRing>> {
         self.views_bound.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Leases `count` contiguous descriptor slots from the currently bound title
+    /// view heap's `PlaneRing` so internal compute passes avoid switching
+    /// descriptor heaps mid-command-list.
+    pub(crate) fn take_bound_ring_run(&self, count: usize) -> Option<(usize, u64, u32)> {
+        if !crate::perf_flags::plane_main_heap() {
+            return None;
+        }
+        let host = host()?;
+        let ring = self.bound_ring()?;
+        let start = ring.take_contiguous(count, FINISHED.load(Ordering::Acquire))?;
+        let step = unsafe { host.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
+        let (base_cpu, base_gpu) = ring.handles();
+        let cpu = base_cpu + (usize::from(start) * step as usize);
+        let gpu = base_gpu + u64::from(start) * u64::from(step);
+        self.keep(&ring.heap);
+        let taken: Vec<u16> = (0..count).map(|k| start + k as u16).collect();
+        self.deferred().planes.push(PlaneViews {
+            lease: PlaneLease::Main(RingLease { ring, taken }),
+            sent: SLOT_FREE,
+            _resources: None,
+        });
+        Some((cpu, gpu, step))
     }
 
     pub(crate) fn foreign<R>(&self, record: impl FnOnce() -> R) -> R {
@@ -24312,6 +24354,23 @@ void main(uint3 id : SV_DispatchThreadID) {
         assert_eq!(slots.take(1, 0).as_ref(), Some(&taken[1]), "a list never submitted gives its slot back at once");
         assert_eq!(PlaneSlots::default().take(PLANE_VIEWS as usize + 1, u64::MAX - 1), None);
         assert_eq!(PlaneSlots::default().take(0, 0), None);
+    }
+
+    #[test]
+    fn plane_slots_take_contiguous_never_wraps_and_respects_fence_release() {
+        let mut slots = PlaneSlots::default();
+        assert_eq!(slots.take_contiguous(0, 0), None);
+        assert_eq!(slots.take_contiguous(PLANE_VIEWS as usize + 1, 0), None);
+        // Fill all but the last 5 slots so a contiguous run of 7 cannot wrap past the end.
+        let fill = PLANE_VIEWS as usize - 5;
+        let head = slots.take(fill, 0).expect("initial fill");
+        assert_eq!(slots.take_contiguous(7, 0), None);
+        // Release slots 10..17 at fence 9.
+        slots.let_go(&head[10..17], 9);
+        assert_eq!(slots.take_contiguous(7, 8), None);
+        let run = slots.take_contiguous(7, 9).expect("contiguous 7-slot run after fence 9");
+        assert_eq!(run, 10);
+        assert_eq!(slots.take_contiguous(7, 9), None);
     }
 
     #[test]

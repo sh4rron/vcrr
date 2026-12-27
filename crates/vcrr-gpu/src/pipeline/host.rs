@@ -449,6 +449,15 @@ pub(crate) struct Plan {
     /// host structure (a structure view's root SRV).
     pub(crate) memory: bool,
     pub(crate) structures: bool,
+    /// Hoisted shader metadata used on every bind to avoid chasing
+    /// `Stage::translated()` in the hot draw/dispatch loop.
+    pub(crate) stores: bool,
+    pub(crate) stores_by_address: bool,
+    pub(crate) replaced: bool,
+    pub(crate) packed_shifts: bool,
+    pub(crate) has_half_views: bool,
+    pub(crate) store_provenance: vcrr_shader::emit::StoreProvenance,
+    pub(crate) user_data: Vec<vcrr_shader::emit::UserData>,
     /// The root SRV slots whose raw view's early bytes the shader adds
     /// (`USER_VIEW_BIAS`), one bit per slot.
     pub(crate) biased: [u64; 4],
@@ -586,6 +595,13 @@ impl Plan {
             promo_cbvs: host.promo_cbvs.clone(),
             memory: host.root_srvs.contains(&SLOT_MEMORY),
             structures: host.root_srvs.iter().any(|&s| sites::is_rtas_slot(s)),
+            stores: t.stores,
+            stores_by_address: t.stores_by_address,
+            replaced: t.replaced,
+            packed_shifts: t.packed_shifts,
+            has_half_views: !host.half_views.is_empty(),
+            store_provenance: host.store_provenance.clone(),
+            user_data: host.user_data.clone(),
             biased,
             structure_user,
             table_used,

@@ -613,6 +613,13 @@ fn shift_only_stage_copy_reused_with_promotions() {
         promo_cbvs: vec![promo],
         memory: false,
         structures: false,
+        stores: false,
+        stores_by_address: false,
+        replaced: true,
+        packed_shifts: false,
+        has_half_views: false,
+        store_provenance: Default::default(),
+        user_data: vec![],
         biased: [0; 4],
         structure_user: [None; vcrr_shader::emit::sites::RTAS_VIEWS as usize],
         table_used: vec![],
@@ -630,7 +637,7 @@ fn shift_only_stage_copy_reused_with_promotions() {
             constant_reads: vec![],
         }],
     };
-    let translated = crate::pipeline::Translated {
+    let _translated = crate::pipeline::Translated {
         dxil: crate::pipeline::Dxil::default(),
         host: vcrr_shader::emit::HostShader {
             static_views: Vec::new(),
@@ -694,7 +701,6 @@ fn shift_only_stage_copy_reused_with_promotions() {
         state
             .stage_lists(
                 &list,
-                &translated,
                 &plan,
                 false,
                 &mut made,
@@ -1115,6 +1121,13 @@ fn stage_reading(named: Vec<Option<ResourceType>>, bits: Vec<u64>) -> Stage {
         promo_cbvs: vec![],
         memory: false,
         structures: false,
+        stores: false,
+        stores_by_address: false,
+        replaced: true,
+        packed_shifts: false,
+        has_half_views: false,
+        store_provenance: Default::default(),
+        user_data: vec![],
         biased: [0; 4],
         structure_user: [None; vcrr_shader::emit::sites::RTAS_VIEWS as usize],
         table_used: vec![],
@@ -1132,7 +1145,7 @@ fn stage_reading(named: Vec<Option<ResourceType>>, bits: Vec<u64>) -> Stage {
             constant_reads: vec![],
         }],
     };
-    let translated = crate::pipeline::Translated {
+    let _translated = crate::pipeline::Translated {
         dxil: crate::pipeline::Dxil::default(),
         host: vcrr_shader::emit::HostShader {
             static_views: Vec::new(),
@@ -1163,7 +1176,7 @@ fn stage_reading(named: Vec<Option<ResourceType>>, bits: Vec<u64>) -> Stage {
         replaced: true,
         packed_shifts: false,
     };
-    (plan, translated)
+    (plan, _translated)
 }
 
 struct Recorder<'a> {
@@ -1191,14 +1204,13 @@ impl<'a> Recorder<'a> {
         self.state.table_slots[0][0].built.made = false;
     }
 
-    fn bind(&mut self, (plan, translated): &Stage) -> Bind {
+    fn bind(&mut self, (plan, _translated): &Stage) -> Bind {
         let (mut words, mut starts, mut selected) = (vec![], vec![], vec![]);
         let (mut made, mut flat, mut tables) = (vec![], vec![], vec![]);
         let view = self
             .state
             .stage_lists(
                 &self.list,
-                translated,
                 plan,
                 false,
                 &mut made,

@@ -5115,12 +5115,12 @@ impl State {
     fn bind_with_dispatch_scope(&mut self, list: &HostList, p: &HostPipeline, compute: bool, resource_free: bool) -> bool {
         let use_provenance = crate::perf_flags::store_provenance();
         if crate::uber_guard::enabled() && p.stages.iter().any(|stage| {
-            let t = stage.translated();
+            let plan = &stage.plan;
             if use_provenance {
-                t.host.store_provenance.writes_any_unknown_buffer()
+                plan.store_provenance.writes_any_unknown_buffer()
             } else {
-                t.stores_by_address || t.replaced
-                    || (t.stores && stage.plan.tables.iter().any(|table| !table.indexed.is_empty()))
+                plan.stores_by_address || plan.replaced
+                    || (plan.stores && plan.tables.iter().any(|table| !table.indexed.is_empty()))
             }
         }) {
             list.uber_unknown_write();
@@ -5370,7 +5370,6 @@ impl State {
         #[cfg(feature = "diagnostics")]
         let _ = fast_bind;
         for (stage_i, stage) in p.stages.iter().enumerate() {
-            let t = stage.translated();
             let plan = &stage.plan;
             // Diagnostics, with the fed heap's check: what the stage's roots
             // and tables ask of the fed heap is this program's.
@@ -5396,7 +5395,7 @@ impl State {
                     return false;
                 }
             }
-            STORES.set(t.stores);
+            STORES.set(plan.stores);
             #[cfg(feature = "diagnostics")]
             crate::nullviews::begin();
             // A stage that reads a view descriptor through a table reads
@@ -5410,7 +5409,7 @@ impl State {
             table_ats.clear();
             promo_vas.clear();
             let list_view = if plan.lists {
-                match self.table_lists(list, t, plan, compute, &mut made, &mut flat_vas, &mut table_ats) {
+                match self.table_lists(list, plan, compute, &mut made, &mut flat_vas, &mut table_ats) {
                     Some(view) => view,
                     None => {
                         made.clear();
@@ -5423,7 +5422,7 @@ impl State {
                 if !plan.table_used.is_empty() {
                     crate::descriptor::host::drawstat::add(crate::descriptor::host::drawstat::LIST_NONE, 1);
                 }
-                self.sampler_tables(list, &plan.table_used, compute, &t.host.store_provenance);
+                self.sampler_tables(list, &plan.table_used, compute, &plan.store_provenance);
                 None
             };
             #[cfg(feature = "diagnostics")]
@@ -5475,16 +5474,16 @@ impl State {
             self.scratch.table_ats = table_ats;
             // What the shader stores through root views and raw addresses is
             // copied back into title memory afterwards.
-            let provenance = crate::perf_flags::store_provenance().then_some(&t.host.store_provenance);
+            let provenance = crate::perf_flags::store_provenance().then_some(&plan.store_provenance);
             // Root-indexed views are table-list entries and were handled
             // above. This controls copyback only for root UAV descriptors.
-            let writes = provenance.map_or(t.stores, |p| p.writes_root_uav());
+            let writes = provenance.map_or(plan.stores, |p| p.writes_root_uav());
             // Title memory by address: what the shader finds it by.
             let memory = if plan.memory {
                 // A shader that stores only through its views declares no copy of title memory
                 // by address written (every one was, each list: GBs a frame compared on the
                 // CPU).
-                let writes = provenance.map_or(t.stores && t.stores_by_address, |p| p.stores_raw_memory());
+                let writes = provenance.map_or(plan.stores && plan.stores_by_address, |p| p.stores_raw_memory());
                 let Some(ready) = self.memory_ready(list, compute, writes) else {
                     once!("draw: dropped, its shader reads title memory by address and no view heap holds its views");
                     return false;
@@ -5507,7 +5506,7 @@ impl State {
                     Some(v) => &mut v[..n],
                     None => &mut stack_values[..n],
                 };
-                for u in &t.host.user_data {
+                for u in &plan.user_data {
                     if u.root == RootType::Other(vcrr_shader::emit::USER_VIEW_BIAS) {
                         let roots = if compute { &self.compute } else { &self.graphics };
                         values[u.index as usize] = view_bias(roots, &self.upload_blocks, u.slot, |a| {
@@ -6864,8 +6863,8 @@ impl State {
             self.note_hair_tables();
         }
         let read_only = crate::perf_flags::store_provenance() && p.uber.is_none() && !p.stages.is_empty()
-            && p.stages.iter().all(|s| s.translated().host.store_provenance.is_read_only());
-        let resource_free = read_only && p.stages.iter().all(|s| !s.translated().host.store_provenance.accesses_resources);
+            && p.stages.iter().all(|s| s.plan.store_provenance.is_read_only());
+        let resource_free = read_only && p.stages.iter().all(|s| !s.plan.store_provenance.accesses_resources);
         if !self.bind_with_dispatch_scope(list, p, true, resource_free) {
             note_dropped();
             return;
@@ -8108,7 +8107,6 @@ impl State {
     fn table_lists(
         &mut self,
         list: &HostList,
-        t: &crate::pipeline::Translated,
         plan: &crate::pipeline::host::Plan,
         compute: bool,
         made: &mut Vec<(u8, u32)>,
@@ -8125,7 +8123,7 @@ impl State {
         words.clear();
         starts.clear();
         let lists = (&mut words, &mut starts, &mut selected);
-        let handle = self.stage_lists(list, t, plan, compute, made, flat_vas, table_ats, lists);
+        let handle = self.stage_lists(list, plan, compute, made, flat_vas, table_ats, lists);
         self.scratch.words = words;
         self.scratch.starts = starts;
         self.scratch.selected = selected;
@@ -8160,7 +8158,6 @@ impl State {
     fn stage_lists(
         &mut self,
         list: &HostList,
-        t: &crate::pipeline::Translated,
         plan: &crate::pipeline::host::Plan,
         compute: bool,
         made: &mut Vec<(u8, u32)>,
@@ -8202,7 +8199,7 @@ impl State {
                 objects: self.seen.objects_emptied,
             }
         };
-        if !t.host.half_views.is_empty() {
+        if plan.has_half_views {
             crate::halves::add(crate::halves::N::Binds, 1);
         }
         let cache_on = draw_byte_views_cache_on() && !has_flat;
@@ -8226,7 +8223,7 @@ impl State {
             let Some(first) = heap.index(table) else {
                 for u in &table_plan.used {
                     if !self.past_host(u, compute) {
-                        self.table_entry(list, u, compute, &t.host.store_provenance);
+                        self.table_entry(list, u, compute, &plan.store_provenance);
                     }
                 }
                 continue;
@@ -8255,7 +8252,7 @@ impl State {
             // selects by a root constant, those it moves halves through (a
             // range of several views names only its first).
             let writes = TableWrites {
-                provenance: crate::perf_flags::store_provenance().then_some(&t.host.store_provenance),
+                provenance: crate::perf_flags::store_provenance().then_some(&plan.store_provenance),
                 slot,
             };
             // A used-resource record describes the first entry of a range.
@@ -8367,7 +8364,7 @@ impl State {
                     }
                 }
             }
-            let strip_shifts = should_strip_packed_shifts(t.packed_shifts, &built.words);
+            let strip_shifts = should_strip_packed_shifts(plan.packed_shifts, &built.words);
             let own_cache_key = (cache_on
                 && cfg!(not(feature = "diagnostics"))
                 && single_table_stage
@@ -8449,7 +8446,7 @@ impl State {
                         *w = word;
                     }
                 }
-                if !t.packed_shifts {
+                if !plan.packed_shifts {
                     strip_table_words_shifts(&mut words[start..]);
                 }
                 SCRATCH_VIEWED.with(|v| *v.borrow_mut() = viewed);
@@ -10920,8 +10917,8 @@ impl State {
             spatial_taps,
         };
         crate::cardzones::own(list, "layer: reflection brightness");
-        if energy::apply(list, samples, material, mat_words.map(|w| *w), exposure, exp_words.map(|w| *w), lit, inputs) {
-            self.after_foreign(list);
+        if let Some(heaps_kept) = energy::apply(list, samples, material, mat_words.map(|w| *w), exposure, exp_words.map(|w| *w), lit, inputs) {
+            self.set_again_with(list, heaps_kept);
         }
     }
 
