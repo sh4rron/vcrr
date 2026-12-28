@@ -17,12 +17,17 @@ pub const ROW_H: f32 = 64.0;
 pub const ROWS_TOP: f32 = 192.0;
 pub const HUD_MARGIN: f32 = 28.0;
 pub const HUD_COMPACT_H: f32 = 44.0;
-pub const HUD_EXPANDED_W: f32 = 420.0;
-pub const HUD_EXPANDED_H: f32 = 340.0;
+pub const HUD_EXPANDED_W: f32 = 436.0;
+pub const HUD_EXPANDED_H: f32 = 374.0;
 pub const SPARK_MS_RANGE: f32 = 25.0;
 pub const VRAM_AMBER: f32 = 0.85;
 pub const VRAM_CORAL: f32 = 0.93;
 pub const BADGE_LABEL: &str = "VCRR Settings";
+const BRAND_MAIN: &str = "VCRR";
+const BRAND_BY: &str = "by sh4rron";
+const SHEET_OVERLINE: &str = "VCRR BY SH4RRON";
+const HUD_TAG: &str = "F9 HUD";
+const OBSIDIAN_HUD: Rgba = vd::SURFACE_VOID.with_alpha(234);
 pub const MENU_KEYS: &str = "F10";
 pub const MENU_KEYS_WITH_CHORD: &str = "F10 / Start+Select";
 const PAD: f32 = 40.0;
@@ -354,7 +359,7 @@ pub fn row_scroll(focus_y: f32, rows: usize, view_h: f32) -> f32 {
 
 fn header(p: &mut Painter, v: &View, x: f32, right: f32) {
     p.text(
-        "VCRR SETTINGS",
+        SHEET_OVERLINE,
         x,
         54.0,
         ty::OVERLINE,
@@ -991,20 +996,20 @@ fn glyph_bar(p: &mut Painter, v: &View, x: f32, cy: f32) {
 }
 
 fn chip(p: &mut Painter, x: f32, y: f32, label: &str, fill: Option<Rgba>) -> f32 {
-    let w = p.measure(label, ty::OVERLINE, false) + 20.0;
-    let r = Rect::new(x, y, w, 24.0);
+    let w = p.measure(label, ty::OVERLINE, false) + 18.0;
+    let r = Rect::new(x, y, w, 22.0);
     match fill {
-        Some(c) => p.rect(r, c, vd::RADIUS_PILL),
-        None => p.gradient(r, vd::SUNSET_STOPS, vd::SUNSET_ANGLE_DEG, vd::RADIUS_PILL),
+        Some(c) => {
+            p.rect(r, faded(vd::SURFACE_RAISED, 0.95), vd::RADIUS_PILL);
+            p.rect(r, faded(c, 0.16), vd::RADIUS_PILL);
+            p.border(r, faded(c, 0.45), 1.0, vd::RADIUS_PILL, None);
+            p.text(label, x + 9.0, y + 16.0, ty::OVERLINE, c, false);
+        }
+        None => {
+            p.gradient(r, vd::SUNSET_STOPS, vd::SUNSET_ANGLE_DEG, vd::RADIUS_PILL);
+            p.text(label, x + 9.0, y + 16.0, ty::OVERLINE, vd::ON_ACCENT, false);
+        }
     }
-    p.text(
-        label,
-        x + 10.0,
-        y + 17.0,
-        ty::OVERLINE,
-        vd::ON_ACCENT,
-        false,
-    );
     w
 }
 
@@ -1045,10 +1050,10 @@ fn chips(s: &PerfStatus) -> Chips {
 fn chips_width(p: &mut Painter, c: &Chips) -> f32 {
     let mut w = 0.0;
     if !c.fg.as_str().is_empty() {
-        w += p.measure(c.fg.as_str(), ty::OVERLINE, false) + 26.0;
+        w += p.measure(c.fg.as_str(), ty::OVERLINE, false) + 24.0;
     }
     for (label, _) in &c.items[..c.len] {
-        w += p.measure(label, ty::OVERLINE, false) + 26.0;
+        w += p.measure(label, ty::OVERLINE, false) + 24.0;
     }
     (w - 6.0).max(0.0)
 }
@@ -1088,8 +1093,22 @@ fn hud_frames(p: &mut Painter, v: &View) -> (Rect, Rect) {
     let drop = (1.0 - v.hud_vis) * -14.0 * v.motion();
     let rate = rate_line(&v.stats);
     let rate_w = p.measure(rate.as_str(), ty::LABEL, true);
+    let brand_w = p.measure(BRAND_MAIN, ty::OVERLINE, false)
+        + 5.0
+        + p.measure(BRAND_BY, ty::OVERLINE, false);
     let cw = chips_width(p, &chips(&v.status));
-    let compact_w = 18.0 + 8.0 + 10.0 + rate_w + if cw > 0.0 { 16.0 + cw } else { 0.0 } + 12.0;
+    let compact_w = 14.0
+        + 3.0
+        + 9.0
+        + brand_w
+        + 12.0
+        + 1.0
+        + 12.0
+        + 8.0
+        + 10.0
+        + rate_w
+        + if cw > 0.0 { 14.0 + cw } else { 0.0 }
+        + 14.0;
     let compact = Rect::new(
         HUD_MARGIN,
         HUD_MARGIN + drop,
@@ -1122,7 +1141,10 @@ fn hud(p: &mut Painter, v: &View) {
     let r = lerp_rect(compact, expanded, morph);
     let radius = lerp(HUD_COMPACT_H * 0.5, vd::RADIUS_L, morph);
     p.set_opacity(vis);
-    p.glass(r, vd::GLASS_TINT_FULL, [radius; 4], vd::SHEEN_MAX);
+    // Solid translucent obsidian shell without a backdrop glass blur region:
+    // skips backbuffer copy and Kawase blur passes for near-zero GPU cost.
+    p.rect_corners(r, OBSIDIAN_HUD, [radius; 4]);
+    p.border(r, vd::BORDER_HAIRLINE, 1.0, radius, None);
     sheen_line(
         p,
         Rect::new(r.x + radius, r.y, (r.w - radius * 2.0).max(0.0), 1.0),
@@ -1133,21 +1155,37 @@ fn hud(p: &mut Painter, v: &View) {
     if compact_alpha > VISIBLE {
         p.set_opacity(compact_alpha);
         let cy = compact.y + HUD_COMPACT_H * 0.5;
-        let x = compact.x + 18.0;
+        let mut x = compact.x + 14.0;
+        p.gradient(
+            Rect::new(x, cy - 8.0, 3.0, 16.0),
+            vd::SUNSET_STOPS,
+            180.0,
+            vd::RADIUS_PILL,
+        );
+        x += 3.0 + 9.0;
+        x += p.text(BRAND_MAIN, x, cy + 5.0, ty::OVERLINE, vd::ACCENT_CYAN, false) + 5.0;
+        x += p.text(BRAND_BY, x, cy + 5.0, ty::OVERLINE, vd::TEXT_TERTIARY, false) + 12.0;
+        p.rect(
+            Rect::new(x, cy - 9.0, 1.0, 18.0),
+            vd::BORDER_STRONG,
+            0.0,
+        );
+        x += 1.0 + 12.0;
         p.rect(
             Rect::new(x, cy - 4.0, 8.0, 8.0),
             health_color(v.stats.fps),
             vd::RADIUS_PILL,
         );
+        x += 8.0 + 10.0;
         let rate_w = p.text(
             rate.as_str(),
-            x + 18.0,
+            x,
             cy + 6.0,
             ty::LABEL,
             vd::TEXT_PRIMARY,
             true,
         );
-        draw_chips(p, &c, x + 18.0 + rate_w + 16.0, cy - 12.0);
+        draw_chips(p, &c, x + rate_w + 14.0, cy - 11.0);
     }
     let expanded_alpha = ((morph - 0.35) / 0.65).clamp(0.0, 1.0) * vis;
     if expanded_alpha > VISIBLE {
@@ -1174,6 +1212,42 @@ fn expanded_hud(p: &mut Painter, v: &View, r: Rect, c: &Chips) {
     let x = r.x + 20.0;
     let inner = r.w - 40.0;
     let s = &v.stats;
+
+    // Subtle sunset-to-cyan top accent bar.
+    p.gradient(
+        Rect::new(x, r.y + 1.0, inner, 2.0),
+        vd::SUNSET_STOPS,
+        90.0,
+        vd::RADIUS_PILL,
+    );
+
+    // Brand header strip: "VCRR by sh4rron" on the left, "F9 HUD" pill on the right.
+    p.gradient(
+        Rect::new(x, r.y + 17.0, 3.0, 14.0),
+        vd::SUNSET_STOPS,
+        180.0,
+        vd::RADIUS_PILL,
+    );
+    let vw = p.text(BRAND_MAIN, x + 10.0, r.y + 29.0, ty::OVERLINE, vd::ACCENT_CYAN, false);
+    p.text(
+        BRAND_BY,
+        x + 10.0 + vw + 6.0,
+        r.y + 29.0,
+        ty::OVERLINE,
+        vd::TEXT_TERTIARY,
+        false,
+    );
+    let tag_w = p.measure(HUD_TAG, ty::OVERLINE, false) + 16.0;
+    let tag_r = Rect::new(x + inner - tag_w, r.y + 14.0, tag_w, 20.0);
+    p.rect(tag_r, faded(vd::SURFACE_RAISED, 0.90), vd::RADIUS_PILL);
+    p.border(tag_r, vd::BORDER_HAIRLINE, 1.0, vd::RADIUS_PILL, None);
+    p.text(HUD_TAG, tag_r.x + 8.0, tag_r.y + 14.5, ty::OVERLINE, vd::TEXT_TERTIARY, false);
+
+    p.rect(Rect::new(x, r.y + 42.0, inner, 1.0), vd::BORDER_HAIRLINE, 0.0);
+
+    // Hero FPS + frame time row.
+    let dot_c = if s.samples == 0 { vd::TEXT_TERTIARY } else { health_color(s.fps) };
+    p.rect(Rect::new(x, r.y + 71.0, 8.0, 8.0), dot_c, vd::RADIUS_PILL);
     let fps: Line<16> = if s.samples == 0 {
         Line::format(format_args!("--"))
     } else {
@@ -1181,72 +1255,95 @@ fn expanded_hud(p: &mut Painter, v: &View, r: Rect, c: &Chips) {
     };
     let fw = p.text(
         fps.as_str(),
-        x,
-        r.y + 44.0,
+        x + 16.0,
+        r.y + 84.0,
         ty::TITLE_L,
         vd::TEXT_PRIMARY,
         true,
     );
     p.text(
         "FPS",
-        x + fw + 6.0,
-        r.y + 44.0,
+        x + 16.0 + fw + 6.0,
+        r.y + 84.0,
         ty::OVERLINE,
-        vd::TEXT_SECONDARY,
+        vd::TEXT_TERTIARY,
         false,
     );
-    let ms: Line<16> = Line::format(format_args!("{:.1} ms", s.frame_ms));
+    let ms: Line<16> = if s.samples == 0 {
+        Line::format(format_args!("-- ms"))
+    } else {
+        Line::format(format_args!("{:.1} ms", s.frame_ms))
+    };
     p.text_right(
         ms.as_str(),
         x + inner,
-        r.y + 44.0,
-        ty::LABEL,
-        vd::TEXT_SECONDARY,
+        r.y + 82.0,
+        ty::TITLE_M,
+        vd::ACCENT_CYAN,
         true,
     );
-    draw_chips(p, c, x, r.y + 58.0);
 
-    let g = Rect::new(x, r.y + 94.0, inner, 96.0);
+    draw_chips(p, c, x, r.y + 98.0);
+
+    // Framed frametime sparkline graph.
+    let g = Rect::new(x, r.y + 130.0, inner, 88.0);
     sparkline(p, v, g);
 
+    // 3 uniform metric cards: GPU, CPU, 1% LOW.
     let low = if s.low1_fps > 0.0 {
         Line::format(format_args!("{:.0} fps", s.low1_fps))
     } else {
         Line::format(format_args!("-"))
     };
+    let low_color = if s.low1_fps > 0.0 {
+        health_color(s.low1_fps)
+    } else {
+        vd::TEXT_SECONDARY
+    };
     let cols = [
-        ("GPU", frame_time(s.gpu_ms)),
-        ("CPU", frame_time((s.cpu_ms > 0.0).then_some(s.cpu_ms))),
-        ("1% LOW", low),
+        ("GPU", frame_time(s.gpu_ms), vd::TEXT_PRIMARY),
+        ("CPU", frame_time((s.cpu_ms > 0.0).then_some(s.cpu_ms)), vd::TEXT_PRIMARY),
+        ("1% LOW", low, low_color),
     ];
-    let col_w = inner / 3.0;
-    for (i, (label, text)) in cols.iter().enumerate() {
-        let cx = x + col_w * i as f32;
+    let card_gap = 8.0;
+    let card_w = (inner - card_gap * 2.0) / 3.0;
+    for (i, (label, text, color)) in cols.iter().enumerate() {
+        let card = Rect::new(x + (card_w + card_gap) * i as f32, r.y + 226.0, card_w, 52.0);
+        p.rect(card, faded(vd::SURFACE_RAISED, 0.92), vd::RADIUS_S);
+        p.border(card, vd::BORDER_HAIRLINE, 1.0, vd::RADIUS_S, None);
         p.text(
             label,
-            cx,
-            r.y + 216.0,
+            card.x + 12.0,
+            card.y + 20.0,
             ty::OVERLINE,
-            vd::TEXT_SECONDARY,
+            vd::TEXT_TERTIARY,
             false,
         );
         p.text(
             text.as_str(),
-            cx,
-            r.y + 240.0,
+            card.x + 12.0,
+            card.y + 42.0,
             ty::LABEL,
-            vd::TEXT_PRIMARY,
+            *color,
             true,
         );
     }
 
+    // VRAM meter.
     let st = &v.status;
-    let vy = r.y + 272.0;
+    let vy = r.y + 302.0;
     p.text("VRAM", x, vy, ty::OVERLINE, vd::TEXT_SECONDARY, false);
-    let vram: Line<32> = Line::format(format_args!(
-        "{:.1} / {:.1} GB",
-        st.vram_used_gb, st.vram_total_gb
-    ));
+    let frac = st.vram_fraction();
+    let vram: Line<40> = if st.vram_total_gb > 0.0 {
+        Line::format(format_args!(
+            "{:.1} / {:.1} GB  ({:.0}%)",
+            st.vram_used_gb,
+            st.vram_total_gb,
+            (frac * 100.0).round()
+        ))
+    } else {
+        Line::format(format_args!("{:.1} / {:.1} GB", st.vram_used_gb, st.vram_total_gb))
+    };
     p.text_right(
         vram.as_str(),
         x + inner,
@@ -1255,8 +1352,7 @@ fn expanded_hud(p: &mut Painter, v: &View, r: Rect, c: &Chips) {
         vd::TEXT_PRIMARY,
         true,
     );
-    let frac = st.vram_fraction();
-    let bar = Rect::new(x, vy + 9.0, inner, 6.0);
+    let bar = Rect::new(x, vy + 9.0, inner, 7.0);
     p.rect(bar, vd::SURFACE_HOVER, vd::RADIUS_PILL);
     let fill = if frac > VRAM_CORAL {
         vd::ACCENT_CORAL
@@ -1271,8 +1367,11 @@ fn expanded_hud(p: &mut Painter, v: &View, r: Rect, c: &Chips) {
         vd::RADIUS_PILL,
     );
 
+    // Bottom FG & pacing pill.
     let (line, warn) = fg_line(st, s);
-    let fy = r.y + 318.0;
+    let pill = Rect::new(x, r.y + 332.0, inner, 28.0);
+    p.rect(pill, faded(vd::SURFACE_RAISED, 0.80), vd::RADIUS_S);
+    p.border(pill, vd::BORDER_HAIRLINE, 1.0, vd::RADIUS_S, None);
     let dot = if warn {
         vd::STATUS_WARNING
     } else if st.fg == FgHealth::Off {
@@ -1280,13 +1379,13 @@ fn expanded_hud(p: &mut Painter, v: &View, r: Rect, c: &Chips) {
     } else {
         vd::STATUS_SUCCESS
     };
-    p.rect(Rect::new(x, fy - 9.0, 8.0, 8.0), dot, vd::RADIUS_PILL);
+    p.rect(Rect::new(pill.x + 12.0, pill.y + 10.5, 7.0, 7.0), dot, vd::RADIUS_PILL);
     let color = if warn {
         vd::STATUS_WARNING
     } else {
         vd::TEXT_SECONDARY
     };
-    p.text(line.as_str(), x + 16.0, fy, ty::CAPTION, color, false);
+    p.text(line.as_str(), pill.x + 26.0, pill.y + 19.0, ty::CAPTION, color, false);
 }
 
 pub fn fg_line(st: &PerfStatus, s: &PerfStats) -> (Line<96>, bool) {
@@ -1330,23 +1429,29 @@ fn spark_range(frame_ms: f32) -> f32 {
 }
 
 fn sparkline(p: &mut Painter, v: &View, g: Rect) {
-    p.rect(g, faded(vd::SURFACE_VOID, 0.55), vd::RADIUS_S);
-    let plot = g.inset(8.0, 8.0);
+    p.rect(g, faded(vd::SURFACE_BASE, 0.92), vd::RADIUS_S);
+    p.border(g, vd::BORDER_HAIRLINE, 1.0, vd::RADIUS_S, None);
+    let plot = g.inset(10.0, 8.0);
     let range = spark_range(v.stats.frame_ms);
     let to_y = |ms: f32| plot.bottom() - (ms.clamp(0.0, range) / range) * plot.h;
-    for (ms, label) in [(16.6f32, "16.6"), (8.3, "8.3")] {
+    let guides = if range > 36.0 {
+        [(33.3f32, "33.3"), (16.6, "16.6")]
+    } else {
+        [(16.6f32, "16.6"), (8.3, "8.3")]
+    };
+    for (ms, label) in guides {
         let y = to_y(ms);
         p.rect(
             Rect::new(plot.x + 34.0, y, plot.w - 34.0, 1.0),
-            faded(vd::BORDER_CONTROL, 0.55),
+            faded(vd::BORDER_CONTROL, 0.45),
             0.0,
         );
         p.text(
             label,
             plot.x,
-            y + 5.0,
+            y + 4.5,
             ty::OVERLINE,
-            vd::TEXT_SECONDARY,
+            vd::TEXT_TERTIARY,
             true,
         );
     }

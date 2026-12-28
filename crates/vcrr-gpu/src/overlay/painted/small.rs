@@ -32,7 +32,7 @@ pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
     }
     let (h, pad, dot, gap, unit_gap, figure_size, unit_size) = (32.0, 14.0, 3.5, 11.0, 4.0, 15.0, 11.0);
     // Drawn on a wide picture first, then cut to what it took.
-    let mut c = Canvas::new((900.0 * k).ceil() as u32, (h * k).ceil() as u32);
+    let mut c = Canvas::new((1100.0 * k).ceil() as u32, (h * k).ceil() as u32);
     c.k = k;
     c.sleek = true;
     // The texts' cells: Segoe UI Variable's is about 1.33 of its size; each centred on the capsule.
@@ -40,6 +40,16 @@ pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
     let mut items: Vec<(f32, f32, String, [u8; 3], i32, f32)> = Vec::new();
     let mut x = pad + dot * 2.0 + 9.0;
     let mut lines = Vec::new();
+    // Brand prefix: "VCRR by sh4rron" + subtle divider before metrics.
+    const CYAN: [u8; 3] = [79, 227, 240];
+    let w_brand = measure(&mut c, unit_size, 700, "VCRR");
+    items.push((x, top(unit_size) + 1.0, "VCRR".to_owned(), CYAN, 700, unit_size));
+    x += w_brand + 4.0;
+    let w_by = measure(&mut c, unit_size, 500, "by sh4rron");
+    items.push((x, top(unit_size) + 1.0, "by sh4rron".to_owned(), O_GREY, 500, unit_size));
+    x += w_by;
+    lines.push(x + gap);
+    x += gap * 2.0 + 1.0;
     for (i, (value, colour, unit)) in groups.iter().enumerate() {
         if i > 0 {
             lines.push(x + gap);

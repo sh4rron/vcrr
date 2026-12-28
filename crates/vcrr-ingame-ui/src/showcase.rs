@@ -380,20 +380,40 @@ mod tests {
         a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
     }
 
+    fn hud_shell_rect(packet: &FramePacket) -> Option<[i32; 4]> {
+        use vcrr_ui::primitives::{SLOT_CORNER, slot_index};
+        let range = packet.ranges()[slot_index(SLOT_CORNER).ok()?];
+        if range.len == 0 {
+            return None;
+        }
+        let q = packet.quads().get(range.start as usize)?;
+        Some([
+            q.rect[0].round() as i32,
+            q.rect[1].round() as i32,
+            q.rect[2].round() as i32,
+            q.rect[3].round() as i32,
+        ])
+    }
+
     fn toast_and_hud_pairs(packet: &FramePacket) -> (usize, usize, Vec<String>) {
         use vcrr_ui::primitives::{SLOT_CORNER, SLOT_TOP};
         let glass = packet.glass();
         let tops: Vec<_> = glass.iter().filter(|g| g.slot == SLOT_TOP).collect();
-        let huds: Vec<_> = glass.iter().filter(|g| g.slot == SLOT_CORNER).collect();
+        // Perf HUD deliberately emits zero glass blur passes for 0 FPS cost.
+        assert!(
+            glass.iter().all(|g| g.slot != SLOT_CORNER),
+            "HUD must not schedule Kawase glass blur passes"
+        );
+        let hud = hud_shell_rect(packet);
         let mut hits = Vec::new();
-        for top in &tops {
-            for hud in &huds {
-                if overlaps(top.rect, hud.rect) {
-                    hits.push(format!("{:?} over {:?}", top.rect, hud.rect));
+        if let Some(hr) = hud {
+            for top in &tops {
+                if overlaps(top.rect, hr) {
+                    hits.push(format!("{:?} over {:?}", top.rect, hr));
                 }
             }
         }
-        (tops.len(), huds.len(), hits)
+        (tops.len(), usize::from(hud.is_some()), hits)
     }
 
     #[test]
@@ -431,13 +451,13 @@ mod tests {
                     crate::paint::overlay(&mut p, &v);
                     assert!(p.error().is_none());
                     packet.finish();
-                    use vcrr_ui::primitives::{SLOT_CORNER, SLOT_MIDDLE};
+                    use vcrr_ui::primitives::SLOT_MIDDLE;
                     let glass = packet.glass();
-                    let corner = glass.iter().find(|g| g.slot == SLOT_CORNER).unwrap();
+                    let corner = hud_shell_rect(&packet).expect("hud shell quad");
                     let margin = (crate::paint::HUD_MARGIN * ui_scale(SPEC.width, SPEC.height)) as i32;
-                    assert_eq!(&corner.rect[..2], &[margin, margin]);
+                    assert_eq!(&corner[..2], &[margin, margin]);
                     assert!(glass.iter().any(|g| g.slot == SLOT_MIDDLE));
-                    assert!(glass.iter().filter(|g| g.slot == SLOT_MIDDLE).all(|g| !overlaps(corner.rect, g.rect)));
+                    assert!(glass.iter().filter(|g| g.slot == SLOT_MIDDLE).all(|g| !overlaps(corner, g.rect)));
                     let (tops, huds, hits) = toast_and_hud_pairs(&packet);
                     assert!(huds >= 1, "{hud} {level} {toast:?}");
                     assert!(hits.is_empty(), "{hud} t={level} {toast:?}: {hits:?}");
@@ -457,5 +477,28 @@ mod tests {
         let p = closed_frame(SPEC, &mut text).unwrap();
         assert_eq!(p.slot_mask(), 0);
         assert!(p.quads().is_empty() && p.glass().is_empty() && p.hits().is_empty());
+    }
+
+    #[test]
+    #[ignore = "writes preview PNGs of the HUD and Quick Sheet"]
+    fn preview_hud_and_sheet() {
+        let dir = std::env::var("VCRR_HUD_PREVIEW_DIR").unwrap_or_else(|_| ".".to_owned());
+        let spec = OutputSpec::new(1920, 1080, 1);
+        let bg = vcrr_ui::backdrop::evening(1920, 1080);
+        let mut text = TextSystem::new();
+        let built = frames(spec, &mut text).unwrap();
+        let atlas = text.atlas();
+        for idx in [1usize, 2, 3] {
+            let (name, packet) = &built[idx];
+            let img = vcrr_ui::raster::render(
+                packet,
+                &bg,
+                atlas.pixels(),
+                vcrr_ui::text::ATLAS_SIZE,
+                vcrr_ui::shade::UiParams::default(),
+            );
+            let out = std::path::Path::new(&dir).join(name);
+            vcrr_ui::soft::write_png(&img, &out).unwrap();
+        }
     }
 }
