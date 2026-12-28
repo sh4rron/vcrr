@@ -40,13 +40,14 @@ pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
     let mut items: Vec<(f32, f32, String, [u8; 3], i32, f32)> = Vec::new();
     let mut x = pad + dot * 2.0 + 9.0;
     let mut lines = Vec::new();
-    // Brand prefix: "VCRR by sh4rron" + subtle divider before metrics.
-    const CYAN: [u8; 3] = [79, 227, 240];
+    // Brand prefix: "VCRR by sh4rron" in baby blue + subtle divider before metrics.
+    const BABY_BLUE: [u8; 3] = [137, 207, 240];
+    const BABY_BLUE_LIGHT: [u8; 3] = [184, 230, 255];
     let w_brand = measure(&mut c, unit_size, 700, "VCRR");
-    items.push((x, top(unit_size) + 1.0, "VCRR".to_owned(), CYAN, 700, unit_size));
+    items.push((x, top(unit_size) + 1.0, "VCRR".to_owned(), BABY_BLUE_LIGHT, 700, unit_size));
     x += w_brand + 4.0;
     let w_by = measure(&mut c, unit_size, 500, "by sh4rron");
-    items.push((x, top(unit_size) + 1.0, "by sh4rron".to_owned(), O_GREY, 500, unit_size));
+    items.push((x, top(unit_size) + 1.0, "by sh4rron".to_owned(), BABY_BLUE, 500, unit_size));
     x += w_by;
     lines.push(x + gap);
     x += gap * 2.0 + 1.0;

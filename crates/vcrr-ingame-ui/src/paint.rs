@@ -25,9 +25,14 @@ pub const VRAM_CORAL: f32 = 0.93;
 pub const BADGE_LABEL: &str = "VCRR Settings";
 const BRAND_MAIN: &str = "VCRR";
 const BRAND_BY: &str = "by sh4rron";
-const SHEET_OVERLINE: &str = "VCRR BY SH4RRON";
-const HUD_TAG: &str = "F9 HUD";
-const OBSIDIAN_HUD: Rgba = vd::SURFACE_VOID.with_alpha(234);
+const HUD_TAG: &str = "F9";
+const OBSIDIAN_HUD: Rgba = Rgba { r: 11, g: 15, b: 23, a: 234 };
+const HUD_CARD: Rgba = Rgba { r: 19, g: 26, b: 38, a: 238 };
+const HUD_BORDER: Rgba = Rgba { r: 137, g: 207, b: 240, a: 72 };
+const BABY_BLUE: Rgba = Rgba::hex(0x89CFF0);
+const BABY_BLUE_LIGHT: Rgba = Rgba::hex(0xB8E6FF);
+const BABY_BLUE_DEEP: Rgba = Rgba::hex(0x5EB2E6);
+const BABY_BLUE_STOPS: [Rgba; 3] = [BABY_BLUE_DEEP, BABY_BLUE, BABY_BLUE_LIGHT];
 pub const MENU_KEYS: &str = "F10";
 pub const MENU_KEYS_WITH_CHORD: &str = "F10 / Start+Select";
 const PAD: f32 = 40.0;
@@ -359,7 +364,7 @@ pub fn row_scroll(focus_y: f32, rows: usize, view_h: f32) -> f32 {
 
 fn header(p: &mut Painter, v: &View, x: f32, right: f32) {
     p.text(
-        SHEET_OVERLINE,
+        "VCRR SETTINGS",
         x,
         54.0,
         ty::OVERLINE,
@@ -1000,13 +1005,13 @@ fn chip(p: &mut Painter, x: f32, y: f32, label: &str, fill: Option<Rgba>) -> f32
     let r = Rect::new(x, y, w, 22.0);
     match fill {
         Some(c) => {
-            p.rect(r, faded(vd::SURFACE_RAISED, 0.95), vd::RADIUS_PILL);
+            p.rect(r, HUD_CARD, vd::RADIUS_PILL);
             p.rect(r, faded(c, 0.16), vd::RADIUS_PILL);
             p.border(r, faded(c, 0.45), 1.0, vd::RADIUS_PILL, None);
             p.text(label, x + 9.0, y + 16.0, ty::OVERLINE, c, false);
         }
         None => {
-            p.gradient(r, vd::SUNSET_STOPS, vd::SUNSET_ANGLE_DEG, vd::RADIUS_PILL);
+            p.gradient(r, BABY_BLUE_STOPS, 90.0, vd::RADIUS_PILL);
             p.text(label, x + 9.0, y + 16.0, ty::OVERLINE, vd::ON_ACCENT, false);
         }
     }
@@ -1047,17 +1052,6 @@ fn chips(s: &PerfStatus) -> Chips {
     out
 }
 
-fn chips_width(p: &mut Painter, c: &Chips) -> f32 {
-    let mut w = 0.0;
-    if !c.fg.as_str().is_empty() {
-        w += p.measure(c.fg.as_str(), ty::OVERLINE, false) + 24.0;
-    }
-    for (label, _) in &c.items[..c.len] {
-        w += p.measure(label, ty::OVERLINE, false) + 24.0;
-    }
-    (w - 6.0).max(0.0)
-}
-
 fn draw_chips(p: &mut Painter, c: &Chips, x: f32, y: f32) {
     let mut cx = x;
     if !c.fg.as_str().is_empty() {
@@ -1089,14 +1083,46 @@ fn health_color(fps: f32) -> Rgba {
     }
 }
 
+fn compact_fg_active(st: &PerfStatus) -> bool {
+    st.fg == FgHealth::Active && st.fg_factor > 1
+}
+
+fn compact_native_fps(s: &PerfStats, st: &PerfStatus) -> f32 {
+    if compact_fg_active(st) {
+        s.fps / f32::from(st.fg_factor)
+    } else {
+        s.fps
+    }
+}
+
+fn compact_metrics(s: &PerfStats, st: &PerfStatus) -> (Line<16>, Option<Line<16>>, Line<16>) {
+    if s.samples == 0 {
+        let fg = compact_fg_active(st).then(|| Line::format(format_args!("-- FG")));
+        return (
+            Line::format(format_args!("-- FPS")),
+            fg,
+            Line::format(format_args!("-- ms")),
+        );
+    }
+    let native = compact_native_fps(s, st);
+    let native_s = Line::format(format_args!("{native:.0} FPS"));
+    let fg_s = compact_fg_active(st).then(|| Line::format(format_args!("{:.0} FG", s.fps)));
+    let ms_s = Line::format(format_args!("{:.1} ms", s.frame_ms));
+    (native_s, fg_s, ms_s)
+}
+
 fn hud_frames(p: &mut Painter, v: &View) -> (Rect, Rect) {
     let drop = (1.0 - v.hud_vis) * -14.0 * v.motion();
-    let rate = rate_line(&v.stats);
-    let rate_w = p.measure(rate.as_str(), ty::LABEL, true);
     let brand_w = p.measure(BRAND_MAIN, ty::OVERLINE, false)
         + 5.0
         + p.measure(BRAND_BY, ty::OVERLINE, false);
-    let cw = chips_width(p, &chips(&v.status));
+    let (native_s, fg_s, ms_s) = compact_metrics(&v.stats, &v.status);
+    let sep_w = p.measure(" · ", ty::LABEL, false);
+    let mut metrics_w = p.measure(native_s.as_str(), ty::LABEL, true);
+    if let Some(ref fg) = fg_s {
+        metrics_w += sep_w + p.measure(fg.as_str(), ty::LABEL, true);
+    }
+    metrics_w += sep_w + p.measure(ms_s.as_str(), ty::LABEL, true);
     let compact_w = 14.0
         + 3.0
         + 9.0
@@ -1106,9 +1132,8 @@ fn hud_frames(p: &mut Painter, v: &View) -> (Rect, Rect) {
         + 12.0
         + 8.0
         + 10.0
-        + rate_w
-        + if cw > 0.0 { 14.0 + cw } else { 0.0 }
-        + 14.0;
+        + metrics_w
+        + 16.0;
     let compact = Rect::new(
         HUD_MARGIN,
         HUD_MARGIN + drop,
@@ -1136,15 +1161,14 @@ fn hud(p: &mut Painter, v: &View) {
     let vis = v.hud_vis;
     let morph = v.hud_morph.clamp(0.0, 1.0);
     let c = chips(&v.status);
-    let rate = rate_line(&v.stats);
     let (compact, expanded) = hud_frames(p, v);
     let r = lerp_rect(compact, expanded, morph);
     let radius = lerp(HUD_COMPACT_H * 0.5, vd::RADIUS_L, morph);
     p.set_opacity(vis);
-    // Solid translucent obsidian shell without a backdrop glass blur region:
+    // Solid translucent midnight-slate shell without a backdrop glass blur region:
     // skips backbuffer copy and Kawase blur passes for near-zero GPU cost.
     p.rect_corners(r, OBSIDIAN_HUD, [radius; 4]);
-    p.border(r, vd::BORDER_HAIRLINE, 1.0, radius, None);
+    p.border(r, HUD_BORDER, 1.0, radius, None);
     sheen_line(
         p,
         Rect::new(r.x + radius, r.y, (r.w - radius * 2.0).max(0.0), 1.0),
@@ -1158,34 +1182,38 @@ fn hud(p: &mut Painter, v: &View) {
         let mut x = compact.x + 14.0;
         p.gradient(
             Rect::new(x, cy - 8.0, 3.0, 16.0),
-            vd::SUNSET_STOPS,
+            BABY_BLUE_STOPS,
             180.0,
             vd::RADIUS_PILL,
         );
         x += 3.0 + 9.0;
-        x += p.text(BRAND_MAIN, x, cy + 5.0, ty::OVERLINE, vd::ACCENT_CYAN, false) + 5.0;
-        x += p.text(BRAND_BY, x, cy + 5.0, ty::OVERLINE, vd::TEXT_TERTIARY, false) + 12.0;
+        x += p.text(BRAND_MAIN, x, cy + 5.0, ty::OVERLINE, BABY_BLUE_LIGHT, false) + 5.0;
+        x += p.text(BRAND_BY, x, cy + 5.0, ty::OVERLINE, BABY_BLUE, false) + 12.0;
         p.rect(
             Rect::new(x, cy - 9.0, 1.0, 18.0),
-            vd::BORDER_STRONG,
+            HUD_BORDER,
             0.0,
         );
         x += 1.0 + 12.0;
+        let dot_color = if v.stats.samples == 0 {
+            vd::TEXT_TERTIARY
+        } else {
+            health_color(v.stats.fps)
+        };
         p.rect(
             Rect::new(x, cy - 4.0, 8.0, 8.0),
-            health_color(v.stats.fps),
+            dot_color,
             vd::RADIUS_PILL,
         );
         x += 8.0 + 10.0;
-        let rate_w = p.text(
-            rate.as_str(),
-            x,
-            cy + 6.0,
-            ty::LABEL,
-            vd::TEXT_PRIMARY,
-            true,
-        );
-        draw_chips(p, &c, x + rate_w + 14.0, cy - 11.0);
+        let (native_s, fg_s, ms_s) = compact_metrics(&v.stats, &v.status);
+        x += p.text(native_s.as_str(), x, cy + 6.0, ty::LABEL, vd::TEXT_PRIMARY, true);
+        if let Some(ref fg) = fg_s {
+            x += p.text(" · ", x, cy + 6.0, ty::LABEL, vd::TEXT_TERTIARY, false);
+            x += p.text(fg.as_str(), x, cy + 6.0, ty::LABEL, BABY_BLUE_LIGHT, true);
+        }
+        x += p.text(" · ", x, cy + 6.0, ty::LABEL, vd::TEXT_TERTIARY, false);
+        p.text(ms_s.as_str(), x, cy + 6.0, ty::LABEL, vd::TEXT_SECONDARY, true);
     }
     let expanded_alpha = ((morph - 0.35) / 0.65).clamp(0.0, 1.0) * vis;
     if expanded_alpha > VISIBLE {
@@ -1213,37 +1241,37 @@ fn expanded_hud(p: &mut Painter, v: &View, r: Rect, c: &Chips) {
     let inner = r.w - 40.0;
     let s = &v.stats;
 
-    // Subtle sunset-to-cyan top accent bar.
+    // Signature baby-blue left-anchored top bar.
     p.gradient(
-        Rect::new(x, r.y + 1.0, inner, 2.0),
-        vd::SUNSET_STOPS,
+        Rect::new(x, r.y + 1.0, inner * 0.45, 2.5),
+        BABY_BLUE_STOPS,
         90.0,
         vd::RADIUS_PILL,
     );
 
-    // Brand header strip: "VCRR by sh4rron" on the left, "F9 HUD" pill on the right.
-    p.gradient(
-        Rect::new(x, r.y + 17.0, 3.0, 14.0),
-        vd::SUNSET_STOPS,
-        180.0,
-        vd::RADIUS_PILL,
-    );
-    let vw = p.text(BRAND_MAIN, x + 10.0, r.y + 29.0, ty::OVERLINE, vd::ACCENT_CYAN, false);
+    // Brand header strip: compact frosted baby-blue brand badge on left, F9 tag on right.
+    let vw = p.measure(BRAND_MAIN, ty::OVERLINE, false);
+    let bw = p.measure(BRAND_BY, ty::OVERLINE, false);
+    let badge_r = Rect::new(x, r.y + 13.0, vw + bw + 26.0, 22.0);
+    p.rect(badge_r, faded(BABY_BLUE, 0.14), vd::RADIUS_PILL);
+    p.border(badge_r, faded(BABY_BLUE, 0.40), 1.0, vd::RADIUS_PILL, None);
+    p.text(BRAND_MAIN, badge_r.x + 10.0, r.y + 28.5, ty::OVERLINE, vd::TEXT_PRIMARY, false);
     p.text(
         BRAND_BY,
-        x + 10.0 + vw + 6.0,
-        r.y + 29.0,
+        badge_r.x + 10.0 + vw + 6.0,
+        r.y + 28.5,
         ty::OVERLINE,
-        vd::TEXT_TERTIARY,
+        BABY_BLUE_LIGHT,
         false,
     );
+
     let tag_w = p.measure(HUD_TAG, ty::OVERLINE, false) + 16.0;
     let tag_r = Rect::new(x + inner - tag_w, r.y + 14.0, tag_w, 20.0);
-    p.rect(tag_r, faded(vd::SURFACE_RAISED, 0.90), vd::RADIUS_PILL);
-    p.border(tag_r, vd::BORDER_HAIRLINE, 1.0, vd::RADIUS_PILL, None);
-    p.text(HUD_TAG, tag_r.x + 8.0, tag_r.y + 14.5, ty::OVERLINE, vd::TEXT_TERTIARY, false);
+    p.rect(tag_r, HUD_CARD, vd::RADIUS_PILL);
+    p.border(tag_r, HUD_BORDER, 1.0, vd::RADIUS_PILL, None);
+    p.text(HUD_TAG, tag_r.x + 8.0, tag_r.y + 14.5, ty::OVERLINE, BABY_BLUE, false);
 
-    p.rect(Rect::new(x, r.y + 42.0, inner, 1.0), vd::BORDER_HAIRLINE, 0.0);
+    p.rect(Rect::new(x, r.y + 43.0, inner, 1.0), faded(BABY_BLUE, 0.16), 0.0);
 
     // Hero FPS + frame time row.
     let dot_c = if s.samples == 0 { vd::TEXT_TERTIARY } else { health_color(s.fps) };
@@ -1279,7 +1307,7 @@ fn expanded_hud(p: &mut Painter, v: &View, r: Rect, c: &Chips) {
         x + inner,
         r.y + 82.0,
         ty::TITLE_M,
-        vd::ACCENT_CYAN,
+        BABY_BLUE_LIGHT,
         true,
     );
 
@@ -1309,14 +1337,14 @@ fn expanded_hud(p: &mut Painter, v: &View, r: Rect, c: &Chips) {
     let card_w = (inner - card_gap * 2.0) / 3.0;
     for (i, (label, text, color)) in cols.iter().enumerate() {
         let card = Rect::new(x + (card_w + card_gap) * i as f32, r.y + 226.0, card_w, 52.0);
-        p.rect(card, faded(vd::SURFACE_RAISED, 0.92), vd::RADIUS_S);
-        p.border(card, vd::BORDER_HAIRLINE, 1.0, vd::RADIUS_S, None);
+        p.rect(card, HUD_CARD, vd::RADIUS_S);
+        p.border(card, faded(BABY_BLUE, 0.22), 1.0, vd::RADIUS_S, None);
         p.text(
             label,
             card.x + 12.0,
             card.y + 20.0,
             ty::OVERLINE,
-            vd::TEXT_TERTIARY,
+            BABY_BLUE,
             false,
         );
         p.text(
@@ -1332,7 +1360,7 @@ fn expanded_hud(p: &mut Painter, v: &View, r: Rect, c: &Chips) {
     // VRAM meter.
     let st = &v.status;
     let vy = r.y + 302.0;
-    p.text("VRAM", x, vy, ty::OVERLINE, vd::TEXT_SECONDARY, false);
+    p.text("VRAM", x, vy, ty::OVERLINE, BABY_BLUE, false);
     let frac = st.vram_fraction();
     let vram: Line<40> = if st.vram_total_gb > 0.0 {
         Line::format(format_args!(
@@ -1353,13 +1381,13 @@ fn expanded_hud(p: &mut Painter, v: &View, r: Rect, c: &Chips) {
         true,
     );
     let bar = Rect::new(x, vy + 9.0, inner, 7.0);
-    p.rect(bar, vd::SURFACE_HOVER, vd::RADIUS_PILL);
+    p.rect(bar, HUD_CARD, vd::RADIUS_PILL);
     let fill = if frac > VRAM_CORAL {
         vd::ACCENT_CORAL
     } else if frac > VRAM_AMBER {
         vd::STATUS_WARNING
     } else {
-        vd::STATUS_INFO
+        BABY_BLUE
     };
     p.rect(
         Rect::new(bar.x, bar.y, bar.w * frac, bar.h),
@@ -1370,8 +1398,8 @@ fn expanded_hud(p: &mut Painter, v: &View, r: Rect, c: &Chips) {
     // Bottom FG & pacing pill.
     let (line, warn) = fg_line(st, s);
     let pill = Rect::new(x, r.y + 332.0, inner, 28.0);
-    p.rect(pill, faded(vd::SURFACE_RAISED, 0.80), vd::RADIUS_S);
-    p.border(pill, vd::BORDER_HAIRLINE, 1.0, vd::RADIUS_S, None);
+    p.rect(pill, HUD_CARD, vd::RADIUS_S);
+    p.border(pill, faded(BABY_BLUE, 0.22), 1.0, vd::RADIUS_S, None);
     let dot = if warn {
         vd::STATUS_WARNING
     } else if st.fg == FgHealth::Off {
@@ -1429,8 +1457,8 @@ fn spark_range(frame_ms: f32) -> f32 {
 }
 
 fn sparkline(p: &mut Painter, v: &View, g: Rect) {
-    p.rect(g, faded(vd::SURFACE_BASE, 0.92), vd::RADIUS_S);
-    p.border(g, vd::BORDER_HAIRLINE, 1.0, vd::RADIUS_S, None);
+    p.rect(g, HUD_CARD, vd::RADIUS_S);
+    p.border(g, faded(BABY_BLUE, 0.22), 1.0, vd::RADIUS_S, None);
     let plot = g.inset(10.0, 8.0);
     let range = spark_range(v.stats.frame_ms);
     let to_y = |ms: f32| plot.bottom() - (ms.clamp(0.0, range) / range) * plot.h;
@@ -1443,7 +1471,7 @@ fn sparkline(p: &mut Painter, v: &View, g: Rect) {
         let y = to_y(ms);
         p.rect(
             Rect::new(plot.x + 34.0, y, plot.w - 34.0, 1.0),
-            faded(vd::BORDER_CONTROL, 0.45),
+            faded(BABY_BLUE, 0.22),
             0.0,
         );
         p.text(
@@ -1470,7 +1498,7 @@ fn sparkline(p: &mut Painter, v: &View, g: Rect) {
         let color = if spike {
             vd::ACCENT_CORAL
         } else {
-            vd::ACCENT_CYAN
+            BABY_BLUE_LIGHT
         };
         p.segment(at(i), at(i + 1), if spike { 2.5 } else { 2.0 }, color);
     }
@@ -1648,6 +1676,22 @@ mod tests {
     fn expanded_hud_displays_unknown_and_measured_gpu_times() {
         assert_eq!(frame_time(None).as_str(), "-");
         assert_eq!(frame_time(Some(7.5)).as_str(), "7.5 ms");
+    }
+
+    #[test]
+    fn compact_hud_splits_native_and_fg_fps_when_active() {
+        let stats = PerfStats { samples: 60, fps: 76.0, frame_ms: 13.1, ..PerfStats::default() };
+        let fg_on = PerfStatus { fg: FgHealth::Active, fg_factor: 2, ..PerfStatus::default() };
+        let (nat, fg, ms) = compact_metrics(&stats, &fg_on);
+        assert_eq!(nat.as_str(), "38 FPS");
+        assert_eq!(fg.as_ref().map(|l| l.as_str()), Some("76 FG"));
+        assert_eq!(ms.as_str(), "13.1 ms");
+
+        let fg_off = PerfStatus::default();
+        let (nat2, fg2, ms2) = compact_metrics(&stats, &fg_off);
+        assert_eq!(nat2.as_str(), "76 FPS");
+        assert!(fg2.is_none());
+        assert_eq!(ms2.as_str(), "13.1 ms");
     }
 
     #[test]
