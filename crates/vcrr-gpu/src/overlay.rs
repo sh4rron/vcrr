@@ -18,6 +18,7 @@ mod font;
 pub mod ingame;
 pub mod perf;
 mod painted;
+pub(crate) use painted::show_loading_banner;
 pub mod panels;
 
 use std::sync::Mutex;
@@ -240,8 +241,14 @@ pub(crate) fn hide_corner() {
 
 /// Shows `panel` in the middle of the top from the next present on, in
 /// place of the one shown there.
+#[allow(dead_code)]
 pub(crate) fn show_at_top(panel: Panel) {
     put(Place::Top, panel);
+}
+
+/// Shows in the middle of the top, from the next present on, the picture `painter` paints.
+pub(crate) fn show_painted_at_top(painter: Painter) {
+    put_content(Place::Top, Content::Painted(painter));
 }
 
 /// Shows no panel at the top from the next present on.
@@ -1197,7 +1204,8 @@ mod copy {
         }
         let at = match place {
             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), (14 * height).div_ceil(941)),
-            _ => ((width - f.Width) / 2, (height - f.Height) / 2),
+            Place::Top => ((width - f.Width) / 2, (16 * height).div_ceil(941)),
+            Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
         };
         super::blend::draw(host, list, back, format, (width, height), buffer, f.RowPitch, at, (f.Width, f.Height))
             .then(|| buffer.clone())

@@ -92,6 +92,64 @@ impl Canvas {
         self.round_rect(x - radius, y - radius, radius * 2.0, radius * 2.0, radius, color, 1.0, color, 0.0);
     }
 
+    /// A disc of `radius` around `(x, y)` in `color` at `alpha`, smoothed.
+    pub fn dot_alpha(&mut self, x: f32, y: f32, radius: f32, color: [u8; 3], alpha: f32) {
+        self.round_rect(x - radius, y - radius, radius * 2.0, radius * 2.0, radius, color, alpha, color, 0.0);
+    }
+
+    /// A rounded horizontal gradient bar from `left_color` to `right_color`, with an optional
+    /// soft specular shimmer centred at `shimmer_x` (in pixels) of half-width `shimmer_half_w`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn grad_bar(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        left_color: [u8; 3],
+        right_color: [u8; 3],
+        alpha: f32,
+        shimmer: Option<(f32, f32)>,
+    ) {
+        if w <= 0.0 || h <= 0.0 || alpha <= 0.0 {
+            return;
+        }
+        let r = radius.min(w / 2.0).min(h / 2.0);
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        let (hx, hy) = (w / 2.0 - r, h / 2.0 - r);
+        for py in (y.floor() as i32)..=((y + h).ceil() as i32) {
+            for px in (x.floor() as i32)..=((x + w).ceil() as i32) {
+                let fx = px as f32 + 0.5;
+                let fy = py as f32 + 0.5;
+                let dx = ((fx - cx).abs() - hx).max(0.0);
+                let dy = ((fy - cy).abs() - hy).max(0.0);
+                let d = (dx * dx + dy * dy).sqrt() - r;
+                let inside = (0.5 - d).clamp(0.0, 1.0);
+                if inside <= 0.0 {
+                    continue;
+                }
+                let t = ((fx - x) / w.max(1.0)).clamp(0.0, 1.0);
+                let mut col = [
+                    (f32::from(left_color[0]) + (f32::from(right_color[0]) - f32::from(left_color[0])) * t),
+                    (f32::from(left_color[1]) + (f32::from(right_color[1]) - f32::from(left_color[1])) * t),
+                    (f32::from(left_color[2]) + (f32::from(right_color[2]) - f32::from(left_color[2])) * t),
+                ];
+                if let Some((sx, half_w)) = shimmer {
+                    let dist = ((fx - sx) / half_w.max(1.0)).abs();
+                    if dist < 1.0 {
+                        let boost = (1.0 - dist * dist) * 0.52;
+                        for ch in &mut col {
+                            *ch = *ch + (255.0 - *ch) * boost;
+                        }
+                    }
+                }
+                let rgb = col.map(|v| v.round().clamp(0.0, 255.0) as u8);
+                self.put(px, py, rgb, alpha * inside);
+            }
+        }
+    }
+
     /// `color` at `alpha` over what is there, at one pixel.
     fn put(&mut self, x: i32, y: i32, [r, g, b]: [u8; 3], alpha: f32) {
         if x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 || alpha <= 0.0 {

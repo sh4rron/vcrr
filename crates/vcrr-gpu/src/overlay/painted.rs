@@ -3,6 +3,7 @@
 //! overlay blends over the output. The drawing is the author's own (`painted/*`).
 
 mod canvas;
+mod loading;
 mod paint;
 mod small;
 
@@ -218,6 +219,30 @@ fn shows(strip: Strip) -> super::Painter {
         // (Whether it fits is the overlay's to say, once squeezed as the picture is.)
         ((w, h) == painted_for && strip.1 > 0).then(|| (strip.0, strip.1, strip.2.clone()))
     })
+}
+
+/// Last output height seen by the top loading banner (0: not yet seen).
+static TOP_HEIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Paints the animated `VCRR by sh4rron` pipeline loading card off-thread and shows it at the top
+/// center of the frame. Called only while pipelines compile or load; hidden once gameplay begins.
+#[inline(never)]
+pub(crate) fn show_loading_banner(made: u64, of: u64, loading_cache: bool, tick: u64) {
+    let expected_h = match TOP_HEIGHT.load(Ordering::Relaxed) {
+        0 => output().1,
+        h => h,
+    };
+    let canvas = loading::paint(made, of, loading_cache, tick, expected_h);
+    let strip = Arc::new((canvas.w, canvas.h, straight(&canvas.px)));
+    super::show_painted_at_top(Arc::new(move |_w, h| {
+        TOP_HEIGHT.store(h, Ordering::Relaxed);
+        if h == expected_h && strip.1 > 0 {
+            Some((strip.0, strip.1, strip.2.clone()))
+        } else {
+            let resized = loading::paint(made, of, loading_cache, tick, h);
+            (resized.h > 0).then(|| (resized.w, resized.h, straight(&resized.px)))
+        }
+    }));
 }
 
 #[cfg(test)]
