@@ -1,9 +1,9 @@
 //! The small performance panel: one line in the style of the others, the frame rate (and with frame
 //! generation the rate shown), then unless hidden the frame time and the 1 % low.
 
-use super::super::panels::{self, Part};
+use super::super::panels;
 use super::canvas::{Align, Canvas};
-use super::paint::{O_BLUE, O_GLASS, O_GREY, O_WHITE, Snapshot};
+use super::paint::{O_GREY, O_WHITE, Snapshot};
 
 /// The reference's height: layouts are drawn for a screen of this many pixels and scaled to the
 /// screen's own.
@@ -14,23 +14,28 @@ pub(super) fn scale(height: u32) -> f32 {
     (height as f32 / REF_H).max(0.5)
 }
 
-/// The small panel, VCRR's: a dark glass capsule with a blue dot, the frame rate (and with frame
-/// generation the rate shown, in blue), then unless hidden the frame time and the 1 % low, each
-/// figure followed by its unit in grey, the groups parted by hairlines.
+/// The small panel, VCRR's: a midnight-slate baby-blue pill showing `VCRR by sh4rron`,
+/// native FPS, FG FPS (when active), and frame time in ms.
 #[inline(never)]
 pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
-    let k = scale(height) * panels::scale();
-    // Groups of (figure, its colour, unit).
-    let mut groups: Vec<(String, [u8; 3], &str)> = vec![(format!("{:.0}", s.fps), O_WHITE, "FPS")];
+    let k = (scale(height) * panels::scale()).clamp(0.55, 2.4);
+    const BG_NAVY: [u8; 3] = [11, 15, 23];
+    const BABY_BLUE: [u8; 3] = [137, 207, 240];
+    const BABY_BLUE_LIGHT: [u8; 3] = [184, 230, 255];
+    const BABY_BLUE_DEEP: [u8; 3] = [94, 178, 230];
+    const TEXT_ICE: [u8; 3] = [194, 214, 232];
+    const STATUS_GREEN: [u8; 3] = [61, 220, 151];
+    const STATUS_AMBER: [u8; 3] = [255, 194, 75];
+    const STATUS_CORAL: [u8; 3] = [255, 127, 142];
+
+    // Compact groups: native FPS, optional FG FPS (baby blue), and frame time ms.
+    let mut groups: Vec<(String, [u8; 3], &str, [u8; 3])> = vec![(format!("{:.0}", s.fps), O_WHITE, "FPS", O_GREY)];
     if s.generation.0 > 1 {
-        groups.push((format!("{:.0}", s.screen_fps), O_BLUE, "FG"));
+        groups.push((format!("{:.0}", s.screen_fps), BABY_BLUE_LIGHT, "FG", BABY_BLUE));
     }
-    if panels::shows(Part::SmallDetail) {
-        groups.push((format!("{:.1}", s.frame_ms), O_WHITE, "ms"));
-        let low = if s.counted { format!("{:.0}", s.low1_fps) } else { "--".to_owned() };
-        groups.push((low, O_WHITE, "1% low"));
-    }
-    let (h, pad, dot, gap, unit_gap, figure_size, unit_size) = (32.0, 14.0, 3.5, 11.0, 4.0, 15.0, 11.0);
+    groups.push((format!("{:.1}", s.frame_ms), TEXT_ICE, "ms", O_GREY));
+
+    let (h, pad, dot, gap, unit_gap, figure_size, unit_size) = (34.0, 14.0, 3.5, 9.5, 3.5, 14.5, 11.0);
     // Drawn on a wide picture first, then cut to what it took.
     let mut c = Canvas::new((1100.0 * k).ceil() as u32, (h * k).ceil() as u32);
     c.k = k;
@@ -38,20 +43,32 @@ pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
     // The texts' cells: Segoe UI Variable's is about 1.33 of its size; each centred on the capsule.
     let top = |size: f32| (h - size * 1.33) / 2.0;
     let mut items: Vec<(f32, f32, String, [u8; 3], i32, f32)> = Vec::new();
-    let mut x = pad + dot * 2.0 + 9.0;
+    let mut x = pad + 3.0 + 8.0;
     let mut lines = Vec::new();
-    // Brand prefix: "VCRR by sh4rron" in baby blue + subtle divider before metrics.
-    const BABY_BLUE: [u8; 3] = [137, 207, 240];
-    const BABY_BLUE_LIGHT: [u8; 3] = [184, 230, 255];
+
+    // Brand prefix: "VCRR by sh4rron" in baby blue + hairline divider.
     let w_brand = measure(&mut c, unit_size, 700, "VCRR");
-    items.push((x, top(unit_size) + 1.0, "VCRR".to_owned(), BABY_BLUE_LIGHT, 700, unit_size));
-    x += w_brand + 4.0;
+    items.push((x, top(unit_size) + 0.5, "VCRR".to_owned(), BABY_BLUE_LIGHT, 700, unit_size));
+    x += w_brand + 4.5;
     let w_by = measure(&mut c, unit_size, 500, "by sh4rron");
-    items.push((x, top(unit_size) + 1.0, "by sh4rron".to_owned(), BABY_BLUE, 500, unit_size));
+    items.push((x, top(unit_size) + 0.5, "by sh4rron".to_owned(), BABY_BLUE, 500, unit_size));
     x += w_by;
     lines.push(x + gap);
     x += gap * 2.0 + 1.0;
-    for (i, (value, colour, unit)) in groups.iter().enumerate() {
+
+    // Health dot right before FPS.
+    let dot_x = x + dot;
+    let eff_fps = if s.generation.0 > 1 { s.screen_fps } else { s.fps };
+    let dot_color = if eff_fps >= 58.0 {
+        STATUS_GREEN
+    } else if eff_fps >= 40.0 {
+        STATUS_AMBER
+    } else {
+        STATUS_CORAL
+    };
+    x += dot * 2.0 + 8.0;
+
+    for (i, (value, colour, unit, unit_col)) in groups.iter().enumerate() {
         if i > 0 {
             lines.push(x + gap);
             x += gap * 2.0 + 1.0;
@@ -60,16 +77,15 @@ pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
         items.push((x, top(figure_size), value.clone(), *colour, 600, figure_size));
         x += w + unit_gap;
         let w = measure(&mut c, unit_size, 500, unit);
-        items.push((x, top(unit_size) + 1.5, (*unit).to_owned(), O_GREY, 500, unit_size));
+        items.push((x, top(unit_size) + 1.2, (*unit).to_owned(), *unit_col, 500, unit_size));
         x += w;
     }
     let width = x + pad;
-    // The glass as dark as the panels' shade is set (0.6 at its usual half).
-    let glass = 0.35 + 0.5 * panels::opacity();
-    c.round_rect(0.5, 0.5, (width - 1.0) * k, (h - 1.0) * k, h / 2.0 * k, O_GLASS, glass, O_WHITE, 0.10);
-    c.dot((pad + dot) * k, h / 2.0 * k, dot * k, O_BLUE);
+    c.round_rect(0.5 * k, 0.5 * k, (width - 1.0) * k, (h - 1.0) * k, h / 2.0 * k, BG_NAVY, 0.92, BABY_BLUE, 0.36);
+    c.grad_bar(pad * k, (h / 2.0 - 7.5) * k, 3.0 * k, 15.0 * k, 1.5 * k, BABY_BLUE_DEEP, BABY_BLUE_LIGHT, 1.0, None);
+    c.dot(dot_x * k, h / 2.0 * k, dot * k, dot_color);
     for line in lines {
-        c.round_rect(line * k, (h / 2.0 - 7.0) * k, 1.0 * k, 14.0 * k, 0.5 * k, O_WHITE, 0.16, O_WHITE, 0.0);
+        c.round_rect(line * k, (h / 2.0 - 7.0) * k, 1.0 * k, 14.0 * k, 0.5 * k, BABY_BLUE, 0.24, BABY_BLUE, 0.0);
     }
     for (x, y, text, colour, weight, size) in items {
         c.text(x * k, y * k, size * k, weight, colour, 1.0, Align::Left, &text);

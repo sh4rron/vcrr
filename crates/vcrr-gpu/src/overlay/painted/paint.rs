@@ -20,7 +20,5 @@ pub(super) struct Snapshot {
 // Palette (sRGB 0..255), the settings menu's.
 pub(super) const O_WHITE: [u8; 3] = [255, 255, 255];
 
-// The VCRR panel's: Apple's system blue and secondary grey, and its glass.
-pub(super) const O_BLUE: [u8; 3] = [10, 132, 255];
+// The VCRR panel's: secondary grey.
 pub(super) const O_GREY: [u8; 3] = [152, 152, 160];
-pub(super) const O_GLASS: [u8; 3] = [18, 18, 22];

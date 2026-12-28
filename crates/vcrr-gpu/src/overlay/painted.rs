@@ -3,6 +3,7 @@
 //! overlay blends over the output. The drawing is the author's own (`painted/*`).
 
 mod canvas;
+pub(super) mod detail;
 mod loading;
 mod paint;
 mod small;
@@ -90,6 +91,9 @@ pub(super) fn sized(size: super::perf::Size) {
     if size != super::perf::Size::Small {
         *held = None;
     }
+    if size != super::perf::Size::Medium {
+        *DETAIL_TX.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
     if size == super::perf::Size::Off {
         super::hide_corner();
     }
@@ -155,8 +159,7 @@ fn paint_loop(from: Receiver<Snapshot>) {
         if RECORDER.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
             continue;
         }
-        let mut canvas = small::paint(&s, s.height);
-        shade(&mut canvas.px, canvas.w, |_| 0.9 * super::panels::opacity());
+        let canvas = small::paint(&s, s.height);
         let strip = Arc::new((canvas.w, canvas.h, straight(&canvas.px)));
         // Under the record's lock, which a change of size takes: a picture made as the panel is
         // hidden is not shown after.
@@ -167,8 +170,55 @@ fn paint_loop(from: Receiver<Snapshot>) {
     }
 }
 
+static DETAIL_TX: Mutex<Option<Sender<detail::DetailSnapshot>>> = Mutex::new(None);
+
+/// Sends a live F9 2x detail snapshot to the off-thread painter.
+pub(super) fn show_detail(snap: detail::DetailSnapshot) {
+    let mut guard = DETAIL_TX.lock().unwrap_or_else(|e| e.into_inner());
+    if super::perf::size() != super::perf::Size::Medium {
+        *guard = None;
+        return;
+    }
+    let tx = guard.get_or_insert_with(|| {
+        let (to, from) = std::sync::mpsc::channel::<detail::DetailSnapshot>();
+        let _ = std::thread::Builder::new()
+            .name("vcrr-perf-detail".into())
+            .spawn(move || detail_paint_loop(from));
+        to
+    });
+    let _ = tx.send(snap);
+}
+
+#[inline(never)]
+fn detail_paint_loop(from: Receiver<detail::DetailSnapshot>) {
+    while let Ok(mut s) = from.recv() {
+        while let Ok(newer) = from.try_recv() {
+            s = newer;
+        }
+        if super::perf::size() != super::perf::Size::Medium {
+            continue;
+        }
+        let expected_h = output().1;
+        let canvas = detail::paint(&s, expected_h);
+        let strip = Arc::new((canvas.w, canvas.h, straight(&canvas.px)));
+        let guard = DETAIL_TX.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_some() && super::perf::size() == super::perf::Size::Medium {
+            super::show_painted_in_corner(Arc::new(move |w, h| {
+                OUTPUT.store((u64::from(w) << 32) | u64::from(h), Ordering::Relaxed);
+                if h == expected_h && strip.1 > 0 {
+                    Some((strip.0, strip.1, strip.2.clone()))
+                } else {
+                    let resized = detail::paint(&s, h);
+                    (resized.h > 0).then(|| (resized.w, resized.h, straight(&resized.px)))
+                }
+            }));
+        }
+    }
+}
+
 /// The background's colour gradient under a premultiplied picture `w` wide, `strength(row)` (0 to
 /// 1) at each row.
+#[cfg(test)]
 fn shade(px: &mut [u8], w: u32, strength: impl Fn(usize) -> f32) {
     // The colour chosen in the menu, at the picture's corners (top left, top right, bottom left,
     // bottom right).
