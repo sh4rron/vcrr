@@ -459,6 +459,8 @@ STRINGS['zh-CN'] = {
   'wn.050.toggles': '设置中新增：远处热浪（VCRR_HEAT_HAZE）、DualSense 扬声器（VCRR_DS_SPEAKER）、CPU 核心分配（VCRR_CORES）、光线重建引导和自定义缓存文件夹。',
   'wn.050.vram': '修复 4 至 16 GB 显卡长时间游玩显存持续上涨：5 个按大小分离的 D3D12MA 纹理池，为 12 与 16 GB 显卡启用纹理堆压缩，并在 WDDM 溢出或 Streamline 显存警告前主动清理。',
   'wn.050.amd': 'AMD Radeon 稳定性：按驱动版本保存故障着色器跳过列表（faulted-pipelines.txt），不再反复编译，另加可选 VCRR_ALIAS_TILED。',
+  'wn.061.dlss': "在 F10 -> Upscaling 中新增实时 DLSS 模型预设选择（Auto/K, E, F, J, K, L, M），无需重启。默认保持 RTX 20 至 50 全系使用 Preset K，完全保留 v0.6.0 的帧数与着色器缓存。",
+  'wn.061.heap': "启动器的 shader heap 检查现在接受所有 2 GB 及以上的 NVIDIA shader heap 设置（如 3 GB / 0xC0000000），不再误报警告。",
   'wn.060.fps': "画质不变，帧数更高：最重的着色器已重写，在城市中开车比 v0.5.1 快约 10%。",
   'wn.060.start': "本次更新后需要再准备一次着色器，但只准备游戏最先需要的部分：几分钟而不是几小时。其余的会在游玩时生成，所以第一次游玩仍可能有轻微卡顿。",
   'wn.060.rr': "Ray Reconstruction 的开关现在是主页上的单独选项，旁边会显示它的帧数代价（NVIDIA）。",

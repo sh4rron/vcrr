@@ -494,6 +494,8 @@ STRINGS['pt-BR'] = {
   'wn.050.toggles': 'Novas op\u00e7\u00f5es nas Configura\u00e7\u00f5es: Calor distante (VCRR_HEAT_HAZE), Alto-falante DualSense (VCRR_DS_SPEAKER), N\u00facleos CPU (VCRR_CORES), Guias RR e seletor de pasta de cache.',
   'wn.050.vram': 'Corrigido o aumento gradual de VRAM em sess\u00f5es longas em GPUs de 4 a 16 GB: 5 pools D3D12MA por tamanho, compacta\u00e7\u00e3o de heaps para placas de 12 e 16 GB e limpeza proativa antes de avisos do Streamline.',
   'wn.050.amd': 'Estabilidade AMD Radeon: lista persistente por vers\u00e3o do driver (faulted-pipelines.txt) para evitar recompilar shaders com falha e op\u00e7\u00e3o VCRR_ALIAS_TILED.',
+  'wn.061.dlss': "Seletor de preset do modelo DLSS ao vivo em F10 -> Upscaling (Auto/K, E, F, J, K, L, M) sem reiniciar. O padrão continua Preset K nas RTX 20 a 50, mantendo seu fps e cache de shaders da v0.6.0.",
+  'wn.061.heap': "A verificação de shader heap do launcher agora aceita qualquer tamanho NVIDIA de 2 GB ou maior (como 3 GB / 0xC0000000) sem aviso falso.",
   'wn.060.fps': "Mais fps com os mesmos gráficos: os shaders mais pesados foram refeitos, e dirigir pela cidade está cerca de 10% mais rápido que na v0.5.1.",
   'wn.060.start': "Depois desta atualização os shaders são preparados mais uma vez, mas só os que o jogo precisa primeiro: minutos, não horas. O resto é criado enquanto você joga, então a primeira sessão ainda pode engasgar um pouco.",
   'wn.060.rr': "Ray Reconstruction ligado ou desligado agora é uma escolha própria na página inicial, com o custo em fps ao lado (NVIDIA).",

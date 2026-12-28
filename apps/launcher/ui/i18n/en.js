@@ -701,6 +701,8 @@ STRINGS.en = {
   'wn.050.toggles': 'Added Distant Heat Haze (VCRR_HEAT_HAZE, zero shader rebuilds at default), DualSense Controller Speaker (VCRR_DS_SPEAKER), CPU Core Placement (VCRR_CORES), Ray Reconstruction Guides, and a Custom Cache Folder picker in Launcher Settings.',
   'wn.050.vram': 'Fixed long-session VRAM creep across 4 to 16 GB GPUs: upgraded to 5 size-segregated D3D12MA texture pools, enabled texture heap compaction for 12 and 16 GB cards, added proactive WDDM spill trimming before Streamline out-of-VRAM warnings, and kept 10 to 16 GB heaps cleanly segregated.',
   'wn.050.amd': 'AMD Radeon stability: added a persistent per-driver compiler fault skip-list (faulted-pipelines.txt) so faulting AMD shaders are never retried across runs, plus an opt-in tiled alias pool toggle (VCRR_ALIAS_TILED).',
+  'wn.061.dlss': "Added a live DLSS model preset picker in F10 -> Upscaling (Auto/K, E, F, J, K, L, M) with no restart needed. Default stays Preset K across RTX 20 to 50, keeping your v0.6.0 fps and shader cache intact.",
+  'wn.061.heap': "Launcher shader heap check now accepts any NVIDIA shader heap size at or above 2 GB (such as 3 GB / 0xC0000000) without a false warning.",
   'wn.060.fps': "More fps with the same graphics: the heaviest shaders are rebuilt, and driving through the city is about 10% faster than in v0.5.1.",
   'wn.060.start': "After this update the shaders are prepared once more, but only the ones the game needs first: minutes, not hours. The rest is made while you play, so the first session can still hitch a little.",
   'wn.060.rr': "Ray Reconstruction on or off is a pick of its own on the Home page, with its cost in fps beside it (NVIDIA).",

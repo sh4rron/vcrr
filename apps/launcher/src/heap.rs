@@ -9,7 +9,7 @@ use serde::Serialize;
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Heap {
-    /// 2048 MiB: nothing to do.
+    /// 2048 MiB or larger: nothing to do.
     Set,
     /// Below 2048 MiB (the driver's 512 MiB default or an older 1024 MiB setting): needs setting once.
     Needed,
@@ -19,13 +19,23 @@ pub enum Heap {
     Unknown,
 }
 
+/// Minimum NVIDIA shader heap size considered sufficient, in MiB (`0x80000000`).
+const MIN_HEAP_MIB: u32 = 2048;
+
 /// What `vcrr nv-profile` said (its stdout and stderr together).
 pub fn parse(status: &str) -> Heap {
     if status.contains("not an NVIDIA") || status.contains("no NVIDIA") {
         return Heap::NotNvidia;
     }
-    if status.contains("shader heap 2048 MiB") {
-        return Heap::Set;
+    if let Some(after) = status.split("shader heap ").nth(1) {
+        if let Some(mib) = after
+            .split_whitespace()
+            .next()
+            .and_then(|tok| tok.parse::<u32>().ok())
+        {
+            return if mib >= MIN_HEAP_MIB { Heap::Set } else { Heap::Needed };
+        }
+        return Heap::Needed;
     }
     if status.contains("shader heap") {
         return Heap::Needed;
@@ -97,6 +107,8 @@ mod tests {
     #[test]
     fn reads_nv_profile() {
         assert_eq!(parse("vcrr.exe: profile \"Vcrr (shader heap)\", matched application \"vcrr.exe\" (lookup \"vcrr.exe\"), shader heap 2048 MiB (0x80000000)"), Heap::Set);
+        assert_eq!(parse("vcrr.exe: profile \"Vcrr (shader heap)\", matched application \"vcrr.exe\" (lookup \"vcrr.exe\"), shader heap 3072 MiB (0xC0000000)"), Heap::Set);
+        assert_eq!(parse("vcrr.exe: profile \"Vcrr (shader heap)\", matched application \"vcrr.exe\" (lookup \"vcrr.exe\"), shader heap 4096 MiB (0x100000000)"), Heap::Set);
         assert_eq!(parse("vcrr.exe: profile \"Vcrr (shader heap)\", matched application \"vcrr.exe\" (lookup \"vcrr.exe\"), shader heap 1024 MiB (0x40000000)"), Heap::Needed);
         assert_eq!(parse("vcrr.exe: in no profile, shader heap not set (the driver's 512 MiB); lookup \"vcrr.exe\""), Heap::Needed);
         assert_eq!(parse("Error: nvapi64.dll is not on this PC: no NVIDIA driver, nothing to do"), Heap::NotNvidia);

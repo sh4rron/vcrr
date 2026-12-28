@@ -2,6 +2,11 @@
 // them in their own language. The launcher opens this page once after an update.
 const NEWS = [
   {
+    v: 'v0.6.1',
+    added: ['wn.061.dlss'],
+    fixed: ['wn.061.heap'],
+  },
+  {
     v: 'v0.6.0',
     added: ['wn.060.fps', 'wn.060.start', 'wn.060.rr', 'wn.060.saver'],
     fixed: ['wn.060.f10', 'wn.060.water'],

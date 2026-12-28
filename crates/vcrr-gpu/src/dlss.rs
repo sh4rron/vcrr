@@ -96,12 +96,15 @@ pub const XESS: u32 = 4;
 pub const DLSS_RR: u32 = 5;
 /// Asked for: the default ([`ask_upscaler`]).
 const DEFAULT: u32 = u32::MAX;
+const DLSS_PRESET_LAUNCH: u32 = u32::MAX;
 const RR_PRESET_LAUNCH: u32 = u32::MAX;
 
 /// What is asked for: the upscaler, render scale (`f32` bits), independent RR render scale
-/// (`0` = follow `ASKED_SCALE`), and RR preset (`RR_PRESET_LAUNCH` = launch env / default F).
+/// (`0` = follow `ASKED_SCALE`), DLSS SR preset (`DLSS_PRESET_LAUNCH` = launch env / GPU auto),
+/// and RR preset (`RR_PRESET_LAUNCH` = launch env / default F).
 static ASKED_UPSCALER: AtomicU32 = AtomicU32::new(DEFAULT);
 static ASKED_SCALE: AtomicU32 = AtomicU32::new(0x3F00_0000);
+static ASKED_DLSS_PRESET: AtomicU32 = AtomicU32::new(DLSS_PRESET_LAUNCH);
 static ASKED_RR_SCALE: AtomicU32 = AtomicU32::new(0);
 static ASKED_RR_PRESET: AtomicU32 = AtomicU32::new(RR_PRESET_LAUNCH);
 
@@ -225,6 +228,12 @@ pub fn ask_rr_scale(scale: Option<f64>) {
     if ASKED_RR_SCALE.swap(bits, Relaxed) != bits {
         crate::sampler::render_scale_changed();
     }
+}
+
+/// DLSS Super Resolution model preset (`None` = launch env / GPU auto, `Some(0)` = GPU auto,
+/// `5` = E, `6` = F, `10` = J, `11` = K, `12` = L, `13` = M).
+pub fn ask_dlss_preset(preset: Option<u32>) {
+    ASKED_DLSS_PRESET.store(preset.unwrap_or(DLSS_PRESET_LAUNCH), Relaxed);
 }
 
 /// DLSS Ray Reconstruction preset (`None` = launch env / default F, `Some(0)` = auto, `4` = D, `5` = E, `6` = F).
@@ -531,8 +540,8 @@ const DLSS_MV_LOW_RES: i32 = 1 << 1;
 const DLSS_MV_JITTERED: i32 = 1 << 2;
 const DLSS_DEPTH_INVERTED: i32 = 1 << 3;
 const DLSS_AUTO_EXPOSURE: i32 = 1 << 6;
-/// `NVSDK_NGX_DLSS_Hint_Render_Preset_M`: the preset requested by default.
-const PRESET_M: u32 = 13;
+/// `NVSDK_NGX_DLSS_Hint_Render_Preset_K`: default DLSS SR preset across RTX 20 to 50 (fast Transformer, matches v0.6.0).
+const PRESET_K: u32 = 11;
 
 /// `NVSDK_NGX_SUCCEED`.
 pub(crate) fn succeeded(result: u32) -> bool {
@@ -1075,20 +1084,27 @@ fn probe(allocate: GetParams, destroy: DestroyParams) -> Option<Layout> {
     None
 }
 
-/// The preset asked (`VCRR_DLSS_PRESET`: a letter or the number), else M.
+/// Parses `VCRR_DLSS_PRESET` (`default`|`auto`|`0` -> `PRESET_K`, letter `A..=O` or number).
+fn parse_dlss_preset(value: &str) -> u32 {
+    let v = value.trim();
+    if v.is_empty() || v.eq_ignore_ascii_case("auto") || v.eq_ignore_ascii_case("default") {
+        return PRESET_K;
+    }
+    match v.parse::<u32>() {
+        Ok(0) => PRESET_K,
+        Ok(n) => n,
+        Err(_) => match v.to_ascii_uppercase().as_bytes() {
+            [c @ b'A'..=b'O'] => u32::from(c - b'A') + 1,
+            _ => PRESET_K,
+        },
+    }
+}
+
+/// The preset asked (`VCRR_DLSS_PRESET`: a letter or the number), else `PRESET_K`.
 fn preset() -> u32 {
     match std::env::var("VCRR_DLSS_PRESET") {
-        Ok(v) => {
-            let v = v.trim();
-            match v.parse::<u32>() {
-                Ok(n) => n,
-                Err(_) => match v.to_ascii_uppercase().as_bytes() {
-                    [c @ b'A'..=b'O'] => u32::from(c - b'A') + 1,
-                    _ => PRESET_M,
-                },
-            }
-        }
-        Err(_) => PRESET_M,
+        Ok(v) => parse_dlss_preset(&v),
+        Err(_) => PRESET_K,
     }
 }
 
@@ -1103,6 +1119,14 @@ fn parse_rr_preset(name: &str) -> Option<u32> {
     })
 }
 
+fn resolve_sr_preset(asked: u32, launch_preset: u32) -> u32 {
+    match asked {
+        DLSS_PRESET_LAUNCH => launch_preset,
+        0 => PRESET_K,
+        explicit => explicit,
+    }
+}
+
 fn current_preset(ngx: &Ngx, rr: bool) -> u32 {
     if rr {
         match ASKED_RR_PRESET.load(Relaxed) {
@@ -1110,7 +1134,7 @@ fn current_preset(ngx: &Ngx, rr: bool) -> u32 {
             asked => asked,
         }
     } else {
-        ngx.preset
+        resolve_sr_preset(ASKED_DLSS_PRESET.load(Relaxed), ngx.preset)
     }
 }
 
@@ -3196,5 +3220,23 @@ mod rr_tests {
                 assert_eq!(*trace.borrow(), expected, "state={state:#x} found={found}");
             }
         }
+    }
+
+    #[test]
+    fn parse_and_resolve_sr_preset_default_to_k_and_honor_live_override() {
+        assert_eq!(parse_dlss_preset("auto"), PRESET_K);
+        assert_eq!(parse_dlss_preset("default"), PRESET_K);
+        assert_eq!(parse_dlss_preset("0"), PRESET_K);
+        assert_eq!(parse_dlss_preset("k"), PRESET_K);
+        assert_eq!(parse_dlss_preset("M"), 13);
+        assert_eq!(parse_dlss_preset("10"), 10);
+        assert_eq!(parse_dlss_preset("invalid"), PRESET_K);
+
+        // Launch default uses launch_preset (which may come from VCRR_DLSS_PRESET); 0 uses Preset K;
+        // explicit preset overrides live.
+        assert_eq!(resolve_sr_preset(DLSS_PRESET_LAUNCH, 13), 13);
+        assert_eq!(resolve_sr_preset(0, 13), PRESET_K);
+        assert_eq!(resolve_sr_preset(13, PRESET_K), 13);
+        assert_eq!(resolve_sr_preset(5, PRESET_K), 5);
     }
 }

@@ -39,6 +39,8 @@ pub enum Target {
     /// The render size while an upscaler of ours answers the title's, as
     /// a part of the output size (`apps/vcrr` `fsr_render_size`).
     UpscalerScale,
+    /// DLSS Super Resolution model preset (`vcrr_gpu::dlss::ask_dlss_preset`): auto/E/F/J/K/L/M.
+    DlssPreset,
     /// Independent render size when DLSS Ray Reconstruction is active (`vcrr_gpu::dlss::ask_rr_scale`).
     RrScale,
     /// DLSS Ray Reconstruction preset (`vcrr_gpu::dlss::ask_rr_preset`): auto/D/E/F.
@@ -106,6 +108,7 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
             Target::UpscalerScale => Some("performance"),
+            Target::DlssPreset => Some("k"),
             Target::RrScale => Some("as Upscaler mode"),
             Target::RrPreset => Some("F"),
             Target::Sharpening => Some("off"),
@@ -139,6 +142,7 @@ impl Target {
         match self {
             Target::Field { .. } | Target::OutputSize { .. } => true,
             Target::UpscalerScale
+            | Target::DlssPreset
             | Target::RrScale
             | Target::RrPreset
             | Target::Reflex
@@ -475,6 +479,24 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Reset,
         env: Some("VCRR_UPSCALER_SCALE"),
+    },
+    Setting {
+        key: "dlss_preset",
+        page: Page::Picture,
+        label: "DLSS model preset",
+        about: "DLSS Super Resolution model preset (default K: fast Transformer across RTX 20 to 50). E/F are lighter CNN models; J/K/L/M are Transformer models (L/M are heaviest on RTX 20/30).",
+        target: Target::DlssPreset,
+        choices: &[
+            c("auto", 0.0),
+            c("e", 5.0),
+            c("f", 6.0),
+            c("j", 10.0),
+            c("k", 11.0),
+            c("l", 12.0),
+            c("m", 13.0),
+        ],
+        when: When::Reset,
+        env: Some("VCRR_DLSS_PRESET"),
     },
     Setting {
         key: "rr_mode",

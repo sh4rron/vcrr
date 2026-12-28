@@ -495,6 +495,8 @@ STRINGS.fr = {
   'wn.050.toggles': 'Nouveaux réglages : Brume de chaleur (VCRR_HEAT_HAZE), Haut-parleur DualSense (VCRR_DS_SPEAKER), Cœurs CPU (VCRR_CORES), Guides RR et choix du dossier de cache.',
   'wn.050.vram': 'Corrigé la hausse de VRAM lors des longues sessions sur GPU de 4 à 16 Go : 5 pools D3D12MA par taille, compactage des heaps pour les cartes 12 et 16 Go et réduction proactive avant débordement WDDM ou alertes Streamline.',
   'wn.050.amd': 'Stabilité AMD Radeon : liste persistante par version de pilote (faulted-pipelines.txt) pour ne plus recompiler les shaders fautifs, plus l’option VCRR_ALIAS_TILED.',
+  'wn.061.dlss': "Sélecteur de préréglage de modèle DLSS à chaud dans F10 -> Upscaling (Auto/K, E, F, J, K, L, M) sans redémarrer. Le défaut reste Preset K sur RTX 20 à 50, conservant vos fps et votre cache shaders v0.6.0.",
+  'wn.061.heap': "La vérification du heap shaders du launcher accepte maintenant toute taille NVIDIA d’au moins 2 Go (comme 3 Go / 0xC0000000) sans faux avertissement.",
   'wn.060.fps': "Plus de fps avec les mêmes graphismes : les shaders les plus lourds ont été refaits, et la conduite en ville est environ 10 % plus rapide qu’en v0.5.1.",
   'wn.060.start': "Après cette mise à jour, les shaders sont préparés une fois de plus, mais seulement ceux dont le jeu a besoin d’abord : des minutes, pas des heures. Le reste est créé pendant que vous jouez, la première session peut donc encore saccader un peu.",
   'wn.060.rr': "Ray Reconstruction activé ou désactivé est maintenant un choix à part sur la page d’accueil, avec son coût en fps à côté (NVIDIA).",

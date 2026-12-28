@@ -81,7 +81,6 @@ pub(crate) const DEFAULTS: &[(&str, &str)] = &[
     ("VCRR_RT_ULTRA", "off"),
     ("VCRR_RT_Q3_PROBES", "32"),
     ("VCRR_RT_EXPERIMENTAL", "off"),
-    ("VCRR_DLSS_PRESET", "k"),
     ("VCRR_REFLEX_SLEEP", "0"),
 ];
 

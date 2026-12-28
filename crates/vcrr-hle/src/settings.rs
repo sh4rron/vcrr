@@ -86,7 +86,7 @@ impl Opt {
             When::Now | When::Reset if !live && self.def.target.in_block() => {
                 When::Start("no hook of the condition of the settings manager's update")
             }
-            When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale | Target::RrScale | Target::RrPreset) && !vcrr_gpu::dlss::live() => {
+            When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale | Target::DlssPreset | Target::RrScale | Target::RrPreset) && !vcrr_gpu::dlss::live() => {
                 When::Start("neither DLSS nor FSR is there, or no hook of the title's frame reset")
             }
             When::Now
@@ -622,6 +622,16 @@ pub fn env_value(s: &Setting, text: &str) -> Option<f64> {
             "6" if s.target == Target::FrameGenerator => Some(6.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
+        Target::DlssPreset => match text.trim().to_ascii_lowercase().as_str() {
+            "auto" | "default" | "0" => Some(0.0),
+            "e" | "5" => Some(5.0),
+            "f" | "6" => Some(6.0),
+            "j" | "10" => Some(10.0),
+            "k" | "11" => Some(11.0),
+            "l" | "12" => Some(12.0),
+            "m" | "13" => Some(13.0),
+            _ => None,
+        },
         Target::RrPreset => match text.trim().to_ascii_lowercase().as_str() {
             "auto" | "default" | "0" => Some(0.0),
             "d" | "4" => Some(4.0),
@@ -854,6 +864,7 @@ fn ours(target: Target, value: Option<f64>) {
         }
         Target::Upscaler => vcrr_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
         Target::UpscalerScale => vcrr_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
+        Target::DlssPreset => vcrr_gpu::dlss::ask_dlss_preset(value.map(|v| v.round() as u32)),
         Target::RrScale => vcrr_gpu::dlss::ask_rr_scale(value),
         Target::RrPreset => vcrr_gpu::dlss::ask_rr_preset(value.map(|v| v.round() as u32)),
         Target::Sharpening => vcrr_gpu::sharpen::ask(value.unwrap_or(0.0)),
@@ -939,7 +950,7 @@ fn ours_status(target: Target) -> String {
         Target::TextureDetail => vcrr_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => vcrr_gpu::nvapi::status(),
         Target::HdrTonemap { .. } => vcrr_gpu::tonemap::status(),
-        Target::RrScale | Target::RrPreset | Target::VramLimit | Target::TextureBias | Target::WeatherFix | Target::Language | Target::FirstPerson | Target::Vignette | Target::FilmGrain | Target::LensFlares | Target::NightWindows | Target::Fov(_) | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
+        Target::DlssPreset | Target::RrScale | Target::RrPreset | Target::VramLimit | Target::TextureBias | Target::WeatherFix | Target::Language | Target::FirstPerson | Target::Vignette | Target::FilmGrain | Target::LensFlares | Target::NightWindows | Target::Fov(_) | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
     }
 }
 
@@ -1523,6 +1534,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
                 read(block, height_at, Kind::U32) as u32,
             )),
             Target::UpscalerScale
+            | Target::DlssPreset
             | Target::RrScale
             | Target::RrPreset
             | Target::Reflex
@@ -1580,6 +1592,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
                 }
             }
             Target::UpscalerScale
+            | Target::DlssPreset
             | Target::RrScale
             | Target::RrPreset
             | Target::Reflex

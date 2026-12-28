@@ -682,6 +682,8 @@ STRINGS.id = {
   'wn.050.toggles': 'Menambahkan tombol Heat Haze (VCRR_HEAT_HAZE, tanpa rebuild shader di default), Speaker DualSense (VCRR_DS_SPEAKER), Penempatan Core CPU (VCRR_CORES), Panduan Ray Reconstruction, dan pilihan Folder Cache di Pengaturan Launcher.',
   'wn.050.vram': 'Perbaikan kebocoran/pembengkakan VRAM sesi panjang di GPU 4 hingga 16 GB: upgrade ke 5 pool tekstur D3D12MA terpisah per ukuran, aktifkan kompaksi heap tekstur untuk GPU 12 dan 16 GB, pemangkasan proaktif sebelum WDDM spill atau peringatan Streamline out-of-VRAM, dan segregasi heap 10 hingga 16 GB.',
   'wn.050.amd': 'Stabilitas AMD Radeon: daftar lewati shader fault permanen per versi driver (faulted-pipelines.txt) agar shader bermasalah tidak dikompilasi ulang, ditambah opsi alias pool bertingkat (VCRR_ALIAS_TILED).',
+  'wn.061.dlss': "Pilihan preset model DLSS live di F10 -> Upscaling (Auto/K, E, F, J, K, L, M) tanpa perlu restart. Default tetap Preset K di semua RTX 20 sampai 50, jadi fps dan cache shader v0.6.0 tetap utuh.",
+  'wn.061.heap': "Pengecekan shader heap di Launcher sekarang menerima semua ukuran shader heap NVIDIA 2 GB ke atas (seperti 3 GB / 0xC0000000) tanpa peringatan palsu.",
   'wn.060.fps': "Fps lebih tinggi dengan grafis yang sama: shader terberat ditulis ulang, dan menyetir di kota sekitar 10% lebih cepat daripada v0.5.1.",
   'wn.060.start': "Setelah update ini shader disiapkan sekali lagi, tetapi hanya yang dibutuhkan game lebih dulu: hitungan menit, bukan jam. Sisanya dibuat sambil bermain, jadi sesi pertama masih bisa sedikit tersendat.",
   'wn.060.rr': "Ray Reconstruction nyala atau mati sekarang punya pilihan sendiri di halaman Beranda, lengkap dengan harga fps-nya (NVIDIA).",

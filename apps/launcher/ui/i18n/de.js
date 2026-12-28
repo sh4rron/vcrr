@@ -495,6 +495,8 @@ STRINGS.de = {
   'wn.050.toggles': 'Neue Schalter in den Einstellungen: Hitzeflimmern (VCRR_HEAT_HAZE), DualSense-Lautsprecher (VCRR_DS_SPEAKER), CPU-Kernzuweisung (VCRR_CORES), RR-Hilfsdaten und eigener Cache-Ordner.',
   'wn.050.vram': 'Langzeit-VRAM-Anstieg auf 4- bis 16-GB-GPUs behoben: 5 gr\u00f6\u00dfengetrennte D3D12MA-Pools, Textur-Heap-Kompaktierung f\u00fcr 12- und 16-GB-Karten und proaktives Trimmen vor WDDM-Spill oder Streamline-VRAM-Warnungen.',
   'wn.050.amd': 'AMD-Radeon-Stabilit\u00e4t: dauerhafte treiberabh\u00e4ngige Ausschlussliste (faulted-pipelines.txt) f\u00fcr fehlerhafte Shader sowie optionales VCRR_ALIAS_TILED.',
+  'wn.061.dlss': "Live-Auswahl für das DLSS-Modell-Preset in F10 -> Upscaling (Auto/K, E, F, J, K, L, M) ohne Neustart. Standard bleibt Preset K auf RTX 20 bis 50, sodass FPS und Shader-Cache von v0.6.0 erhalten bleiben.",
+  'wn.061.heap': "Die Shader-Heap-Prüfung des Launchers akzeptiert jetzt jede NVIDIA-Shader-Heap-Größe ab 2 GB (z. B. 3 GB / 0xC0000000) ohne Fehlwarnung.",
   'wn.060.fps': "Mehr FPS bei gleicher Grafik: Die schwersten Shader wurden neu gebaut, und die Fahrt durch die Stadt läuft etwa 10 % schneller als in v0.5.1.",
   'wn.060.start': "Nach diesem Update werden die Shader noch einmal vorbereitet, aber nur die, die das Spiel zuerst braucht: Minuten statt Stunden. Der Rest entsteht beim Spielen, die erste Sitzung kann also noch etwas ruckeln.",
   'wn.060.rr': "Ray Reconstruction an oder aus ist jetzt eine eigene Auswahl auf der Startseite, mit den FPS-Kosten daneben (NVIDIA).",
