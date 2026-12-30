@@ -264,11 +264,9 @@ impl Starts {
         // In-world live compilation: only trigger on real uncached compiles (never fast disk-cache loads),
         // and auto-hide cleanly once idle for HOLD_TICKS.
         let busy = if self.in_world {
-            compiled_delta > 0 || (standing > 0 && making > 0)
+            compiled_delta > 0
         } else {
-            compiled_delta >= 2
-                || (compiled_delta >= 1 && (making > 0 || waiting > 0))
-                || (standing > 0 && making > 0)
+            compiled_delta >= 2 || (compiled_delta >= 1 && (making > 0 || waiting > 0))
         };
         if busy {
             self.quiet_ticks = 0;
@@ -367,8 +365,9 @@ mod polling_tests {
         // Prime baseline in-world: 0 compiled, 100 loaded from disk.
         assert!(!starts.look(100, 0, 0, 0, 0, true, false));
         assert!(!starts.active());
-        // Heavy disk-cache streaming while driving: made jumps +250, making/waiting non-zero, compiled stays 0.
-        assert!(!starts.look(350, 4, 20, 0, 0, true, false));
+        // Heavy disk-cache streaming while driving (even if a draw stalls briefly waiting on disk):
+        // made jumps +250, standing/making/waiting non-zero, compiled stays 0 -> must NEVER show banner.
+        assert!(!starts.look(350, 4, 20, 0, 1, true, false));
         assert!(!starts.active(), "disk cache hits must never trigger the live compiling banner");
         // Real uncached compile burst (+3 compiled) triggers banner and auto-hides after HOLD_TICKS quiet ticks.
         assert!(!starts.look(353, 2, 5, 3, 1, true, false));

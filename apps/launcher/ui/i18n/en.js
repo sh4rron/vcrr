@@ -741,4 +741,6 @@ STRINGS.en = {
   'wn.073.precompile': 'Fixed first-launch and post-cache-clear shader precompilation skipping completely on fresh installs, and bundled the full 93k+ compressed pipeline catalog (bin\\render.pipelines.zlib) so Medium (~7.3k essential city/compute shaders) and Full (~106k all shaders) work properly from day one.',
   'wn.073.banner': 'Fixed the top-center Compiling pipelines banner staying on screen while streaming already-cached shaders from disk. It now appears only during real uncached shader compilations and hides cleanly once idle.',
   'wn.074.mods': 'Fixed VCRR Native mod loading so mods in VCRR\\mods\\ (and classic root proxies like xinput1_4.dll / vise_core.dll in VCRR\\) load automatically again, matching Classic engine layout. No shader recompile is needed.',
+  'wn.075.lastrun': 'Fixed the Launcher Home "Last run" timer getting stuck at 1 min on Native sessions longer than a minute.',
+  'wn.075.banner': 'Fixed the top-center Compiling pipelines banner briefly flashing "0 / 1" when loading an already-precompiled shader from disk cache.',
 };

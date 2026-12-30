@@ -450,11 +450,13 @@ impl App {
         use std::io::{Read, Seek, SeekFrom};
         let mut file = std::fs::File::open(self.places.play_log()).ok()?;
         let len = file.metadata().ok()?.len();
+        let mut head = Vec::new();
+        let _ = std::io::Read::by_ref(&mut file).take(8 << 10).read_to_end(&mut head);
         let start = len.saturating_sub(256 << 10);
         file.seek(SeekFrom::Start(start)).ok()?;
         let mut buf = Vec::new();
         file.read_to_end(&mut buf).ok()?;
-        parse_last_run(&String::from_utf8_lossy(&buf))
+        parse_last_run_with_head(Some(&String::from_utf8_lossy(&head)), &String::from_utf8_lossy(&buf))
     }
 }
 
@@ -466,9 +468,36 @@ struct LastRun {
     budget_mb: Option<u32>,
 }
 
+/// Parses a UTC timestamp prefix `YYYY-MM-DDTHH:MM:SS` into whole seconds since Unix epoch.
+fn parse_iso_seconds(line: &str) -> Option<i64> {
+    let b = line.trim_start().as_bytes();
+    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| std::str::from_utf8(&b[r]).ok()?.parse::<i64>().ok();
+    let (y, m, d, hh, mm, ss) = (num(0..4)?, num(5..7)?, num(8..10)?, num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 59 {
+        return None;
+    }
+    // Howard Hinnant civil-from-days inverse (exact Gregorian day count).
+    let y_adj = y - i64::from(m <= 2);
+    let era = y_adj.div_euclid(400);
+    let yoe = y_adj.rem_euclid(400);
+    let m_adj = m + if m > 2 { -3 } else { 9 };
+    let doy = (153 * m_adj + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hh * 3600 + mm * 60 + ss)
+}
+
 /// Extracts the latest in-world FPS and VRAM usage from `play.log` (both Classic `session watch`
 /// and Native `vcrr_pc::render::frames` lines).
+#[cfg(test)]
 fn parse_last_run(text: &str) -> Option<LastRun> {
+    parse_last_run_with_head(None, text)
+}
+
+fn parse_last_run_with_head(head: Option<&str>, text: &str) -> Option<LastRun> {
     let text = errors::plain(text);
     let take_u32 = |haystack: &str, needle: &str| -> Option<u32> {
         let rest = haystack.split_once(needle)?.1;
@@ -492,7 +521,15 @@ fn parse_last_run(text: &str) -> Option<LastRun> {
     // Native engine fallback: `vcrr_pc::render::frames: 35.8 fps, 27.9 ms a frame...; 6078 of 7188 MiB on the card`
     let mut samples = 0u32;
     let mut latest: Option<(f64, Option<u32>, Option<u32>)> = None;
+    let mut render_secs: Option<u32> = None;
     for line in text.lines() {
+        if let Some((_, after_frames)) = line.split_once("PC renderer: ")
+            && let Some((_, after_comma)) = after_frames.split_once(" frames, ")
+            && let Some((sec_str, _)) = after_comma.split_once(" s;")
+            && let Ok(secs) = sec_str.trim().parse::<u32>()
+        {
+            render_secs = Some(secs);
+        }
         let Some((_, rest)) = line.split_once("vcrr_pc::render::frames: ") else { continue };
         let Some((fps_str, after_fps)) = rest.split_once(" fps, ") else { continue };
         let Ok(fps) = fps_str.trim().parse::<f64>() else { continue };
@@ -511,8 +548,21 @@ fn parse_last_run(text: &str) -> Option<LastRun> {
         latest = Some((fps, vram_mb, budget_mb));
     }
     let (fps, vram_mb, budget_mb) = latest?;
-    // Native logs a frame summary every 5 seconds.
-    let minutes = (samples * 5 / 60).max(1);
+    // Prefer Native's exact cumulative session clock (`PC renderer: N frames, S s;`),
+    // then fall back to full log ISO-8601 timestamp span (head -> tail), then sample count.
+    let span_secs = || -> Option<u32> {
+        let first_src = head.map(errors::plain);
+        let start = first_src
+            .as_deref()
+            .unwrap_or(&text)
+            .lines()
+            .find_map(parse_iso_seconds)?;
+        let end = text.lines().rev().find_map(parse_iso_seconds)?;
+        u32::try_from(end.saturating_sub(start)).ok()
+    };
+    let minutes = render_secs
+        .or_else(span_secs)
+        .map_or_else(|| (samples * 5 / 60).max(1), |s| (s / 60).max(1));
     Some(LastRun { fps, minutes, vram_mb, budget_mb })
 }
 
@@ -2219,11 +2269,18 @@ mod link_tests {
         assert!(super::parse_last_run("no session watch lines here").is_none());
         let native_log = "\
 2026-12-29T16:00:00Z  INFO vcrr_pc::render::frames: 35.8 fps, 27.9 ms a frame (middle 27.4 ms, 99% under 33.1 ms); 6078 of 7188 MiB on the card
+2026-12-29T16:11:00Z  INFO vcrr_pc::render::hooks: PC renderer: 29728 frames, 660 s; 12 contexts, 0 panics
 ";
         let ngot = super::parse_last_run(native_log).unwrap();
         assert!((ngot.fps - 35.8).abs() < 0.01);
+        assert_eq!(ngot.minutes, 11);
         assert_eq!(ngot.vram_mb, Some(6078));
         assert_eq!(ngot.budget_mb, Some(7188));
+        // Head + tail timestamp span fallback when renderer counter is absent from tail
+        let head = "2026-12-30T23:30:00.123456Z  INFO vcrr_pc::start: this version: v0.7.5\n";
+        let tail = "2026-12-31T00:17:30.000000Z  INFO vcrr_pc::render::frames: 41.2 fps, 24.2 ms a frame; 5900 of 7188 MiB on the card\n";
+        let span = super::parse_last_run_with_head(Some(head), tail).unwrap();
+        assert_eq!(span.minutes, 47);
     }
 
     #[test]

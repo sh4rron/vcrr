@@ -722,4 +722,6 @@ STRINGS.id = {
   'wn.073.precompile': 'Memperbaiki precompile shader di instalasi baru / setelah hapus cache yang sebelumnya ter-skip total, serta menyertakan katalog pipeline lengkap terkompresi (bin\\render.pipelines.zlib) agar mode Medium (~7.300 shader penting kota/compute) dan Full (~106.000 semua shader) bekerja benar sejak pertama kali main.',
   'wn.073.banner': 'Memperbaiki banner Compiling pipelines di atas layar yang sebelumnya terus muncul saat memuat shader dari cache disk. Sekarang hanya muncul saat benar-benar compile shader baru dan hilang otomatis begitu selesai.',
   'wn.074.mods': 'Memperbaiki pemuatan mod di VCRR Native agar folder VCRR\\mods\\ (dan proxy root seperti xinput1_4.dll / vise_core.dll di VCRR\\) kembali terdeteksi otomatis seperti versi Classic. Tidak perlu compile shader ulang.',
+  'wn.075.lastrun': 'Memperbaiki durasi "Last run" di Beranda Launcher yang sebelumnya mentok di 1 menit saat main mode Native lebih lama.',
+  'wn.075.banner': 'Memperbaiki banner Compiling pipelines di atas layar yang sempat muncul "0 / 1" saat memuat shader yang sudah ter-cache dari disk.',
 };
