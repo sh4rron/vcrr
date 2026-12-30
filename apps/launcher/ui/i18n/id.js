@@ -721,4 +721,5 @@ STRINGS.id = {
   'wn.072.gtx': 'Menambahkan preset grafis khusus GTX (Low-End) di Launcher (FSR + VRS, RT & bayangan berat off, tekstur/mobil/air tetap medium, otomatis direkomendasikan di kartu GTX) tanpa mengubah preset RTX atau cache shader.',
   'wn.073.precompile': 'Memperbaiki precompile shader di instalasi baru / setelah hapus cache yang sebelumnya ter-skip total, serta menyertakan katalog pipeline lengkap terkompresi (bin\\render.pipelines.zlib) agar mode Medium (~7.300 shader penting kota/compute) dan Full (~106.000 semua shader) bekerja benar sejak pertama kali main.',
   'wn.073.banner': 'Memperbaiki banner Compiling pipelines di atas layar yang sebelumnya terus muncul saat memuat shader dari cache disk. Sekarang hanya muncul saat benar-benar compile shader baru dan hilang otomatis begitu selesai.',
+  'wn.074.mods': 'Memperbaiki pemuatan mod di VCRR Native agar folder VCRR\\mods\\ (dan proxy root seperti xinput1_4.dll / vise_core.dll di VCRR\\) kembali terdeteksi otomatis seperti versi Classic. Tidak perlu compile shader ulang.',
 };

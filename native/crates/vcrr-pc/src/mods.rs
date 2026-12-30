@@ -670,12 +670,17 @@ fn error_meaning(code: u32) -> Option<&'static str> {
     }
 }
 
-/// The folder of this program's parts beside `vcrr-game.exe`.
+/// The folder `vcrr-game.exe` lives under in VCRR packages (`VCRR\bin\` or legacy `VCRR\native\`).
 const NATIVE: &str = "native";
+const BIN: &str = "bin";
 
-/// The folder `vcrr-game.exe` is in: the one above `program`, this program's, if that is called [`NATIVE`]; else this program stands where it would.
+/// The package root folder: one folder above `program` when `program` is `native` or `bin`; else `program` itself.
 fn vcrrs(program: &Path) -> Option<&Path> {
-    if program.file_name().is_some_and(|name| name.eq_ignore_ascii_case(NATIVE)) { program.parent() } else { Some(program) }
+    if program.file_name().is_some_and(|name| name.eq_ignore_ascii_case(NATIVE) || name.eq_ignore_ascii_case(BIN)) {
+        program.parent()
+    } else {
+        Some(program)
+    }
 }
 
 /// The folder `name` that lies beside `vcrr-game.exe`, or else beside this program; where neither has it, the first.
@@ -1246,9 +1251,12 @@ mod tests {
     fn the_folders_are_vcrrs_wherever_this_program_lies() {
         let below = dirs_of(None, Some(Path::new("root/bin/native")));
         assert_eq!(below, ["root/bin/mods", "root/bin/native/mods"].map(PathBuf::from));
-        // Where `vcrr-game.exe` would be: beside it is its own, once.
-        let beside = dirs_of(Some("mine".into()), Some(Path::new("root/bin")));
-        assert_eq!(beside, ["mine", "root/bin/mods"].map(PathBuf::from));
+        // Standard VCRR package layout (`VCRR\bin\vcrr-game.exe`): checks `VCRR\mods` first, then `VCRR\bin\mods`.
+        let from_bin = dirs_of(Some("mine".into()), Some(Path::new("root/bin")));
+        assert_eq!(from_bin, ["mine", "root/mods", "root/bin/mods"].map(PathBuf::from));
+        // Standalone exe in a flat folder: beside it is its own, once.
+        let flat = dirs_of(Some("mine".into()), Some(Path::new("root")));
+        assert_eq!(flat, ["mine", "root/mods"].map(PathBuf::from));
         assert!(dirs_of(None, None).is_empty());
     }
 
@@ -1261,7 +1269,9 @@ mod tests {
         assert_eq!(of("bin/native", &[]), Path::new("bin/ultrawide"));
         assert_eq!(of("bin/native", &["bin/native/ultrawide"]), Path::new("bin/native/ultrawide"));
         assert_eq!(of("bin/native", &["bin/native/ultrawide", "bin/ultrawide"]), Path::new("bin/ultrawide"));
-        assert_eq!(of("bin", &[]), Path::new("bin/ultrawide"));
+        assert_eq!(of("root/bin", &[]), Path::new("root/ultrawide"));
+        assert_eq!(of("root/bin", &["root/bin/ultrawide"]), Path::new("root/bin/ultrawide"));
+        assert_eq!(of("root", &[]), Path::new("root/ultrawide"));
     }
 
     #[test]

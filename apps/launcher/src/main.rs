@@ -287,6 +287,9 @@ impl App {
             _ => "medium",
         };
         env.push(("VCRR_PC_RENDER_PREPARE".into(), prep_mode.into()));
+        if std::env::var_os("VCRR_MODS_DIR").is_none_or(|v| v.is_empty()) {
+            env.push(("VCRR_MODS_DIR".into(), path(self.places.here.join("mods"))));
+        }
         env
     }
 
