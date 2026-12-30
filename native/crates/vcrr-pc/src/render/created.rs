@@ -22,6 +22,9 @@ pub(crate) fn real() -> std::path::PathBuf {
 }
 
 pub(super) const TAG: &[u8; 8] = b"VICPSOS1";
+/// Compressed list of pipelines: `VICPSOZ1` + raw length (u64 LE) + CRC32 (u32 LE) + raw deflate payload.
+const ZTAG: &[u8; 8] = b"VICPSOZ1";
+const ZMAX: usize = 512 << 20;
 /// The stages by their number in the file. The engine has no pipeline with one of the four between.
 const STAGES: [&str; 8] = ["vertex", "pixel", "domain", "hull", "geometry", "compute", "amplification", "mesh"];
 const COMPUTE: u8 = 5;
@@ -194,10 +197,34 @@ pub(crate) fn plain() -> Graphics {
     }
 }
 
-/// Every pipeline of the list at `path`. (The last one may have been cut short by the end of the run that wrote it: then it is left out.)
+/// Every pipeline of the list at `path`. Supports both plain (`VICPSOS1`) and deflate-compressed (`VICPSOZ1`) catalogs.
+/// (The last one of a plain list may have been cut short by the end of the run that wrote it: then it is left out.)
 pub(crate) fn pipelines(path: &Path) -> Result<Vec<Pipeline>, String> {
     let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(rest) = data.strip_prefix(ZTAG) {
+        let raw = decompress_catalog(rest).map_err(|e| format!("{}: {e}", path.display()))?;
+        return list(&raw).map(|l| l.0);
+    }
     list(&data).map(|l| l.0)
+}
+
+fn decompress_catalog(rest: &[u8]) -> Result<Vec<u8>, String> {
+    let (head, packed) = rest.split_at_checked(12).ok_or("compressed pipeline catalog ends too early")?;
+    let raw_len = u64::from_le_bytes(head[..8].try_into().expect("eight bytes")) as usize;
+    let want_crc = u32::from_le_bytes(head[8..12].try_into().expect("four bytes"));
+    if raw_len == 0 || raw_len > ZMAX {
+        return Err(format!("compressed pipeline catalog length {raw_len} is out of range"));
+    }
+    let mut out = vec![0u8; raw_len];
+    let (got, rc) = zlib_rs::decompress_slice(&mut out, packed, zlib_rs::InflateConfig { window_bits: -15 });
+    if rc != zlib_rs::ReturnCode::Ok || got.len() != raw_len {
+        return Err(format!("compressed pipeline catalog failed to decompress ({rc:?}, {} of {raw_len} bytes)", got.len()));
+    }
+    let got_crc = zlib_rs::crc32::crc32(0, &out);
+    if got_crc != want_crc {
+        return Err(format!("compressed pipeline catalog CRC mismatch (got {got_crc:#010x}, expected {want_crc:#010x})"));
+    }
+    Ok(out)
 }
 
 /// What the engine created on VCRR's own drives and the list beside the pack does not have: mostly programs that list knows, with another state
@@ -357,6 +384,36 @@ fn a_list_cut_short_is_read_as_far_as_it_is_whole() {
         assert_eq!(read, whole, "{cut} bytes short");
     }
     std::fs::write(&path, b"something else").unwrap();
+    assert!(pipelines(&path).is_err());
+}
+
+#[test]
+fn a_compressed_list_round_trips() {
+    let mut raw = TAG.to_vec();
+    for hash in [0x1111u64, 0x2222u64] {
+        let mut record = vec![1, 5];
+        record.extend(hash.to_le_bytes());
+        record.push(0);
+        raw.extend((record.len() as u32).to_le_bytes());
+        raw.extend(record);
+    }
+    let mut buf = vec![0u8; zlib_rs::compress_bound(raw.len())];
+    let config = zlib_rs::DeflateConfig { window_bits: -15, ..zlib_rs::DeflateConfig::new(6) };
+    let (packed, rc) = zlib_rs::compress_slice(&mut buf, &raw, config);
+    assert_eq!(rc, zlib_rs::ReturnCode::Ok);
+    let mut file = ZTAG.to_vec();
+    file.extend((raw.len() as u64).to_le_bytes());
+    file.extend(zlib_rs::crc32::crc32(0, &raw).to_le_bytes());
+    file.extend_from_slice(packed);
+    let folder = super::compiled::tests::folder("list-z");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("render.pipelines.zlib");
+    std::fs::write(&path, &file).unwrap();
+    let read: Vec<u64> = pipelines(&path).unwrap().iter().filter_map(|p| p.compute).collect();
+    assert_eq!(read, vec![0x1111, 0x2222]);
+    // Corrupt one byte -> CRC mismatch must fail cleanly.
+    file[12] ^= 0xff;
+    std::fs::write(&path, &file).unwrap();
     assert!(pipelines(&path).is_err());
 }
 

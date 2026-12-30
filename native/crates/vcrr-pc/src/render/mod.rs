@@ -220,6 +220,11 @@ pub fn pipelines_waiting() -> u64 {
     hooks::pipelines_waiting()
 }
 
+/// Uncached pipelines compiled so far (excluding fast disk cache loads) and draws currently stalled waiting.
+pub(crate) fn compile_activity() -> (u64, u64) {
+    hooks::compile_activity()
+}
+
 /// Whether pipelines nobody wants any more stay ([`pipelines::all_stay`]).
 pub(crate) fn pipelines_stay(on: bool) {
     pipelines::all_stay(on);

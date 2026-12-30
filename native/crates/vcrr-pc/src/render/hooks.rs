@@ -191,6 +191,11 @@ pub(super) fn pipelines() -> [u64; 3] {
     STATE.get().map_or([0; 3], |s| s.r.programs.pipelines_are())
 }
 
+/// Uncached pipelines compiled so far (excluding disk-cache hits) and draws currently waiting on a pipeline.
+pub(super) fn compile_activity() -> (u64, u64) {
+    STATE.get().map_or((0, 0), |s| s.r.programs.compile_activity())
+}
+
 pub(super) fn pictures_given_up() -> u64 {
     STATE.get().map_or(0, |s| s.r.textures.given_up())
 }

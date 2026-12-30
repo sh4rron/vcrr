@@ -166,10 +166,13 @@ impl VCRR {
         if due {
             self.last = Some(now);
             let mut stands = render::facts::now(self.size, dots());
+            let (compiled, standing) = render::compile_activity();
             stands.starting = self.starts.look(
                 stands.pipelines[0],
                 stands.pipelines[1],
                 stands.pipelines[2],
+                compiled,
+                standing,
                 world,
                 super::building::at_start(),
             );
@@ -206,14 +209,14 @@ impl VCRR {
 }
 
 /// The top-center compiling card: tracks startup shader warming before the world draws,
-/// and also surfaces live in-world shader compilation bursts so players know why first-run
-/// frames may briefly jitter. Hides cleanly once idle (0 FPS cost).
+/// and surfaces live in-world uncached shader compilation bursts (ignoring fast disk cache loads)
+/// so players know why first-run frames may briefly jitter. Hides cleanly once idle (0 FPS cost).
 #[derive(Default)]
 struct Starts {
-    /// How many pipelines existed when the current compilation burst began.
+    /// How many pipelines (startup `made` or in-world `compiled`) existed when the current burst began.
     from: Option<u64>,
-    /// Last observed `made` count so we detect active live compilation in-world.
-    last_made: Option<u64>,
+    /// Last observed uncached `compiled` count (`made - from_disk`) so cached disk loads never trigger the banner.
+    last_compiled: Option<u64>,
     /// Consecutive quiet ticks (250ms each) while visible in-world before hiding.
     quiet_ticks: u8,
     /// Whether the currently shown card is an in-world live compile burst.
@@ -224,18 +227,19 @@ struct Starts {
 impl Starts {
     /// Startup threshold before the world is drawn.
     const MANY: u64 = 40;
-    /// Hold the in-world compiling card briefly (10 * 250ms = 2.5s) after a burst settles
+    /// Hold the in-world compiling card briefly (6 * 250ms = 1.5s) after a burst settles
     /// so it does not flicker on/off between consecutive shader draws.
-    const HOLD_TICKS: u8 = 10;
+    const HOLD_TICKS: u8 = 6;
 
     fn active(&self) -> bool {
         self.from.is_some()
     }
 
     /// Updates and renders the top-center compiling card. Returns true while startup warming is active.
-    fn look(&mut self, made: u64, making: u64, waiting: u64, world: bool, seen: bool) -> bool {
-        let delta = self.last_made.map_or(0, |prev| made.saturating_sub(prev));
-        self.last_made = Some(made);
+    #[allow(clippy::too_many_arguments)]
+    fn look(&mut self, made: u64, making: u64, waiting: u64, compiled: u64, standing: u64, world: bool, seen: bool) -> bool {
+        let compiled_delta = self.last_compiled.map_or(0, |prev| compiled.saturating_sub(prev));
+        self.last_compiled = Some(compiled);
 
         if !world {
             self.quiet_ticks = 0;
@@ -257,13 +261,19 @@ impl Starts {
             return true;
         }
 
-        // In-world live compilation: show whenever shaders are actively compiling or queued,
+        // In-world live compilation: only trigger on real uncached compiles (never fast disk-cache loads),
         // and auto-hide cleanly once idle for HOLD_TICKS.
-        let busy = making > 0 || waiting > 0 || delta >= 2;
+        let busy = if self.in_world {
+            compiled_delta > 0 || (standing > 0 && making > 0)
+        } else {
+            compiled_delta >= 2
+                || (compiled_delta >= 1 && (making > 0 || waiting > 0))
+                || (standing > 0 && making > 0)
+        };
         if busy {
             self.quiet_ticks = 0;
             if !self.in_world {
-                self.from = Some(made.saturating_sub(delta));
+                self.from = Some(compiled.saturating_sub(compiled_delta));
                 self.in_world = true;
             }
         } else if self.in_world {
@@ -285,9 +295,9 @@ impl Starts {
             return false;
         }
 
-        let from = *self.from.get_or_insert(made);
-        let done = made.saturating_sub(from);
-        let remaining = making.saturating_add(waiting);
+        let from = *self.from.get_or_insert(compiled);
+        let done = compiled.saturating_sub(from);
+        let remaining = if standing > 0 || compiled_delta > 0 { making.saturating_add(waiting) } else { 0 };
         let total = done.saturating_add(remaining).max(done).max(1);
         let now = (done, total, true);
         if seen && self.shown != Some(now) {
@@ -345,10 +355,30 @@ mod polling_tests {
         let mut panels = VCRR { last: Some(now), ..Default::default() };
         let next = now + VCRR::EVERY;
         assert!(panels.due(next, true, false, false, Off, false));
-        assert!(panels.starts.look(0, 0, 100, false, false));
+        assert!(panels.starts.look(0, 0, 100, 0, 0, false, false));
         assert!(panels.due(next, true, true, false, Off, false));
-        assert!(!panels.starts.look(50, 0, 0, true, false));
+        assert!(!panels.starts.look(50, 0, 0, 0, 0, true, false));
         assert!(!panels.due(next, true, true, false, Off, false));
+    }
+
+    #[test]
+    fn cached_disk_loads_do_not_trigger_in_world_banner() {
+        let mut starts = Starts::default();
+        // Prime baseline in-world: 0 compiled, 100 loaded from disk.
+        assert!(!starts.look(100, 0, 0, 0, 0, true, false));
+        assert!(!starts.active());
+        // Heavy disk-cache streaming while driving: made jumps +250, making/waiting non-zero, compiled stays 0.
+        assert!(!starts.look(350, 4, 20, 0, 0, true, false));
+        assert!(!starts.active(), "disk cache hits must never trigger the live compiling banner");
+        // Real uncached compile burst (+3 compiled) triggers banner and auto-hides after HOLD_TICKS quiet ticks.
+        assert!(!starts.look(353, 2, 5, 3, 1, true, false));
+        assert!(starts.active());
+        for _ in 0..(Starts::HOLD_TICKS - 1) {
+            assert!(!starts.look(360, 1, 2, 3, 0, true, false));
+            assert!(starts.active());
+        }
+        assert!(!starts.look(365, 0, 0, 3, 0, true, false));
+        assert!(!starts.active(), "banner must auto-hide cleanly once uncached compiles settle");
     }
 
     #[test]

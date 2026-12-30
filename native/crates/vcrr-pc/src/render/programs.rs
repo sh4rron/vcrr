@@ -477,6 +477,12 @@ impl Programs {
         self.pipelines.stats().for_panel()
     }
 
+    /// Uncached shaders compiled so far (excluding fast disk cache loads) and draw threads currently stalled waiting.
+    pub(super) fn compile_activity(&self) -> (u64, u64) {
+        let s = self.pipelines.stats();
+        (s.made.saturating_sub(s.from_disk), self.counts.standing.load(Relaxed))
+    }
+
     /// How draws wait, for the player ([`crate::panels::building`]).
     pub(super) fn waits(&self) -> crate::panels::building::Counts {
         let s = self.pipelines.stats();

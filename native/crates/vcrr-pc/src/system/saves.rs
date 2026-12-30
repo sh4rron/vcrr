@@ -318,10 +318,17 @@ fn failed(what: &str, e: &Error) -> HRESULT {
 }
 
 pub(super) fn free_on_disk(folder: &Path) -> u64 {
+    let mut probe = folder;
+    while !probe.exists() {
+        let Some(parent) = probe.parent().filter(|p| !p.as_os_str().is_empty()) else {
+            break;
+        };
+        probe = parent;
+    }
     let mut free = u64::MAX;
     // SAFETY: a path and a place of our own.
-    if let Err(e) = unsafe { GetDiskFreeSpaceExW(&HSTRING::from(folder), Some(&mut free), None, None) } {
-        tracing::warn!("the room left on {} is not known: {e}", folder.display());
+    if let Err(e) = unsafe { GetDiskFreeSpaceExW(&HSTRING::from(probe), Some(&mut free), None, None) } {
+        tracing::warn!("the room left on {} is not known: {e}", probe.display());
         return u64::MAX;
     }
     free

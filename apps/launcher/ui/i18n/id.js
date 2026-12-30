@@ -719,4 +719,6 @@ STRINGS.id = {
   'wn.070.classic': 'Perbaikan stutter dan CPU di engine Classic: NtGetNextThread menggantikan Toolhelp snapshot, worker thread sesuai topologi CPU hybrid, serta manajemen VRAM lebih halus di GPU 10-16 GB.',
   'wn.071.compile': 'Memperbaiki tombol Compile shader di Home (Cepat / Medium / Penuh) yang sebelumnya nyangkut di Medium. File engine tidak berubah, jadi tidak perlu compile shader ulang.',
   'wn.072.gtx': 'Menambahkan preset grafis khusus GTX (Low-End) di Launcher (FSR + VRS, RT & bayangan berat off, tekstur/mobil/air tetap medium, otomatis direkomendasikan di kartu GTX) tanpa mengubah preset RTX atau cache shader.',
+  'wn.073.precompile': 'Memperbaiki precompile shader di instalasi baru / setelah hapus cache yang sebelumnya ter-skip total, serta menyertakan katalog pipeline lengkap terkompresi (bin\\render.pipelines.zlib) agar mode Medium (~7.300 shader penting kota/compute) dan Full (~106.000 semua shader) bekerja benar sejak pertama kali main.',
+  'wn.073.banner': 'Memperbaiki banner Compiling pipelines di atas layar yang sebelumnya terus muncul saat memuat shader dari cache disk. Sekarang hanya muncul saat benar-benar compile shader baru dan hilang otomatis begitu selesai.',
 };

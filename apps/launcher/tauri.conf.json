@@ -1,6 +1,6 @@
 {
   "productName": "VCRR Launcher",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "identifier": "io.github.sh4rron.vcrr.launcher",
   "build": {
     "frontendDist": "ui"

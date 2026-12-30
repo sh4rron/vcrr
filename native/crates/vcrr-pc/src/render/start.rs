@@ -112,10 +112,26 @@ pub(super) fn folder(places: &Places) -> Option<PathBuf> {
     kept.then(|| places.pipelines.join("pc"))
 }
 
-/// The lists of the engine's pipelines: what it was seen to create anywhere, a file beside the pack; what else it created on this PC ([`met`]), also
-/// with the renderer before this one. (A few are created only where the game needs them, so no single run knows them all.)
+/// The lists of the engine's pipelines: what it was seen to create anywhere (shipped beside the executable and/or beside the pack);
+/// what else it created on this PC ([`met`]), also with the renderer before this one. (A few are created only where the game needs them, so no single run knows them all.)
 pub(super) fn known(places: &Places) -> Vec<PathBuf> {
-    vec![places.programs.with_extension("pipelines"), prepare::own_list(places), places.pipelines.join("created-pipelines.bin")]
+    let mut lists = vec![places.programs.with_extension("pipelines")];
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        for name in ["render.pipelines.zlib", "render.pipelines", "more.pipelines"] {
+            let p = dir.join(name);
+            if !lists.contains(&p) {
+                lists.push(p);
+            }
+        }
+    }
+    for p in [prepare::own_list(places), places.pipelines.join("created-pipelines.bin")] {
+        if !lists.contains(&p) {
+            lists.push(p);
+        }
+    }
+    lists
 }
 
 /// What the driver made of pipelines in earlier runs, and what those drew with. Without a folder, or if somebody else is at its files, the renderer

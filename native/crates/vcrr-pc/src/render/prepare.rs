@@ -478,6 +478,7 @@ impl Drop for Shared {
 /// begin behind this; what is not kept is compiled when it is first drawn with. Also reports whether Windows has a verified cache for this program.
 pub(super) fn before_play(device: &ID3D12Device, places: &Places) -> (Came, bool) {
     let Some(folder) = folder(places) else { return (Came::Unknown, false) };
+    let _ = std::fs::create_dir_all(&folder);
     // (Why there is no card to name is said where what is kept is opened.)
     let Ok(head) = compiled::card(device) else { return (Came::Unknown, false) };
     let Ok(program) = std::env::current_exe() else { return (Came::Unknown, false) };
@@ -1173,10 +1174,9 @@ fn all(
     if !has_list {
         listed = alone(pack);
         tracing::info!("PC renderer: no list of the engine's pipelines is there yet: the {} of compute programs are compiled, which need none", listed.len());
-    } else {
-        // (In the lists of some PCs they are, too: each is compiled once.)
-        listed.extend(met(pack).cloned());
     }
+    // Always include the built-in met catalog so late-created graphics states are never skipped.
+    listed.extend(met(pack).cloned());
     // (Behind this PC's own. What fades elsewhere has its form for that compiled here, too.)
     let others = often(OFTEN, &listed, &drawn);
     let fast = when == When::Before && fast();

@@ -604,16 +604,16 @@ fn f9_shows_a_strip_then_a_little_then_all_then_nothing() {
 fn the_start_shows_how_many_pipelines_there_are() {
     let _one = settings::alone();
     let mut starts = Starts::default();
-    assert!(!starts.look(100, 5, false, true), "a few come all the time");
-    assert!(starts.look(100, 900, false, true) && starts.look(400, 600, false, true));
-    assert_eq!(starts.shown, Some((300, 900)));
+    assert!(!starts.look(100, 0, 5, 0, 0, false, true), "a few come all the time");
+    assert!(starts.look(100, 0, 900, 0, 0, false, true) && starts.look(400, 0, 600, 0, 0, false, true));
+    assert_eq!(starts.shown, Some((300, 900, false)));
     assert!(!seen("pipelines", [2560, 1440]).is_empty());
-    assert!(!starts.look(500, 500, true, true), "not over the world");
+    assert!(!starts.look(500, 0, 500, 0, 0, true, true), "not over the world for disk-only loads");
     assert_eq!(starts.shown, None);
-    assert!(!starts.look(1000, 0, false, true));
+    assert!(!starts.look(1000, 0, 0, 0, 0, false, true));
     // Hide Pipeline Banner: they are made all the same, and nothing is shown.
     let before = overlay::lay([2560, 1440]).len();
-    assert!(starts.look(100, 900, false, false) && starts.look(400, 600, false, false));
+    assert!(starts.look(100, 0, 900, 0, 0, false, false) && starts.look(400, 0, 600, 0, 0, false, false));
     assert_eq!((starts.shown, overlay::lay([2560, 1440]).len()), (None, before));
 }
 

@@ -102,9 +102,11 @@ if ($NativeDir) {
         if (-not (Test-Path -LiteralPath $src)) { throw "missing native binary: $src" }
         Copy-Item -LiteralPath $src -Destination (Join-Path $stage "bin\$nf")
     }
-    $morePipelines = Join-Path $repo 'native\more.pipelines'
-    if (Test-Path -LiteralPath $morePipelines) {
-        Copy-Item -LiteralPath $morePipelines -Destination (Join-Path $stage 'bin\more.pipelines')
+    foreach ($catalog in @('render.pipelines.zlib', 'more.pipelines')) {
+        $srcCatalog = Join-Path $repo "native\$catalog"
+        if (Test-Path -LiteralPath $srcCatalog) {
+            Copy-Item -LiteralPath $srcCatalog -Destination (Join-Path $stage "bin\$catalog")
+        }
     }
 }
 Copy-Item -Path (Join-Path $shaders '*') -Destination (Join-Path $stage 'bin\shader-replace') -Recurse

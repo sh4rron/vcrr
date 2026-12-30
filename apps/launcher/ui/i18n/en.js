@@ -738,4 +738,6 @@ STRINGS.en = {
   'wn.070.classic': 'Classic engine stutter and CPU fixes: NtGetNextThread replaces Toolhelp snapshots, topology-aware worker sizing for hybrid CPUs, and calmer VRAM compaction on 10-16 GB cards.',
   'wn.071.compile': 'Fixed the Home Shader compile toggle (Fast / Medium / Full) sticking to Medium instead of saving your pick. Engine binaries are unchanged, so no shader recompile is needed.',
   'wn.072.gtx': 'Added a dedicated GTX (Low-End) graphics preset in the Launcher (FSR + VRS, RT/heavy shadows off, clean medium textures/cars/water, auto-recommended on GTX cards) with zero impact on RTX presets or shader caches.',
+  'wn.073.precompile': 'Fixed first-launch and post-cache-clear shader precompilation skipping completely on fresh installs, and bundled the full 93k+ compressed pipeline catalog (bin\\render.pipelines.zlib) so Medium (~7.3k essential city/compute shaders) and Full (~106k all shaders) work properly from day one.',
+  'wn.073.banner': 'Fixed the top-center Compiling pipelines banner staying on screen while streaming already-cached shaders from disk. It now appears only during real uncached shader compilations and hides cleanly once idle.',
 };
