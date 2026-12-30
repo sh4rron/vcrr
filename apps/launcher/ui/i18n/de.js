@@ -52,6 +52,8 @@ STRINGS.de = {
   'p.fg.d': "Fügt Bilder zwischen den echten ein: flüssiger, mit etwas mehr Verzögerung.",
   'p.vram': '{0} Videospeicher', 'p.ram': '{0} Arbeitsspeicher',
   'p.none': 'Eigene',
+  'p.gtx': "GTX",
+  'p.gtx.d': "Für Low-End-GTX-GPUs (ab 4 GB): nutzt FSR + VRS, deaktiviert RT/schwere Schatten und hält Texturen, Wasser & Autos sauber auf Mittel für hohe FPS.",
   'p.low': "Niedrig",
   'p.low.d': "Der geringste Videospeicherbedarf: Effekte und Texturen reduziert. Für Karten mit 4 GB.",
   'p.series-s': "Mittel", 'p.series-s.d': "Die leichteren Konsoleneinstellungen, für Laptops und kleinere Karten.",
@@ -529,4 +531,5 @@ STRINGS.de = {
   'wn.070.upd': 'Live-Fortschrittsbalken fuer Launcher-Updates (MB und Prozent) mit Sperre gegen Doppelklicks.',
   'wn.070.classic': 'Classic-Engine Stutter- und CPU-Fixes: NtGetNextThread statt Toolhelp-Snapshots, Hybrid-CPU Worker-Sizing und ruhigere VRAM-Kompaktierung auf 10-16 GB GPUs.',
   'wn.071.compile': 'Fehler behoben, bei dem die Shader-Kompilierungsauswahl (Schnell / Mittel / Voll) auf Mittel hängen blieb. Engine-Dateien bleiben unverändert (kein erneutes Kompilieren nötig).',
+  'wn.072.gtx': 'Neues GTX (Low-End) Grafik-Preset im Launcher hinzugefügt (FSR + VRS, RT/schwere Schatten aus, saubere mittlere Texturen/Autos/Wasser, automatisch für GTX-Karten empfohlen) ohne Einfluss auf RTX-Presets oder Shader-Cache.',
 };

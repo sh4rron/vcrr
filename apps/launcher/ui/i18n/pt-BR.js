@@ -52,6 +52,8 @@ STRINGS['pt-BR'] = {
   'p.fg.d': "Adiciona quadros entre os reais: mais fluido, com um pouco mais de atraso.",
   'p.vram': '{0} de memória de vídeo', 'p.ram': '{0} de memória',
   'p.none': 'Personalizado',
+  'p.gtx': "GTX",
+  'p.gtx.d': "Para GPUs GTX de entrada (4 GB+): usa FSR + VRS, desliga RT e sombras pesadas mantendo texturas, água e carros no médio com FPS alto.",
   'p.low': "Baixo",
   'p.low.d': "O menor uso de memória de vídeo: efeitos e texturas reduzidos. Para placas de 4 GB.",
   'p.series-s': "Médio", 'p.series-s.d': "As configurações de console mais leves, para notebooks e placas menores.",
@@ -528,4 +530,5 @@ STRINGS['pt-BR'] = {
   'wn.070.upd': 'Barra de progresso ao vivo nas atualizacoes do launcher (MB e porcentagem) com trava contra cliques repetidos.',
   'wn.070.classic': 'Correcoes de stutter e CPU no Classic: NtGetNextThread substitui snapshots Toolhelp, workers ajustados para CPUs hibridas e gerenciamento de VRAM mais suave em placas de 10-16 GB.',
   'wn.071.compile': 'Corrigido o seletor de compilação de shaders na tela inicial (Rápida / Média / Completa) que ficava preso em Média. Os arquivos do motor não mudaram (sem precisar recompilar shaders).',
+  'wn.072.gtx': 'Adicionado o preset gráfico GTX (Low-End) no launcher (FSR + VRS, RT e sombras pesadas desligados, texturas/carros/água no médio, recomendado automaticamente em placas GTX) sem afetar RTX ou cache de shaders.',
 };

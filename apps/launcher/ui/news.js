@@ -2,6 +2,11 @@
 // them in their own language. The launcher opens this page once after an update.
 const NEWS = [
   {
+    v: 'v0.7.2',
+    added: ['wn.072.gtx'],
+    fixed: [],
+  },
+  {
     v: 'v0.7.1',
     added: [],
     fixed: ['wn.071.compile'],

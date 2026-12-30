@@ -91,6 +91,8 @@ STRINGS.en = {
   'p.ram': '{0} memory',
 
   'p.none': 'Custom',
+  'p.gtx': "GTX",
+  'p.gtx.d': "For low-end GTX GPUs (4 GB+): uses FSR + VRS, turns off RT/heavy shadows, and keeps clean medium textures, water & cars for high playable FPS.",
   'p.low': "Low",
   'p.low.d': "The least graphics memory: effects and textures turned down. For cards with 4 GB.",
   'p.series-s': "Medium",
@@ -735,4 +737,5 @@ STRINGS.en = {
   'wn.070.upd': 'Live launcher update progress bar (MB and percentage) with single-flight protection so update clicks never overlap.',
   'wn.070.classic': 'Classic engine stutter and CPU fixes: NtGetNextThread replaces Toolhelp snapshots, topology-aware worker sizing for hybrid CPUs, and calmer VRAM compaction on 10-16 GB cards.',
   'wn.071.compile': 'Fixed the Home Shader compile toggle (Fast / Medium / Full) sticking to Medium instead of saving your pick. Engine binaries are unchanged, so no shader recompile is needed.',
+  'wn.072.gtx': 'Added a dedicated GTX (Low-End) graphics preset in the Launcher (FSR + VRS, RT/heavy shadows off, clean medium textures/cars/water, auto-recommended on GTX cards) with zero impact on RTX presets or shader caches.',
 };

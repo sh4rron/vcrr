@@ -278,7 +278,7 @@ $('parts-next').onclick = () => go('preset');
 // Step 3: the settings for this PC: the graphics level, the output size, the upscaler's mode and
 // frame generation, each picked apart, all filled in for this PC (★) to start from.
 // The console each level is like, named beside it everywhere (Low goes under all of them).
-const LEVELS = { low: '', 'series-s': 'Series S', 'series-x': 'Series X', 'ps5-pro': 'PS5 Pro' };
+const LEVELS = { gtx: 'Low-End', low: '', 'series-s': 'Series S', 'series-x': 'Series X', 'ps5-pro': 'PS5 Pro' };
 const levelName = id => t('p.' + id) + (LEVELS[id] ? ` (${LEVELS[id]})` : '');
 const MODES = ['performance', 'balanced', 'quality'];
 const star = (label, best) => label + (best ? ' ★' : '');

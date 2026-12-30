@@ -83,6 +83,8 @@ STRINGS.id = {
   'p.ram': 'Memori {0}',
 
   'p.none': 'Kustom',
+  'p.gtx': "GTX",
+  'p.gtx.d': "Untuk GPU GTX low-end (4 GB+): pakai FSR + VRS, matikan RT & bayangan berat, tetap jaga tekstur/mobil/air medium supaya grafis tetap oke dan FPS tinggi.",
   'p.low': "Low",
   'p.low.d': "Paling hemat memori video: efek dan tekstur diturunkan. Untuk kartu 4 GB.",
   'p.series-s': "Medium",
@@ -716,4 +718,5 @@ STRINGS.id = {
   'wn.070.upd': 'Progress bar update langsung di launcher (MB dan persen) dengan pengunci anti klik ganda saat download.',
   'wn.070.classic': 'Perbaikan stutter dan CPU di engine Classic: NtGetNextThread menggantikan Toolhelp snapshot, worker thread sesuai topologi CPU hybrid, serta manajemen VRAM lebih halus di GPU 10-16 GB.',
   'wn.071.compile': 'Memperbaiki tombol Compile shader di Home (Cepat / Medium / Penuh) yang sebelumnya nyangkut di Medium. File engine tidak berubah, jadi tidak perlu compile shader ulang.',
+  'wn.072.gtx': 'Menambahkan preset grafis khusus GTX (Low-End) di Launcher (FSR + VRS, RT & bayangan berat off, tekstur/mobil/air tetap medium, otomatis direkomendasikan di kartu GTX) tanpa mengubah preset RTX atau cache shader.',
 };

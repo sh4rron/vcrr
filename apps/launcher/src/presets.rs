@@ -12,8 +12,9 @@ pub struct Preset {
     pub console: &'static str,
 }
 
-/// In the order they are shown (Low, Medium, High, Ultra): the lightest first.
-pub const PRESETS: [Preset; 4] = [
+/// In the order they are shown (GTX 1650+, Low, Medium, High, Ultra): the lightest first.
+pub const PRESETS: [Preset; 5] = [
+    Preset { id: "gtx", console: "series-s" },
     Preset { id: "low", console: "series-s" },
     Preset { id: "series-s", console: "series-s" },
     Preset { id: "series-x", console: "series-x" },
@@ -64,6 +65,25 @@ pub const LOW_GRAPHICS: &[(&str, &str)] = &[
     ("shadow_soft_shadows", "medium"),
 ];
 
+/// Tuned for GTX 1650 and up (non-RTX / 4 GB+): keeps clean lighting, medium textures/cars/water/decals
+/// and green-water soft shadows while turning off RT shadow passes, heavy volumetrics, MSAA, and
+/// enabling Variable Rate Shading (VRS) for high playable FPS without potato visuals.
+pub const GTX_GRAPHICS: &[(&str, &str)] = &[
+    ("texture_quality", "medium"), ("water_quality", "medium"), ("decal_quality", "medium"),
+    ("vehicle_max_texture_quality", "medium"), ("shadow_soft_shadows", "medium"),
+    ("particle_quality", "low"), ("subsurface_scatter_quality", "low"), ("tessellation", "low"),
+    ("volumetrics_quality", "low"), ("deepsurface_quality", "low"), ("fur_display_quality", "low"),
+    ("hair_simulation_quality", "low"), ("texture_streaming_quality", "low"), ("ped_max_texture_quality", "low"),
+    ("weapon_max_texture_quality", "low"), ("pom_quality", "low"), ("shadow_alpha_shadow_quality", "low"),
+    ("shadow_grass_shadows", "low"), ("water_lighting_quality", "low"), ("water_simulation_quality", "low"),
+    ("water_surface_wave_sim_quality", "low"), ("timecycle_quality", "low"), ("bvh_quality", "low"),
+    ("mirror_quality", "low"), ("directional_shadow_quality", "low"), ("local_shadow_quality", "low"),
+    ("rt_lod_light_shadows", "off"), ("rt_dynamic_shadows", "off"),
+    ("shadow_alpha_tinted_shadows", "off"), ("shadow_long_shadows", "off"), ("shadow_particle_shadows", "off"),
+    ("vehicle_hd_count", "0"), ("directional_screen_space_shadow_quality", "0"),
+    ("map_msaa", "off"), ("vrs_enabled", "on"),
+];
+
 /// The title's own settings (`settings.ini`'s `[untested]`) of the PS5 Pro preset: high and
 /// ultra where the Series X profile has medium, ray-traced shadows on.
 pub const PS5_PRO_GRAPHICS: &[(&str, &str)] = &[
@@ -109,6 +129,10 @@ pub fn graphics_lines(p: &Preset, vram_gb: f64) -> Vec<(&'static str, &'static s
     PS5_PRO_GRAPHICS
         .iter()
         .map(|&(k, v)| {
+            if p.id == "gtx" {
+                let gtx = GTX_GRAPHICS.iter().find(|(gk, _)| *gk == k);
+                return (k, gtx.map_or("default", |(_, gv)| *gv));
+            }
             if p.id != "ps5-pro" {
                 let low = LOW_GRAPHICS.iter().find(|(lk, _)| p.id == "low" && *lk == k);
                 return (k, low.map_or("default", |(_, lv)| *lv));
@@ -216,6 +240,16 @@ pub fn recommended(display: Option<(u32, u32)>, vram_gb: f64, card_has_framegen:
     Pick { preset: "ps5-pro", resolution, mode: if small { "performance" } else { "balanced" }, framegen: card_has_framegen }
 }
 
+/// Hardware-aware recommendation: non-RTX NVIDIA cards (GTX 1650 / 1660 / 10-series) get the
+/// `gtx` preset automatically at 1080p/1200p with FSR Performance.
+pub fn recommended_for_gpu(display: Option<(u32, u32)>, hw: &crate::hw::Hardware) -> Pick {
+    if hw.nvidia && crate::hw::rtx_generation(&hw.gpu).is_none() && !hw.gpu.is_empty() {
+        let fit = display.and_then(|d| nearest(d, (1920, 1200))).unwrap_or("1920x1080");
+        return Pick { preset: "gtx", resolution: fit, mode: "performance", framegen: false };
+    }
+    recommended(display, hw.vram_gb, hw.framegen)
+}
+
 /// The output sizes the first setup offers: 1080p, 1440p, 4K, the display's own and the one
 /// `recommended` names, smallest first.
 pub fn sizes(display: Option<(u32, u32)>, recommended: &'static str) -> Vec<&'static str> {
@@ -244,7 +278,11 @@ pub fn dlss(rr: bool) -> &'static str {
 /// generation where they were picked. The upscaler is DLSS on NVIDIA cards, FSR on others.
 /// `rr` is Ray Reconstruction where the player picked it on or off, else the preset's ([`reconstructs`]).
 pub fn title_lines(p: &Preset, nvidia: bool, vram_gb: f64, card_has_framegen: bool, mode: Option<&'static str>, framegen: Option<bool>, rr: Option<bool>) -> Vec<(&'static str, &'static str)> {
-    let upscaler = if !nvidia { "fsr" } else { dlss(rr.unwrap_or_else(|| reconstructs(p, nvidia, vram_gb))) };
+    let upscaler = if !nvidia || (p.id == "gtx" && rr.is_none()) {
+        "fsr"
+    } else {
+        dlss(rr.unwrap_or_else(|| reconstructs(p, nvidia, vram_gb)))
+    };
     let mut lines = vec![("upscaler", upscaler)];
     lines.extend(mode.map(|m| ("upscaler_mode", m)));
     if let Some(on) = framegen {
@@ -264,7 +302,7 @@ pub const SAFER_TEXTURES: &str = "1 level down";
 /// The `texture_detail` line: a level coarser with Crash Guard's safer settings and with the Low
 /// preset, else the title's own.
 pub fn texture_detail(preset: &str, safer: bool) -> &'static str {
-    if safer || by_id(preset).is_some_and(|p| p.id == "low") { SAFER_TEXTURES } else { "default" }
+    if safer || by_id(preset).is_some_and(|p| matches!(p.id, "low" | "gtx")) { SAFER_TEXTURES } else { "default" }
 }
 
 #[cfg(test)]
@@ -364,7 +402,10 @@ mod tests {
 
     #[test]
     fn the_presets_go_from_the_lightest_to_ps5_pro() {
-        assert_eq!(PRESETS.each_ref().map(|p| (p.id, p.console)), [("low", "series-s"), ("series-s", "series-s"), ("series-x", "series-x"), ("ps5-pro", "series-x")]);
+        assert_eq!(
+            PRESETS.each_ref().map(|p| (p.id, p.console)),
+            [("gtx", "series-s"), ("low", "series-s"), ("series-s", "series-s"), ("series-x", "series-x"), ("ps5-pro", "series-x")]
+        );
         // A preset picked before 0.5.0 stays the level it had.
         for (old, now) in [("laptop", "series-s"), ("series-x-4k", "series-x"), ("ps5-pro", "ps5-pro")] {
             assert_eq!(by_id(old).unwrap().id, now);
@@ -374,7 +415,11 @@ mod tests {
 
     #[test]
     fn a_mode_and_frame_generation_are_written_only_where_picked() {
-        let [_, s, _, pro] = &PRESETS;
+        let [gtx, _, s, _, pro] = &PRESETS;
+        assert_eq!(title_lines(gtx, true, 3.9, false, Some("performance"), None, None), [("upscaler", "fsr"), ("upscaler_mode", "performance")]);
+        assert_eq!(texture_detail("gtx", false), SAFER_TEXTURES);
+        let gtx_hw = crate::hw::Hardware { gpu: "NVIDIA GeForce GTX 1650".into(), vram_gb: 3.9, nvidia: true, ..Default::default() };
+        assert_eq!(recommended_for_gpu(FHD, &gtx_hw), pick("gtx", "1920x1080", "performance", false));
         assert_eq!(title_lines(s, true, 5.8, true, None, None, None), [("upscaler", "dlss")]);
         for m in MODES {
             for p in &PRESETS {
@@ -407,7 +452,8 @@ mod tests {
             for vram in [3.9, 7.8, 15.7] {
                 let upscaler = |nvidia, rr| title_lines(p, nvidia, vram, true, None, None, rr)[0].1;
                 assert_eq!([upscaler(true, Some(true)), upscaler(true, Some(false))], ["dlss-rr", "dlss"], "{} {vram}", p.id);
-                assert_eq!(upscaler(true, None), dlss(reconstructs(p, true, vram)), "{} {vram}", p.id);
+                let expected = if p.id == "gtx" { "fsr" } else { dlss(reconstructs(p, true, vram)) };
+                assert_eq!(upscaler(true, None), expected, "{} {vram}", p.id);
                 assert_eq!([Some(true), Some(false), None].map(|rr| upscaler(false, rr)), ["fsr"; 3], "{} {vram}", p.id);
             }
         }
@@ -435,7 +481,7 @@ mod tests {
 
     #[test]
     fn every_line_of_a_level_is_one_the_title_takes() {
-        for (key, value) in PS5_PRO_GRAPHICS.iter().chain(PS5_PRO_TRIMMED).chain(LOW_GRAPHICS) {
+        for (key, value) in PS5_PRO_GRAPHICS.iter().chain(PS5_PRO_TRIMMED).chain(LOW_GRAPHICS).chain(GTX_GRAPHICS) {
             let s = vcrr_game::settings::SETTINGS.iter().find(|s| s.key == *key).unwrap_or_else(|| panic!("{key} is not a setting"));
             assert_eq!(s.page, vcrr_game::settings::Page::Untested, "{key}");
             let named = s.choices.iter().any(|c| c.text.eq_ignore_ascii_case(value));

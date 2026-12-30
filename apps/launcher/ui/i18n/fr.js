@@ -52,6 +52,8 @@ STRINGS.fr = {
   'p.fg.d': "Ajoute des images entre les vraies : plus fluide, avec un peu plus de latence.",
   'p.vram': '{0} de mémoire vidéo', 'p.ram': '{0} de mémoire',
   'p.none': 'Personnalisé',
+  'p.gtx': "GTX",
+  'p.gtx.d': "Pour les GPU GTX d’entrée de gamme (4 Go+) : utilise FSR + VRS, coupe le RT et les ombres lourdes tout en gardant des textures, eau et véhicules propres pour des FPS élevés.",
   'p.low': "Bas",
   'p.low.d': "Le moins de mémoire vidéo : effets et textures réduits. Pour les cartes de 4 Go.",
   'p.series-s': "Moyen", 'p.series-s.d': "Les réglages console les plus légers, pour portables et petites cartes.",
@@ -529,4 +531,5 @@ STRINGS.fr = {
   'wn.070.upd': 'Barre de progression en direct lors des mises a jour du launcher (Mo et pourcentage) avec verrouillage anti double-clic.',
   'wn.070.classic': 'Correctifs CPU et saccades pour Classic : NtGetNextThread remplace Toolhelp, threads adaptes aux CPU hybrides et gestion VRAM plus calme sur 10-16 Go.',
   'wn.071.compile': 'Correction du sélecteur de compilation des shaders sur Accueil (Rapide / Moyenne / Complète) qui restait bloqué sur Moyenne. Le moteur est inchangé (aucune recompilation requise).',
+  'wn.072.gtx': 'Ajout d’un préréglage graphique GTX (Low-End) dans le launcher (FSR + VRS, RT et ombres lourdes coupés, textures/voitures/eau en moyen, recommandé auto sur GTX) sans aucun impact sur les RTX ni le cache shader.',
 };

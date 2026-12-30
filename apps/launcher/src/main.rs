@@ -561,7 +561,7 @@ struct Screen {
 #[tauri::command]
 fn screen(app: State<'_, Arc<App>>) -> Screen {
     let display = hw::display();
-    let recommended = presets::recommended(display, app.hw.vram_gb, app.hw.framegen);
+    let recommended = presets::recommended_for_gpu(display, &app.hw);
     Screen { display, sizes: presets::sizes(display, recommended.resolution), recommended }
 }
 
