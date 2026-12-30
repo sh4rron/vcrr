@@ -734,4 +734,5 @@ STRINGS.en = {
   'wn.070.hud': 'Clean baby-blue VCRR by sh4rron F9 HUD strip (native FPS, FG FPS, ms on 1x press; full detailed telemetry on 2x press) at zero FPS cost.',
   'wn.070.upd': 'Live launcher update progress bar (MB and percentage) with single-flight protection so update clicks never overlap.',
   'wn.070.classic': 'Classic engine stutter and CPU fixes: NtGetNextThread replaces Toolhelp snapshots, topology-aware worker sizing for hybrid CPUs, and calmer VRAM compaction on 10-16 GB cards.',
+  'wn.071.compile': 'Fixed the Home Shader compile toggle (Fast / Medium / Full) sticking to Medium instead of saving your pick. Engine binaries are unchanged, so no shader recompile is needed.',
 };

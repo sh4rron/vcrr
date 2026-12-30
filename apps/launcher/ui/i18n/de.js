@@ -528,4 +528,5 @@ STRINGS.de = {
   'wn.070.hud': 'Schlanke babyblaue VCRR by sh4rron F9-Leiste (1x: FPS, FG, ms; 2x: volle Telemetrie) ohne FPS-Verlust.',
   'wn.070.upd': 'Live-Fortschrittsbalken fuer Launcher-Updates (MB und Prozent) mit Sperre gegen Doppelklicks.',
   'wn.070.classic': 'Classic-Engine Stutter- und CPU-Fixes: NtGetNextThread statt Toolhelp-Snapshots, Hybrid-CPU Worker-Sizing und ruhigere VRAM-Kompaktierung auf 10-16 GB GPUs.',
+  'wn.071.compile': 'Fehler behoben, bei dem die Shader-Kompilierungsauswahl (Schnell / Mittel / Voll) auf Mittel hängen blieb. Engine-Dateien bleiben unverändert (kein erneutes Kompilieren nötig).',
 };

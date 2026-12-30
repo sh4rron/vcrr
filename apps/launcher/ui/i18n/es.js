@@ -539,4 +539,5 @@ STRINGS.es = {
   'wn.070.hud': 'HUD F9 VCRR by sh4rron en azul celeste (1 pulsacion: FPS, FG, ms; 2 pulsaciones: vista detallada) sin coste de FPS.',
   'wn.070.upd': 'Barra de progreso en vivo para actualizaciones del launcher (MB y porcentaje) con bloqueo contra clics duplicados.',
   'wn.070.classic': 'Mejoras de fluidez y CPU en Classic: NtGetNextThread reemplaza Toolhelp, hilos ajustados para CPUs hibridas y gestion mas suave de VRAM en tarjetas de 10-16 GB.',
+  'wn.071.compile': 'Corregido el selector de compilación de shaders en Inicio (Rápida / Media / Completa) que se quedaba fijo en Media. Los archivos del motor no cambian (no requiere recompilar shaders).',
 };

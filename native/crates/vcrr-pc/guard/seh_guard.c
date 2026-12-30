@@ -1,5 +1,4 @@
-// AMD compiler guard, from Tequila's crates/larp-gpu/d3d12ma/seh_guard.c
-// (after iceboerg00/larp-amd fdfe2bd via VGLALALA/vodka-rdna bbd26617, GPL-3.0).
+// AMD compiler SEH guard (after larp-amd fdfe2bd via vodka-rdna bbd26617, GPL-3.0-or-later).
 // The complete SEH frame stays in C: an exception must never unwind through Rust.
 #define COBJMACROS
 #include <windows.h>

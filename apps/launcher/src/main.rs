@@ -617,6 +617,11 @@ fn save_settings(app: State<'_, Arc<App>>, settings: Settings) -> Res<Settings> 
     s.language = settings.language;
     s.theme = settings.theme;
     s.display_mode = if settings.display_mode == "windowed" { "windowed".into() } else { "borderless".into() };
+    s.shader_compile = match settings.shader_compile.trim().to_ascii_lowercase().as_str() {
+        "fast" => "fast".into(),
+        "full" => "full".into(),
+        _ => "medium".into(),
+    };
     s.intro = settings.intro;
     s.hide_on_close = settings.hide_on_close;
     s.hdr = settings.hdr;

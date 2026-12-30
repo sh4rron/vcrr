@@ -492,4 +492,5 @@ STRINGS['zh-CN'] = {
   'wn.070.hud': '全新淡蓝色 VCRR by sh4rron F9 性能条（按 1 次显示原生 FPS、FG FPS、ms；按 2 次展开完整监控），零帧率损耗。',
   'wn.070.upd': '启动器更新新增实时下载进度条（MB 与百分比）和防重复点击保护。',
   'wn.070.classic': 'Classic 引擎卡顿与 CPU 优化：用 NtGetNextThread 替代 Toolhelp 快照，为大小核 CPU 优化渲染线程数，并降低 10-16 GB 显卡显存整理开销。',
+  'wn.071.compile': '修复首页着色器编译模式（快速 / 中等 / 完整）无法切换、始终停留在中等的问题。引擎文件未改动，无需重新编译着色器。',
 };

@@ -1,4 +1,4 @@
-// Adapted from VODKA v0.8.0 / larp-more-better v0.7.0, GPL-3.0-or-later
+// Adapted from VODKA v0.8.0, GPL-3.0-or-later
 // Included only in the runtime-dispatched SILK AVX2 translation unit.
 #include <immintrin.h>
 #include "resampler_private.h"

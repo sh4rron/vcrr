@@ -715,4 +715,5 @@ STRINGS.id = {
   'wn.070.hud': 'Strip HUD F9 VCRR by sh4rron warna baby blue (tekan 1x: FPS native, FPS FG, ms; tekan 2x: telemetri lengkap) dengan 0 beban FPS.',
   'wn.070.upd': 'Progress bar update langsung di launcher (MB dan persen) dengan pengunci anti klik ganda saat download.',
   'wn.070.classic': 'Perbaikan stutter dan CPU di engine Classic: NtGetNextThread menggantikan Toolhelp snapshot, worker thread sesuai topologi CPU hybrid, serta manajemen VRAM lebih halus di GPU 10-16 GB.',
+  'wn.071.compile': 'Memperbaiki tombol Compile shader di Home (Cepat / Medium / Penuh) yang sebelumnya nyangkut di Medium. File engine tidak berubah, jadi tidak perlu compile shader ulang.',
 };

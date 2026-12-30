@@ -527,4 +527,5 @@ STRINGS['pt-BR'] = {
   'wn.070.hud': 'Faixa HUD F9 VCRR by sh4rron azul claro (1 toque: FPS, FG, ms; 2 toques: telemetria completa) com zero custo de FPS.',
   'wn.070.upd': 'Barra de progresso ao vivo nas atualizacoes do launcher (MB e porcentagem) com trava contra cliques repetidos.',
   'wn.070.classic': 'Correcoes de stutter e CPU no Classic: NtGetNextThread substitui snapshots Toolhelp, workers ajustados para CPUs hibridas e gerenciamento de VRAM mais suave em placas de 10-16 GB.',
+  'wn.071.compile': 'Corrigido o seletor de compilação de shaders na tela inicial (Rápida / Média / Completa) que ficava preso em Média. Os arquivos do motor não mudaram (sem precisar recompilar shaders).',
 };

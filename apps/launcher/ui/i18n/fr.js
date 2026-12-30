@@ -528,4 +528,5 @@ STRINGS.fr = {
   'wn.070.hud': 'Bandeau HUD F9 VCRR by sh4rron bleu pastel (1 appui : FPS, FG, ms ; 2 appuis : telemetrie complete) a cout FPS nul.',
   'wn.070.upd': 'Barre de progression en direct lors des mises a jour du launcher (Mo et pourcentage) avec verrouillage anti double-clic.',
   'wn.070.classic': 'Correctifs CPU et saccades pour Classic : NtGetNextThread remplace Toolhelp, threads adaptes aux CPU hybrides et gestion VRAM plus calme sur 10-16 Go.',
+  'wn.071.compile': 'Correction du sélecteur de compilation des shaders sur Accueil (Rapide / Moyenne / Complète) qui restait bloqué sur Moyenne. Le moteur est inchangé (aucune recompilation requise).',
 };
