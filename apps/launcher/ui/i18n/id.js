@@ -728,4 +728,5 @@ STRINGS.id = {
   'wn.076.gtxpreset': 'Peningkatan preset GTX (Low-End) di Launcher: GPU GTX 4 GB otomatis disetel ke 720p + FSR 3.1 Performance + FSR 3.1 2x Frame Gen + batas VRAM 80%, GTX 6-8 GB tetap memakai tekstur penuh di 1080p + FSR 3.1 2x FG, dan FSR 2x FG kini bisa langsung dipilih di Wizard.',
   'wn.076.lodreset': 'Memperbaiki ganti preset yang sebelumnya menyisakan nilai manual tex_lod_scale_global / lod_scale / grass_lod (penyebab VRAM 4 GB jebol dan jalanan jadi low-poly).',
   'wn.076.ds4': 'Memperbaiki kontroler DualShock 4 yang sebelumnya ikut mengaktifkan hook khusus PS5 DualSense (adaptive trigger / notch R2 / haptics USB 4-channel).',
+  'wn.076.overlay': 'Memperbaiki opacity overlay performa F9 di VCRR Native (sekarang langsung mengubah transparansi bar 1x maupun kartu detail 2x dari 20% sampai 100%) dan menambah pilihan posisi overlay F9 6 arah di F10 -> 04 System (Top Left, Top Center, Top Right, Bottom Left, Bottom Center, Bottom Right).',
 };

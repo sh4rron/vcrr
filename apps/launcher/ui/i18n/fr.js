@@ -541,4 +541,5 @@ STRINGS.fr = {
   'wn.076.gtxpreset': 'Amelioration du profil GTX (Low-End) du launcher : les GTX 4 Go passent en 720p + FSR 3.1 Performance + FSR 3.1 2x Frame Gen + limite VRAM 80%, les GTX 6-8 Go gardent les textures completes en 1080p + FSR 3.1 2x FG, et FSR 2x FG est selectionnable dans l’assistant.',
   'wn.076.lodreset': 'Correction du changement de profil qui laissait d’anciens reglages tex_lod_scale_global / lod_scale / grass_lod provoquant des rues low-poly sur 4 Go.',
   'wn.076.ds4': 'Les manettes DualShock 4 n’activent plus a tort les hooks reserves a la PS5 DualSense (gachettes adaptatives, cran R2 et haptique USB 4 canaux).',
+  'wn.076.overlay': 'Correction de l’opacite de l’overlay F9 dans VCRR Native (fonctionne en direct sur la barre 1x et la carte 2x de 20% a 100%) et ajout du choix de position a 6 emplacements dans F10 -> 04 System (dont haut centre et bas centre).',
 };

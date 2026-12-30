@@ -541,4 +541,5 @@ STRINGS.de = {
   'wn.076.gtxpreset': 'GTX (Low-End) Launcher-Preset verbessert: 4 GB GTX starten automatisch mit 720p + FSR 3.1 Performance + FSR 3.1 2x Frame Gen + 80% VRAM-Limit, 6-8 GB GTX behalten volle Texturen in 1080p + FSR 3.1 2x FG, und FSR 2x FG ist direkt im Assistenten waehlbar.',
   'wn.076.lodreset': 'Fehler beim Preset-Wechsel behoben, bei dem manuelle tex_lod_scale_global / lod_scale / grass_lod Werte bestehen blieben und auf 4 GB Karten Low-Poly-Strassen ausloesten.',
   'wn.076.ds4': 'DualShock 4 Controller aktivieren keine PS5 DualSense-spezifischen Adaptive-Trigger-, R2-Notch- oder 4-Kanal-USB-Haptik-Hooks mehr.'
+  'wn.076.overlay': 'Transparenz (Opacity) des F9-Performance-Overlays in VCRR Native korrigiert (wirkt jetzt live auf 1x-Leiste und 2x-Detailkarte von 20% bis 100%) und 6-Wege-Positionsauswahl in F10 -> 04 System hinzugefuegt (inkl. Top Center / Bottom Center).',
 };

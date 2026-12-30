@@ -514,4 +514,5 @@ STRINGS.ja = {
   'wn.076.gtxpreset': 'GTX (Low-End) ランチャープリセットを強化: 4 GB GTX は 720p + FSR 3.1 Performance + FSR 3.1 2x FG + VRAM 80% 制限を自動設定、6-8 GB GTX は 1080p でフルテクスチャ + FSR 3.1 2x FG を維持し、ウィザードでも FSR 2x FG を選択可能になりました。',
   'wn.076.lodreset': 'プリセット切替時に手動の tex_lod_scale_global / lod_scale / grass_lod が残り、4 GB GPU で低ポリゴン道路を引き起こす問題を修正しました。',
   'wn.076.ds4': 'DualShock 4 接続時に PS5 DualSense 専用の適応トリガー / R2 ノッチ / 4ch USB ハプティクスフックが誤作動しないように修正しました。'
+  'wn.076.overlay': 'VCRR Native で F9 パフォーマンスオーバーレイの不透明度が反映されない問題を修正し、F10 -> 04 System に 6 方向の配置変更 (Top Center / Bottom Center を含む) を追加しました。',
 };

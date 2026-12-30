@@ -747,4 +747,5 @@ STRINGS.en = {
   'wn.076.gtxpreset': 'Upgraded the GTX (Low-End) Launcher preset & setup: 4 GB GTX cards now auto-configure 720p + FSR 3.1 Performance + FSR 3.1 2x Frame Gen + 80% VRAM limit, 6-8 GB GTX cards keep full textures at 1080p + FSR 3.1 2x FG, and FSR 2x FG is selectable directly in the Wizard.',
   'wn.076.lodreset': 'Fixed preset switching leaving manual tex_lod_scale_global / lod_scale / grass_lod overrides behind (which could blow out 4 GB VRAM and cause low-poly streets and pop-in).',
   'wn.076.ds4': 'Fixed DualShock 4 controllers erroneously enabling PS5 DualSense-only adaptive trigger / R2 vehicle notch / 4-channel USB haptics hooks.',
+  'wn.076.overlay': 'Fixed F9 Performance overlay opacity in VCRR Native (now live-scales both the 1x compact pill and 2x detail card from 20% to 100%) and added a live 6-position Performance overlay position picker in F10 -> 04 System (Top Left, Top Center, Top Right, Bottom Left, Bottom Center, Bottom Right).',
 };

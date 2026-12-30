@@ -8,6 +8,7 @@
 //! of F9's panels. `VCRR_PANEL_SMALL_DETAIL=0`: without the frame time, the 1% low and the RAM.
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use super::canvas::{Canvas, FontStyle, Rect, TextAlign};
 use super::vcrr_perf::{DrawText, PerfSnapshot, compute_scale, draw_text};
@@ -47,6 +48,93 @@ fn detail() -> bool {
     *DETAIL.get_or_init(|| !set_off("VCRR_PANEL_SMALL_DETAIL"))
 }
 
+/// Screen anchor for the F9 performance overlay: 6 positions (top/bottom x left/center/right).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum Placement {
+    TopLeft = 0,
+    TopCenter = 1,
+    TopRight = 2,
+    BottomLeft = 3,
+    BottomCenter = 4,
+    BottomRight = 5,
+}
+
+impl Placement {
+    pub(super) fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::TopCenter,
+            2 => Self::TopRight,
+            3 => Self::BottomLeft,
+            4 => Self::BottomCenter,
+            5 => Self::BottomRight,
+            _ => Self::TopLeft,
+        }
+    }
+
+    pub(super) fn parse(said: &str) -> Self {
+        match said.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+            "top-center" | "top center" | "top-middle" | "top middle" | "center" | "middle" => Self::TopCenter,
+            "top-right" | "top right" | "right" => Self::TopRight,
+            "bottom-left" | "bottom left" => Self::BottomLeft,
+            "bottom-center" | "bottom center" | "bottom-middle" | "bottom middle" => Self::BottomCenter,
+            "bottom-right" | "bottom right" => Self::BottomRight,
+            _ => Self::TopLeft,
+        }
+    }
+
+    pub(super) fn is_top_left(self) -> bool {
+        self == Self::TopLeft
+    }
+}
+
+const PLACEMENT_UNSET: u8 = u8::MAX;
+static PLACEMENT: AtomicU8 = AtomicU8::new(PLACEMENT_UNSET);
+
+/// Live-sets the F9 overlay placement (`0` top-left .. `5` bottom-right).
+pub(super) fn set_placement(code: u8) {
+    PLACEMENT.store(code.min(5), Ordering::Relaxed);
+}
+
+/// Active F9 overlay placement (initialized from `VCRR_PANEL_CORNER` / `VCRR_HUD_SIDE`, live-updatable via F10).
+pub(super) fn placement() -> Placement {
+    let raw = PLACEMENT.load(Ordering::Relaxed);
+    if raw != PLACEMENT_UNSET {
+        return Placement::from_code(raw);
+    }
+    let env = std::env::var("VCRR_PANEL_CORNER")
+        .or_else(|_| std::env::var("VCRR_HUD_SIDE"))
+        .unwrap_or_default();
+    let parsed = Placement::parse(&env);
+    let _ = PLACEMENT.compare_exchange(PLACEMENT_UNSET, parsed as u8, Ordering::Relaxed, Ordering::Relaxed);
+    Placement::from_code(PLACEMENT.load(Ordering::Relaxed))
+}
+
+/// Where a panel of this size goes for `placement`. `top`: how far down it is in an upper corner;
+/// `top_bottom`: bottom edge of an active top-center banner so `TopCenter` never overlaps it.
+pub(super) fn place_at(
+    placement: Placement,
+    out: [u32; 2],
+    size: [u32; 2],
+    inset: u32,
+    top: u32,
+    top_bottom: u32,
+) -> (u32, u32) {
+    let far = |i: usize| out[i].saturating_sub(size[i] + inset);
+    let x = match placement {
+        Placement::TopLeft | Placement::BottomLeft => inset,
+        Placement::TopCenter | Placement::BottomCenter => out[0].saturating_sub(size[0]) / 2,
+        Placement::TopRight | Placement::BottomRight => far(0),
+    };
+    let y = match placement {
+        Placement::TopLeft | Placement::TopRight => top,
+        Placement::TopCenter => if top_bottom > 0 { top_bottom + (inset / 2).max(6) } else { inset },
+        Placement::BottomLeft | Placement::BottomCenter | Placement::BottomRight => far(1),
+    };
+    (x, y)
+}
+
+#[cfg(test)]
 fn corner_of(said: &str) -> [bool; 2] {
     match said.trim().to_ascii_lowercase().as_str() {
         "top-right" | "right" => [true, false],
@@ -56,13 +144,8 @@ fn corner_of(said: &str) -> [bool; 2] {
     }
 }
 
-/// Whether F9's panels are at the right, and at the bottom. The upper left corner unless the player says another.
-pub(super) fn corner() -> [bool; 2] {
-    static CORNER: OnceLock<[bool; 2]> = OnceLock::new();
-    *CORNER.get_or_init(|| corner_of(&std::env::var("VCRR_PANEL_CORNER").unwrap_or_default()))
-}
-
 /// Where a panel of this size goes. `top`: how far down it is in an upper corner.
+#[cfg(test)]
 pub(super) fn place([right, bottom]: [bool; 2], out: [u32; 2], size: [u32; 2], inset: u32, top: u32) -> (u32, u32) {
     let far = |i: usize| out[i].saturating_sub(size[i] + inset);
     (if right { far(0) } else { inset }, if bottom { far(1) } else { top })
@@ -354,6 +437,10 @@ mod tests {
         // The full panel keeps its inset, and what an alert below it asks for.
         assert_eq!(place([false; 2], [1280, 720], [300, 600], 6, 2), (6, 2));
         assert_eq!(place([true; 2], [1280, 720], [300, 600], 6, 2), (974, 114));
+        // Six-position placement including top-center and bottom-center.
+        assert_eq!(place_at(Placement::parse("top center"), [1920, 1080], [400, 34], 16, 16, 0), (760, 16));
+        assert_eq!(place_at(Placement::parse("top-middle"), [1920, 1080], [400, 34], 16, 16, 60), (760, 68));
+        assert_eq!(place_at(Placement::parse("bottom center"), [1920, 1080], [400, 34], 16, 16, 0), (760, 1030));
     }
 
     #[test]

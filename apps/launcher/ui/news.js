@@ -3,7 +3,7 @@
 const NEWS = [
   {
     v: 'v0.7.6',
-    added: ['wn.076.gtxvram', 'wn.076.gtxpreset'],
+    added: ['wn.076.gtxvram', 'wn.076.gtxpreset', 'wn.076.overlay'],
     fixed: ['wn.076.lodreset', 'wn.076.ds4'],
   },
   {

@@ -505,4 +505,5 @@ STRINGS['zh-CN'] = {
   'wn.076.gtxpreset': '升级启动器 GTX (Low-End) 预设：4 GB GTX 自动配置 720p + FSR 3.1 性能 + FSR 3.1 2x 帧生成 + 80% 显存上限，6-8 GB GTX 在 1080p 下保留完整贴图与 FSR 3.1 2x FG，并在首次向导中可直接开启 FSR 2x FG。',
   'wn.076.lodreset': '修复切换预设时残留手动 tex_lod_scale_global / lod_scale / grass_lod 导致 4 GB 显存爆满和低模道路的问题。',
   'wn.076.ds4': '修复 DualShock 4 手柄误启用 PS5 DualSense 专属自适应扳机 / R2 车辆阻尼 / 4 声道 USB 触觉反馈钩子的问题。'
+  'wn.076.overlay': '修复 VCRR Native 中 F9 性能浮层不透明度不生效的问题（1x 精简条与 2x 详情卡均支持 20%-100% 实时调节），并在 F10 -> 04 System 新增 6 方向位置切换（含顶部居中与底部居中）。',
 };

@@ -275,7 +275,7 @@ impl Target {
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::ColorFilter | Target::PanelScale => Some("100%"),
-            Target::PanelSide => Some("left"),
+            Target::PanelSide => Some("top left"),
             Target::BeerRr => Some("off"),
             Target::HdrPaperWhite => Some("150"),
             Target::RainFix => Some("launcher"),
@@ -733,7 +733,14 @@ const VOLUMES: &[Choice] = &[
 ];
 
 /// The F9 overlay's corner.
-const PANEL_SIDES: &[Choice] = &[c("left", 0.0), c("right", 1.0)];
+const PANEL_SIDES: &[Choice] = &[
+    c("top left", 0.0),
+    c("top center", 1.0),
+    c("top right", 2.0),
+    c("bottom left", 3.0),
+    c("bottom center", 4.0),
+    c("bottom right", 5.0),
+];
 
 /// Shares of the whole.
 const PERCENT: &[Choice] = &[
@@ -1873,12 +1880,12 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "panel_side",
         page: Page::Picture,
-        label: "F9 panel side",
-        about: "Put the F9 performance overlay in the top left (the default) or the top right corner of the screen.",
+        label: "Performance overlay position",
+        about: "Where the F9 performance overlay sits on screen (top/bottom, left/center/right).",
         target: Target::PanelSide,
         choices: PANEL_SIDES,
         when: When::Now,
-        env: Some("VCRR_HUD_SIDE"),
+        env: Some("VCRR_PANEL_CORNER"),
     },
     // (VCRR has these two in its menu only, for as long as the game runs.)
     ours(

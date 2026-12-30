@@ -36,6 +36,7 @@ pub(crate) fn settings_are(which: vcrr_game::settings::Target, value: Option<f64
     match which {
         Target::PanelScale => overlay::ask_panel_scale((value.unwrap_or(1.0) * 100.0).round() as u32),
         Target::PanelOpacity => overlay::ask_panel_opacity((value.unwrap_or(0.8) * 100.0).round() as u32),
+        Target::PanelSide => overlay::ask_panel_placement(value.unwrap_or(0.0).round() as u8),
         Target::PerfAlerts => advisor::set_mode(advisor::Mode::from_setting(value)),
         _ => {}
     }

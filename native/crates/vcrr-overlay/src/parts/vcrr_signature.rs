@@ -159,9 +159,12 @@ pub(crate) fn paint_compact_pill(
     let shell = Rect::new(0.5, 0.5, (cw as f32 - 1.0).max(1.0), (ch as f32 - 1.0).max(1.0));
     let cy = shell.center_y();
     let radius = shell.h * 0.5;
+    let op = super::panel_opacity();
+    let shell_a = (255.0 * op).round().clamp(0.0, 255.0) as u8;
+    let border_a = (92.0 * op.clamp(0.35, 1.0)).round().clamp(0.0, 255.0) as u8;
 
-    c.fill_rounded_rect(shell, radius, rgba(BG_NAVY, 236));
-    c.stroke_rounded_rect(shell, radius, (1.1 * k).max(1.0), rgba(BABY_BLUE, 92));
+    c.fill_rounded_rect(shell, radius, rgba(BG_NAVY, shell_a));
+    c.stroke_rounded_rect(shell, radius, (1.1 * k).max(1.0), rgba(BABY_BLUE, border_a));
 
     // Left vertical baby-blue accent bar.
     let bar = Rect::new(pad * k, cy - 7.5 * k, 3.0 * k, 15.0 * k);
@@ -256,8 +259,11 @@ pub(crate) fn paint_detail_card(
 
     let mut c = Canvas::new(cw, ch);
     let shell = Rect::new(0.5, 0.5, (cw as f32 - 1.0).max(1.0), (ch as f32 - 1.0).max(1.0));
-    c.fill_rounded_rect(shell, RADIUS * k, rgba(BG_NAVY, 236));
-    c.stroke_rounded_rect(shell, RADIUS * k, (1.1 * k).max(1.0), rgba(BABY_BLUE, 88));
+    let op = super::panel_opacity();
+    let fade = |base: u8| ((f32::from(base) * op).round().clamp(0.0, 255.0)) as u8;
+    let fade_border = |base: u8| ((f32::from(base) * op.clamp(0.35, 1.0)).round().clamp(0.0, 255.0)) as u8;
+    c.fill_rounded_rect(shell, RADIUS * k, rgba(BG_NAVY, fade(255)));
+    c.stroke_rounded_rect(shell, RADIUS * k, (1.1 * k).max(1.0), rgba(BABY_BLUE, fade_border(88)));
 
     // Left-anchored top baby-blue gradient bar.
     c.fill_rounded_rect_grad_h(
@@ -300,8 +306,8 @@ pub(crate) fn paint_detail_card(
     let (f9_tw, _) = Canvas::measure_text(FontStyle::UiBold, f9_sz, "F9");
     let f9_w = f9_tw + 16.0 * k;
     let f9_r = Rect::new((CARD_W - PAD) * k - f9_w, 14.0 * k, f9_w, 20.0 * k);
-    c.fill_rounded_rect(f9_r, 10.0 * k, rgba(CARD_BG, 242));
-    c.stroke_rounded_rect(f9_r, 10.0 * k, (1.0 * k).max(1.0), rgba(BABY_BLUE, 76));
+    c.fill_rounded_rect(f9_r, 10.0 * k, rgba(CARD_BG, fade(242)));
+    c.stroke_rounded_rect(f9_r, 10.0 * k, (1.0 * k).max(1.0), rgba(BABY_BLUE, fade_border(76)));
     c.draw_text(
         f9_r.x + f9_r.w * 0.5,
         text_y_centered(f9_r.center_y(), FontStyle::UiBold, f9_sz, "F9"),
@@ -381,8 +387,8 @@ pub(crate) fn paint_detail_card(
 
     // Framed frametime graph card (y = 88..162).
     let g_rect = Rect::new(PAD * k, 88.0 * k, inner * k, 74.0 * k);
-    c.fill_rounded_rect(g_rect, 10.0 * k, rgba(CARD_BG, 242));
-    c.stroke_rounded_rect(g_rect, 10.0 * k, (1.0 * k).max(1.0), rgba(BABY_BLUE, 56));
+    c.fill_rounded_rect(g_rect, 10.0 * k, rgba(CARD_BG, fade(242)));
+    c.stroke_rounded_rect(g_rect, 10.0 * k, (1.0 * k).max(1.0), rgba(BABY_BLUE, fade_border(56)));
     paint_frametime_bars(&mut c, &snap.frame_times_ms, PAD, 88.0, inner, 74.0, k);
 
     // Row 1: 3 uniform cards (1% LOW, 0.1% LOW, LONGEST) at y = 170..220.
@@ -407,7 +413,7 @@ pub(crate) fn paint_detail_card(
     let row1 = [("1% LOW", low1, low1_c), ("0.1% LOW", low01, TEXT_WHITE), ("LONGEST", longest, TEXT_ICE)];
     for (i, (label, val, col)) in row1.iter().enumerate() {
         let cx = PAD + (stat_w + gap) * i as f32;
-        paint_stat_card(&mut c, cx, 170.0, stat_w, 50.0, label, val, *col, k);
+        paint_stat_card(&mut c, cx, 170.0, stat_w, 50.0, label, val, *col, k, op);
     }
 
     // Row 2: 3 uniform cards (GPU, RAM, PIPELINES) at y = 228..278.
@@ -429,7 +435,7 @@ pub(crate) fn paint_detail_card(
     let row2 = [("GPU", gpu_val, TEXT_WHITE), ("RAM", ram_val, TEXT_WHITE), ("PIPELINES", pipe_val, TEXT_ICE)];
     for (i, (label, val, col)) in row2.iter().enumerate() {
         let cx = PAD + (stat_w + gap) * i as f32;
-        paint_stat_card(&mut c, cx, 228.0, stat_w, 50.0, label, val, *col, k);
+        paint_stat_card(&mut c, cx, 228.0, stat_w, 50.0, label, val, *col, k, op);
     }
 
     // VRAM meter section (y = 287..318).
@@ -463,8 +469,8 @@ pub(crate) fn paint_detail_card(
     );
 
     let bar_r = Rect::new(PAD * k, (vy + 18.0) * k, inner * k, 8.0 * k);
-    c.fill_rounded_rect(bar_r, 4.0 * k, rgba(TRACK_BG, 250));
-    c.stroke_rounded_rect(bar_r, 4.0 * k, (0.9 * k).max(1.0), rgba(BABY_BLUE, 42));
+    c.fill_rounded_rect(bar_r, 4.0 * k, rgba(TRACK_BG, fade(250)));
+    c.stroke_rounded_rect(bar_r, 4.0 * k, (0.9 * k).max(1.0), rgba(BABY_BLUE, fade_border(42)));
     if vram_frac > 0.0 {
         let fw = (bar_r.w * vram_frac).max(8.0 * k).min(bar_r.w);
         let right_col = if vram_col == BABY_BLUE { BABY_BLUE_LIGHT } else { vram_col };
@@ -484,8 +490,8 @@ pub(crate) fn paint_detail_card(
         let py = 322.0;
         let ph = 50.0;
         let pr = Rect::new(PAD * k, py * k, inner * k, ph * k);
-        c.fill_rounded_rect(pr, 10.0 * k, rgba(CARD_BG, 224));
-        c.stroke_rounded_rect(pr, 10.0 * k, (1.0 * k).max(1.0), rgba(BABY_BLUE, 46));
+        c.fill_rounded_rect(pr, 10.0 * k, rgba(CARD_BG, fade(224)));
+        c.stroke_rounded_rect(pr, 10.0 * k, (1.0 * k).max(1.0), rgba(BABY_BLUE, fade_border(46)));
         let half = (inner - 20.0) * 0.5;
         for (idx, pool) in vram.pools.iter().take(4).enumerate() {
             let col_i = idx % 2;
@@ -539,8 +545,8 @@ pub(crate) fn paint_detail_card(
     // Bottom status pill (upscaler + FG + resolution).
     let pill_h = 24.0;
     let fr = Rect::new(PAD * k, next_y * k, inner * k, pill_h * k);
-    c.fill_rounded_rect(fr, 9.0 * k, rgba(CARD_BG, 235));
-    c.stroke_rounded_rect(fr, 9.0 * k, (1.0 * k).max(1.0), rgba(BABY_BLUE, 56));
+    c.fill_rounded_rect(fr, 9.0 * k, rgba(CARD_BG, fade(235)));
+    c.stroke_rounded_rect(fr, 9.0 * k, (1.0 * k).max(1.0), rgba(BABY_BLUE, fade_border(56)));
     let fg_on = snap.fg_shown_fps.is_some();
     let status_dot = if fg_on { STATUS_GREEN } else { BABY_BLUE };
     c.fill_circle((PAD + 11.0) * k, fr.center_y(), 3.2 * k, rgba(status_dot, 255));
@@ -593,10 +599,13 @@ fn paint_stat_card(
     value: &str,
     value_color: [u8; 3],
     k: f32,
+    op: f32,
 ) {
     let r = Rect::new(x * k, y * k, w * k, h * k);
-    c.fill_rounded_rect(r, 10.0 * k, rgba(CARD_BG, 240));
-    c.stroke_rounded_rect(r, 10.0 * k, (1.0 * k).max(1.0), rgba(BABY_BLUE, 56));
+    let bg_a = (240.0 * op).round().clamp(0.0, 255.0) as u8;
+    let bd_a = (56.0 * op.clamp(0.35, 1.0)).round().clamp(0.0, 255.0) as u8;
+    c.fill_rounded_rect(r, 10.0 * k, rgba(CARD_BG, bg_a));
+    c.stroke_rounded_rect(r, 10.0 * k, (1.0 * k).max(1.0), rgba(BABY_BLUE, bd_a));
     c.draw_text(
         (x + 10.0) * k,
         (y + 8.0) * k,
@@ -758,8 +767,11 @@ pub(crate) fn paint_loading_card(
 
     let mut c = Canvas::new(cw, ch);
     let shell = Rect::new(0.5, 0.5, (cw as f32 - 1.0).max(1.0), (ch as f32 - 1.0).max(1.0));
-    c.fill_rounded_rect(shell, RADIUS * k, rgba(BG_NAVY, 236));
-    c.stroke_rounded_rect(shell, RADIUS * k, (1.1 * k).max(1.0), rgba(BABY_BLUE, 88));
+    let op = super::panel_opacity();
+    let fade = |base: u8| ((f32::from(base) * op).round().clamp(0.0, 255.0)) as u8;
+    let fade_border = |base: u8| ((f32::from(base) * op.clamp(0.35, 1.0)).round().clamp(0.0, 255.0)) as u8;
+    c.fill_rounded_rect(shell, RADIUS * k, rgba(BG_NAVY, fade(255)));
+    c.stroke_rounded_rect(shell, RADIUS * k, (1.1 * k).max(1.0), rgba(BABY_BLUE, fade_border(88)));
 
     // Left signature vertical brand block ("VCRR" / "by sh4rron" + 5-bar animated equalizer).
     let bx = PAD;

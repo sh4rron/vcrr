@@ -208,6 +208,12 @@ pub fn ask_panel_opacity(percent: u32) {
     PANEL_OPACITY.store(percent.clamp(20, 100), Ordering::Relaxed);
 }
 
+/// Set the F9 performance overlay placement live (`0` top-left, `1` top-center, `2` top-right,
+/// `3` bottom-left, `4` bottom-center, `5` bottom-right).
+pub fn ask_panel_placement(position: u8) {
+    minibar::set_placement(position);
+}
+
 /// The F9 background opacity as a fraction of the theme's glass.
 pub(crate) fn panel_opacity() -> f32 {
     PANEL_OPACITY.load(Ordering::Relaxed) as f32 / 100.0
@@ -985,15 +991,15 @@ pub fn lay(size: [u32; 2]) -> Vec<Laid> {
             }
             Place::Corner => {
                 let top = corner_y(width, height, w, h, inset, room.reserve_alert);
-                Some(minibar::place(minibar::corner(), size, [w, h], inset, top))
+                Some(minibar::place_at(minibar::placement(), size, [w, h], inset, top, room.top_bottom))
             }
             Place::Top => Some(((width - w) / 2, inset)),
             Place::Alert => alert_at(width, height, room, w, h, inset).map(|(_, x, y)| (x, y)),
         };
         let Some((x, y)) = at else { continue };
         match place {
-            // (In another corner it is in no alert's way.)
-            Place::Corner if minibar::corner() != [false; 2] => {}
+            // (In another position it is in no alert's way.)
+            Place::Corner if !minibar::placement().is_top_left() => {}
             Place::Corner => (room.corner_right, room.corner_bottom) = (x + w, y + h),
             Place::Top => room.top_bottom = y + h,
             Place::Middle | Place::Alert => {}
