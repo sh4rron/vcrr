@@ -543,4 +543,13 @@ STRINGS.es = {
   'wn.070.classic': 'Mejoras de fluidez y CPU en Classic: NtGetNextThread reemplaza Toolhelp, hilos ajustados para CPUs hibridas y gestion mas suave de VRAM en tarjetas de 10-16 GB.',
   'wn.071.compile': 'Corregido el selector de compilación de shaders en Inicio (Rápida / Media / Completa) que se quedaba fijo en Media. Los archivos del motor no cambian (no requiere recompilar shaders).',
   'wn.072.gtx': 'Nuevo ajuste gráfico GTX (Low-End) en el launcher (FSR + VRS, RT y sombras pesadas desactivadas, texturas/coches/agua en medio, recomendado automáticamente en tarjetas GTX) sin afectar a RTX ni a la caché de shaders.',
+  'wn.073.precompile': 'Corregido el fallo que omitia la precompilacion de shaders en instalaciones nuevas o tras borrar la cache; se incluye el catalogo completo comprimido (bin\\render.pipelines.zlib).',
+  'wn.073.banner': 'El aviso superior de Compiling pipelines ya no se queda visible al cargar shaders desde la cache en disco.',
+  'wn.074.mods': 'Corregida la carga de mods en VCRR Native para que VCRR\\mods\\ y proxies clasicos (xinput1_4.dll / vise_core.dll) vuelvan a cargarse automaticamente.',
+  'wn.075.lastrun': 'Corregido el temporizador Last run en Inicio que se quedaba fijo en 1 min tras sesiones largas en Native.',
+  'wn.075.banner': 'Corregido el breve destello de 0 / 1 en el aviso Compiling pipelines al cargar shaders cacheados.',
+  'wn.076.gtxvram': 'Optimizacion profunda de VRAM para 4 GB y GTX (motor Classic): presupuesto de streaming automatico ajustado (~1,25 GB en lugar de 1,67 GB), reduccion dinamica funcional en GPUs de 4-6 GB, heaps compactos de 8 MB textura / 16 MB buffer / 32 MB upload y recorte WDDM mas rapido. Sin cambios en GPUs RTX/AMD/Intel de 8 GB+ ni en la cache de shaders.',
+  'wn.076.gtxpreset': 'Mejorado el ajuste GTX (Low-End) en el launcher: las GTX de 4 GB configuran 720p + FSR 3.1 Performance + FSR 3.1 2x Frame Gen + limite VRAM 80%, las GTX de 6-8 GB mantienen texturas completas en 1080p + FSR 3.1 2x FG, y FSR 2x FG se puede elegir en el asistente.',
+  'wn.076.lodreset': 'Corregido el cambio de preset que dejaba valores manuales de tex_lod_scale_global / lod_scale / grass_lod (causando calles low-poly en 4 GB).',
+  'wn.076.ds4': 'Los mandos DualShock 4 ya no activan por error los hooks exclusivos de PS5 DualSense (gatillos adaptativos, tope R2 y haptica USB de 4 canales).'
 };

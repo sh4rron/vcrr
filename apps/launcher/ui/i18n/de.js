@@ -532,4 +532,13 @@ STRINGS.de = {
   'wn.070.classic': 'Classic-Engine Stutter- und CPU-Fixes: NtGetNextThread statt Toolhelp-Snapshots, Hybrid-CPU Worker-Sizing und ruhigere VRAM-Kompaktierung auf 10-16 GB GPUs.',
   'wn.071.compile': 'Fehler behoben, bei dem die Shader-Kompilierungsauswahl (Schnell / Mittel / Voll) auf Mittel hängen blieb. Engine-Dateien bleiben unverändert (kein erneutes Kompilieren nötig).',
   'wn.072.gtx': 'Neues GTX (Low-End) Grafik-Preset im Launcher hinzugefügt (FSR + VRS, RT/schwere Schatten aus, saubere mittlere Texturen/Autos/Wasser, automatisch für GTX-Karten empfohlen) ohne Einfluss auf RTX-Presets oder Shader-Cache.',
+  'wn.073.precompile': 'Fehler behoben, bei dem die Shader-Vorkompilierung beim Erststart oder nach geleertem Cache komplett uebersprungen wurde; komprimierter Pipeline-Katalog (bin\\render.pipelines.zlib) nun direkt enthalten.',
+  'wn.073.banner': 'Das Compiling-pipelines-Banner oben mittig bleibt beim Laden bereits gecachter Shader von der Festplatte nicht mehr stehen.',
+  'wn.074.mods': 'Mod-Laden in VCRR Native korrigiert, sodass Mods in VCRR\\mods\\ und klassische Root-Proxys wie xinput1_4.dll / vise_core.dll wieder automatisch geladen werden.',
+  'wn.075.lastrun': 'Launcher-Anzeige fuer die letzte Sitzung (Last run) korrigiert, die bei laengeren Native-Sitzungen bei 1 Min haengen blieb.',
+  'wn.075.banner': 'Kurzes Aufblitzen von 0 / 1 im Compiling-pipelines-Banner beim Laden gecachter Shader behoben.',
+  'wn.076.gtxvram': '4 GB & GTX VRAM-Ueberarbeitung (Classic-Engine): passenderes Auto-Streaming-Budget (~1,25 GB statt 1,67 GB), funktionierende dynamische VRAM-Absenkung auf 4-6 GB GPUs, kompaktere 8 MB Textur- / 16 MB Buffer- / 32 MB Upload-Heaps und schnelleres WDDM-Trimming. Keine Aenderung auf 8 GB+ RTX/AMD/Intel GPUs oder Shader-Caches.',
+  'wn.076.gtxpreset': 'GTX (Low-End) Launcher-Preset verbessert: 4 GB GTX starten automatisch mit 720p + FSR 3.1 Performance + FSR 3.1 2x Frame Gen + 80% VRAM-Limit, 6-8 GB GTX behalten volle Texturen in 1080p + FSR 3.1 2x FG, und FSR 2x FG ist direkt im Assistenten waehlbar.',
+  'wn.076.lodreset': 'Fehler beim Preset-Wechsel behoben, bei dem manuelle tex_lod_scale_global / lod_scale / grass_lod Werte bestehen blieben und auf 4 GB Karten Low-Poly-Strassen ausloesten.',
+  'wn.076.ds4': 'DualShock 4 Controller aktivieren keine PS5 DualSense-spezifischen Adaptive-Trigger-, R2-Notch- oder 4-Kanal-USB-Haptik-Hooks mehr.'
 };

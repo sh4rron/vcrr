@@ -63,6 +63,7 @@ const HEAP: u64 = 128 << 20;
 const MOST: u64 = 32 << 20;
 const LOW_END: u64 = 10 << 30;
 pub(crate) const TINY_CARD: u64 = 7 << 30;
+pub(crate) const FOUR_GB_CARD: u64 = 5 << 30;
 const LOW_RAM: u64 = 16 << 30;
 const HEAP_RETRY_DELAY: Duration = Duration::from_secs(1);
 
@@ -100,7 +101,13 @@ fn pc_heap_override(raw: Option<&str>) -> Option<u64> {
 
 fn pc_heap_size(dedicated: u64, ram: u64, override_bytes: Option<u64>) -> u64 {
     override_bytes.unwrap_or_else(|| {
-        if low_end(dedicated) || (1..=(32 << 30)).contains(&ram) { 64 << 20 } else { HEAP }
+        if dedicated != 0 && dedicated < FOUR_GB_CARD {
+            32 << 20
+        } else if low_end(dedicated) || (1..=(32 << 30)).contains(&ram) {
+            64 << 20
+        } else {
+            HEAP
+        }
     })
 }
 
@@ -134,9 +141,11 @@ fn card_heap_size(kind: Kind, dedicated: u64) -> u64 {
             _ => unreachable!("PC heaps handled above"),
         };
     }
-    // Under 10 GB: keep transient/tile heaps compact, and on 8 GB cards give CardSlabs 4 MiB
+    // Under 10 GB: keep transient/tile heaps compact. On 4 GB cards (< 5 GiB) halve Kind::Card
+    // to 16 MiB to minimize slack inside the ~3.2 GB WDDM budget; on 8 GB cards give CardSlabs 4 MiB
     // so RT slab churn does not call CreateHeap/DestroyHeap hundreds of times per minute.
     match kind {
+        Kind::Card if dedicated < FOUR_GB_CARD => 16 << 20,
         Kind::Card => 32 << 20,
         Kind::CardTiles => 8 << 20,
         Kind::CardSlabs if dedicated >= TINY_CARD => 4 << 20,
@@ -1214,6 +1223,14 @@ mod lifetime_heap_tests {
         }
         assert_eq!(Kind::CardSlabs.spares(tiny), 0);
         assert_eq!(Kind::CardSlabs.spares(small), 1);
+        // 4 GB tier (< 5 GiB): compact 16 MiB Card heaps & 32 MiB PC heaps; 6/8 GB unchanged.
+        let four_gb = 4 << 30;
+        assert_eq!(card_heap_size(Kind::Card, four_gb), 16 << 20);
+        assert_eq!(card_heap_size(Kind::CardTiles, four_gb), 8 << 20);
+        assert_eq!(card_heap_size(Kind::CardSlabs, four_gb), 2 << 20);
+        assert_eq!(pc_heap_size(four_gb, 16 << 30, None), 32 << 20);
+        assert_eq!(pc_heap_size(6 << 30, 16 << 30, None), 64 << 20);
+        assert_eq!(pc_heap_size(8 << 30, 16 << 30, None), 64 << 20);
     }
 
     #[test]

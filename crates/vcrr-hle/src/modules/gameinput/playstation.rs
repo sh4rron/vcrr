@@ -166,10 +166,15 @@ pub(super) fn env_flag(name: &str) -> bool {
     parse_flag(std::env::var(name).ok().as_deref())
 }
 
-/// Whether a PlayStation pad is currently connected (initialized from
-/// [`present`] at startup and updated dynamically by the HID scan/reader
-/// threads when pads connect or disconnect after launch).
+/// Whether any PlayStation pad (DualShock 4 or DualSense) is currently connected
+/// (initialized from [`present`] at startup and updated dynamically by the HID
+/// scan/reader threads when pads connect or disconnect after launch).
 static CONNECTED_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a PS5 DualSense (or DualSense Edge) pad is currently connected.
+/// PS5-only hooks (R2 adaptive-trigger vehicle notch, PS5 rumble curve, and
+/// 4-channel USB haptics audio endpoint) stay inactive on DualShock 4 pads.
+static CONNECTED_DUALSENSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Set when the process is exiting so every open pad sends a trigger release
 /// (`0x05`) and motor stop `(0, 0)` before termination.
@@ -219,8 +224,18 @@ pub(super) fn enabled() -> bool {
 }
 
 #[cfg(windows)]
+fn dualsense_hooks_active() -> bool {
+    use std::sync::atomic::Ordering;
+    match trigger_setting() {
+        TriggerSetting::Off => false,
+        TriggerSetting::ForceOn | TriggerSetting::Test | TriggerSetting::Demo => true,
+        TriggerSetting::Auto => mode() != Mode::Off && CONNECTED_DUALSENSE.load(Ordering::Acquire),
+    }
+}
+
+#[cfg(windows)]
 fn sync_active_hooks() {
-    let active = enabled();
+    let active = dualsense_hooks_active();
     vcrr_loader::vehicle_notch::set_active(active);
     vcrr_loader::ps5_rumble::set_active(active);
 }
@@ -568,11 +583,12 @@ pub(super) fn install_hook() {
         return;
     }
     CONNECTED_NOW.store(present(), Ordering::Release);
+    CONNECTED_DUALSENSE.store(dualsense_present(), Ordering::Release);
     if !hooks_enabled() {
         tracing::debug!("adaptive triggers: disabled (VCRR_DS_TRIGGERS=0 or VCRR_DUALSENSE=0)");
         return;
     }
-    let active = enabled();
+    let active = dualsense_hooks_active();
     let Some(base) = crate::runtime::main_image() else {
         return;
     };
@@ -1114,6 +1130,14 @@ pub(super) fn present() -> bool {
     mode() != Mode::Off && hid_paths().iter().any(|path| in_path(&String::from_utf16_lossy(path)).is_some())
 }
 
+#[cfg(windows)]
+fn dualsense_present() -> bool {
+    mode() != Mode::Off
+        && hid_paths()
+            .iter()
+            .any(|path| in_path(&String::from_utf16_lossy(path)) == Some(Sony::DualSense))
+}
+
 /// The PlayStation pad a HID device path names by its vendor and product
 /// id: `vid_054c&pid_0ce6` on USB, `vid&0002054c_pid&0ce6` on Bluetooth.
 pub(super) fn in_path(path: &str) -> Option<Sony> {
@@ -1194,10 +1218,10 @@ mod host {
     use windows_sys::Win32::System::Threading::CreateEventW;
 
     use super::{
-        AudioPath, CONNECTED_NOW, DONGLE, PadState, RELEASING, SONY, Sony, Triggers, audio_path,
-        clear_effects, dongle_empty, effect_off, enabled, headphones_in, lightbar, mac, parse,
-        release_report, resolve_trigger_transition, rumble_report_with_lightbar, serial_mac,
-        sync_active_hooks, triggers, with_audio_path,
+        AudioPath, CONNECTED_DUALSENSE, CONNECTED_NOW, DONGLE, PadState, RELEASING, SONY, Sony,
+        Triggers, audio_path, clear_effects, dongle_empty, dualsense_hooks_active, effect_off,
+        enabled, headphones_in, lightbar, mac, parse, release_report, resolve_trigger_transition,
+        rumble_report_with_lightbar, serial_mac, sync_active_hooks, triggers, with_audio_path,
     };
 
     /// How often to look for newly connected pads.
@@ -1216,6 +1240,8 @@ mod host {
     struct Pad {
         /// This connection's: a pad that reconnects gets a new one.
         id: u64,
+        /// DualShock 4 vs DualSense (gates PS5-only trigger/haptics hooks).
+        kind: Sony,
         /// The open HID handle (`HANDLE` as `usize`); valid while listed in [`PADS`].
         handle: usize,
         path: Vec<u16>,
@@ -1283,6 +1309,7 @@ mod host {
     pub(in super::super) fn stop_rumble() -> bool {
         RELEASING.store(true, Ordering::Release);
         CONNECTED_NOW.store(false, Ordering::Release);
+        CONNECTED_DUALSENSE.store(false, Ordering::Release);
         sync_active_hooks();
         clear_effects();
         let deadline = Instant::now() + Duration::from_millis(250);
@@ -1321,19 +1348,21 @@ mod host {
     /// waiting [`stop_rumble`] call, and deactivates PS5-only hooks when no
     /// PlayStation pad remains connected.
     pub(super) fn on_pad_disconnected(id: u64) {
-        let any_open = {
+        let (any_open, any_ds) = {
             let mut pads = lock();
             pads.retain(|pad| pad.id != id);
             let any = !pads.is_empty();
+            let ds = pads.iter().any(|pad| pad.kind == Sony::DualSense);
             CONNECTED_NOW.store(any, Ordering::Release);
+            CONNECTED_DUALSENSE.store(ds, Ordering::Release);
             RELEASED.notify_all();
-            any
+            (any, ds)
         };
-        if !any_open {
+        if !any_ds {
             sync_active_hooks();
-            if !enabled() {
-                clear_effects();
-            }
+        }
+        if !any_open && !enabled() {
+            clear_effects();
         }
     }
 
@@ -1341,6 +1370,7 @@ mod host {
     pub(super) fn insert_test_pad(id: u64, releasing: bool) {
         lock().push(Pad {
             id,
+            kind: Sony::DualSense,
             handle: 0,
             path: Vec::new(),
             mac: None,
@@ -1349,6 +1379,7 @@ mod host {
             releasing,
         });
         CONNECTED_NOW.store(true, Ordering::Release);
+        CONNECTED_DUALSENSE.store(true, Ordering::Release);
         sync_active_hooks();
     }
 
@@ -1535,6 +1566,7 @@ mod host {
                         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
                         pads.push(Pad {
                             id,
+                            kind: pad,
                             handle: raw,
                             path: path.clone(),
                             mac,
@@ -1562,11 +1594,18 @@ mod host {
             };
             tracing::info!(path = %lower, pad = name, bluetooth, "PlayStation pad connected");
             let was_connected = CONNECTED_NOW.swap(true, Ordering::AcqRel);
-            sync_active_hooks();
-            super::super::haptics::on_playstation_connected();
-            if !was_connected && enabled() {
+            if pad == Sony::DualSense {
+                let was_ds = CONNECTED_DUALSENSE.swap(true, Ordering::AcqRel);
+                sync_active_hooks();
+                super::super::haptics::on_playstation_connected();
+                if !was_ds && dualsense_hooks_active() {
+                    tracing::info!(
+                        "PlayStation pad active: DualSense adaptive triggers, light bar, R2 notch, and PS5 rumble curve enabled"
+                    );
+                }
+            } else if !was_connected {
                 tracing::info!(
-                    "PlayStation pad active: DualSense adaptive triggers, light bar, R2 notch, and PS5 rumble curve enabled"
+                    "PlayStation pad active: DualShock 4 native HID input, rumble, and light bar enabled (DualSense-only R2 notch/haptics kept inactive)"
                 );
             }
             if let Err(error) = std::thread::Builder::new()
@@ -1580,10 +1619,14 @@ mod host {
             }
         }
         // If a paired-but-asleep Bluetooth pad was listed at startup without
-        // answering, keep `CONNECTED_NOW` synced to actually open pads so Xbox
-        // controllers keep their stock rumble curve while no PS pad is awake.
-        let any_open = !lock().is_empty();
-        if CONNECTED_NOW.swap(any_open, Ordering::AcqRel) != any_open {
+        // answering, keep `CONNECTED_NOW` / `CONNECTED_DUALSENSE` synced to
+        // actually open pads so Xbox and DualShock 4 pads do not activate PS5-only hooks.
+        let (any_open, any_ds) = {
+            let pads = lock();
+            (!pads.is_empty(), pads.iter().any(|p| p.kind == Sony::DualSense))
+        };
+        CONNECTED_NOW.store(any_open, Ordering::Release);
+        if CONNECTED_DUALSENSE.swap(any_ds, Ordering::AcqRel) != any_ds {
             sync_active_hooks();
         }
     }
@@ -2586,6 +2629,7 @@ mod tests {
             fn drop(&mut self) {
                 RELEASING.store(false, Ordering::Release);
                 CONNECTED_NOW.store(false, Ordering::Release);
+                CONNECTED_DUALSENSE.store(false, Ordering::Release);
                 sync_active_hooks();
                 clear_effects();
                 super::super::haptics::reset_for_test();

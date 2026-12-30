@@ -743,4 +743,8 @@ STRINGS.en = {
   'wn.074.mods': 'Fixed VCRR Native mod loading so mods in VCRR\\mods\\ (and classic root proxies like xinput1_4.dll / vise_core.dll in VCRR\\) load automatically again, matching Classic engine layout. No shader recompile is needed.',
   'wn.075.lastrun': 'Fixed the Launcher Home "Last run" timer getting stuck at 1 min on Native sessions longer than a minute.',
   'wn.075.banner': 'Fixed the top-center Compiling pipelines banner briefly flashing "0 / 1" when loading an already-precompiled shader from disk cache.',
+  'wn.076.gtxvram': '4 GB & GTX VRAM overhaul (Classic engine): tighter auto streaming budget (~1.25 GB instead of 1.67 GB), working dynamic over-budget step-down on 4-6 GB GPUs, compact 8 MB texture / 16 MB buffer / 32 MB upload heaps, and faster WDDM spill trimming to stop PCIe paging stalls. Zero change on 8 GB+ RTX/AMD/Intel GPUs or shader caches.',
+  'wn.076.gtxpreset': 'Upgraded the GTX (Low-End) Launcher preset & setup: 4 GB GTX cards now auto-configure 720p + FSR 3.1 Performance + FSR 3.1 2x Frame Gen + 80% VRAM limit, 6-8 GB GTX cards keep full textures at 1080p + FSR 3.1 2x FG, and FSR 2x FG is selectable directly in the Wizard.',
+  'wn.076.lodreset': 'Fixed preset switching leaving manual tex_lod_scale_global / lod_scale / grass_lod overrides behind (which could blow out 4 GB VRAM and cause low-poly streets and pop-in).',
+  'wn.076.ds4': 'Fixed DualShock 4 controllers erroneously enabling PS5 DualSense-only adaptive trigger / R2 vehicle notch / 4-channel USB haptics hooks.',
 };

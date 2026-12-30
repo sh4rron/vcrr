@@ -496,4 +496,13 @@ STRINGS['zh-CN'] = {
   'wn.070.classic': 'Classic 引擎卡顿与 CPU 优化：用 NtGetNextThread 替代 Toolhelp 快照，为大小核 CPU 优化渲染线程数，并降低 10-16 GB 显卡显存整理开销。',
   'wn.071.compile': '修复首页着色器编译模式（快速 / 中等 / 完整）无法切换、始终停留在中等的问题。引擎文件未改动，无需重新编译着色器。',
   'wn.072.gtx': '在启动器新增 GTX (Low-End) 专属画质预设（启用 FSR + VRS，关闭光追与重度阴影，保留中等贴图/车辆/水面，GTX 显卡自动推荐），不影响 RTX 预设或着色器缓存。',
+  'wn.073.precompile': '修复全新安装或清理缓存后着色器预编译被直接跳过的问题，并内置压缩后的完整管线目录 (bin\\render.pipelines.zlib)。',
+  'wn.073.banner': '修复从磁盘缓存加载已编译着色器时顶部 Compiling pipelines 横幅一直停留的问题。',
+  'wn.074.mods': '修复 VCRR Native 的模组加载，使 VCRR\\mods\\ 与根目录代理 (xinput1_4.dll / vise_core.dll) 再次自动生效。',
+  'wn.075.lastrun': '修复 Native 模式游玩超过 1 分钟后启动器首页 Last run 时长始终卡在 1 分钟的问题。',
+  'wn.075.banner': '修复从磁盘缓存加载着色器时 Compiling pipelines 横幅短暂闪现 0 / 1 的问题。',
+  'wn.076.gtxvram': '4 GB 与 GTX 显存全面优化 (Classic 引擎)：更合理的自动流式预算 (~1.25 GB 替代 1.67 GB)、修复 4-6 GB 显卡超预算动态降级、8 MB 贴图 / 16 MB 缓冲 / 32 MB 上传堆以及更快的 WDDM 清理，大幅减少 PCIe 换页卡顿。不影响 8 GB+ RTX/AMD/Intel 显卡或着色器缓存。',
+  'wn.076.gtxpreset': '升级启动器 GTX (Low-End) 预设：4 GB GTX 自动配置 720p + FSR 3.1 性能 + FSR 3.1 2x 帧生成 + 80% 显存上限，6-8 GB GTX 在 1080p 下保留完整贴图与 FSR 3.1 2x FG，并在首次向导中可直接开启 FSR 2x FG。',
+  'wn.076.lodreset': '修复切换预设时残留手动 tex_lod_scale_global / lod_scale / grass_lod 导致 4 GB 显存爆满和低模道路的问题。',
+  'wn.076.ds4': '修复 DualShock 4 手柄误启用 PS5 DualSense 专属自适应扳机 / R2 车辆阻尼 / 4 声道 USB 触觉反馈钩子的问题。'
 };

@@ -82,11 +82,13 @@ unsafe extern "C" {
 pub(crate) const BLOCK: u64 = 64 << 20;
 pub(crate) const SMALL_CARD_BLOCK: u64 = 32 << 20;
 pub(crate) const TINY_CARD_BLOCK: u64 = 16 << 20;
+pub(crate) const FOUR_GB_CARD_BLOCK: u64 = 8 << 20;
 const SMALL_CARD: u64 = 10 << 30;
 
 pub(crate) fn block_for(dedicated: u64) -> u64 {
     match dedicated {
         0 => BLOCK,
+        d if d < crate::heaps::FOUR_GB_CARD => FOUR_GB_CARD_BLOCK,
         d if d < crate::heaps::TINY_CARD => TINY_CARD_BLOCK,
         d if d < SMALL_CARD => SMALL_CARD_BLOCK,
         _ => BLOCK,
@@ -520,10 +522,14 @@ mod compaction_tests {
         assert_eq!(block_for(7 << 30), SMALL_CARD_BLOCK);
         assert_eq!(block_for((7 << 30) - 1), TINY_CARD_BLOCK);
         assert_eq!(block_for(6 << 30), TINY_CARD_BLOCK);
-        assert_eq!(block_for(1), TINY_CARD_BLOCK);
-        assert_eq!((BLOCK, SMALL_CARD_BLOCK, TINY_CARD_BLOCK), (64 << 20, 32 << 20, 16 << 20));
+        assert_eq!(block_for(5 << 30), TINY_CARD_BLOCK);
+        assert_eq!(block_for((5 << 30) - 1), FOUR_GB_CARD_BLOCK);
+        assert_eq!(block_for(4 << 30), FOUR_GB_CARD_BLOCK);
+        assert_eq!(block_for(1), FOUR_GB_CARD_BLOCK);
+        assert_eq!((BLOCK, SMALL_CARD_BLOCK, TINY_CARD_BLOCK, FOUR_GB_CARD_BLOCK), (64 << 20, 32 << 20, 16 << 20, 8 << 20));
         assert_eq!(SMALL_CARD_BLOCK % (64 << 10), 0);
         assert_eq!(TINY_CARD_BLOCK % (64 << 10), 0);
+        assert_eq!(FOUR_GB_CARD_BLOCK % (64 << 10), 0);
     }
 }
 

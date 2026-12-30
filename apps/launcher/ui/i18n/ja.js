@@ -505,4 +505,13 @@ STRINGS.ja = {
   'wn.070.classic': 'Classic エンジンのスタッター・CPU 改善: Toolhelp を NtGetNextThread へ置換、ハイブリッド CPU 向けスレッド数最適化、10-16 GB GPU の VRAM 整理を最適化。',
   'wn.071.compile': 'ホーム画面のシェーダーコンパイル切替（高速 / 標準 / 完全）が標準のまま固定される不具合を修正しました。エンジン本体は変更なしのため再コンパイルは不要です。',
   'wn.072.gtx': 'ランチャーに GTX (Low-End) プリセットを追加しました（FSR + VRS、RT と重い影オフ、テクスチャ・車・水は中品質、GTX カードで自動推奨）。RTX プリセットやシェーダーキャッシュへの影響はありません。',
+  'wn.073.precompile': '新規インストール時やキャッシュ削除後にシェーダーの事前コンパイルがスキップされる問題を修正し、圧縮済みパイプラインカタログ (bin\\render.pipelines.zlib) を同梱しました。',
+  'wn.073.banner': 'ディスクキャッシュ読み込み中に画面上部の Compiling pipelines バナーが残る問題を修正しました。',
+  'wn.074.mods': 'VCRR Native で VCRR\\mods\\ およびルートプロキシ (xinput1_4.dll / vise_core.dll) が再び自動読み込みされるように修正しました。',
+  'wn.075.lastrun': 'Native モードで1分以上プレイした後にホームの Last run が 1 min で固定される問題を修正しました。',
+  'wn.075.banner': 'キャッシュ済みシェーダー読み込み時に Compiling pipelines バナーが一瞬 0 / 1 と表示される問題を修正しました。',
+  'wn.076.gtxvram': '4 GB / GTX 向け VRAM 全面最適化 (Classic エンジン): 自動ストリーミング予算を最適化 (~1.25 GB)、4-6 GB GPU での動的 VRAM 抑制を修正、8 MB テクスチャ / 16 MB バッファ / 32 MB アップロードヒープ化、高速 WDDM トリミングを追加。8 GB 以上の RTX/AMD/Intel やキャッシュへの影響はありません。',
+  'wn.076.gtxpreset': 'GTX (Low-End) ランチャープリセットを強化: 4 GB GTX は 720p + FSR 3.1 Performance + FSR 3.1 2x FG + VRAM 80% 制限を自動設定、6-8 GB GTX は 1080p でフルテクスチャ + FSR 3.1 2x FG を維持し、ウィザードでも FSR 2x FG を選択可能になりました。',
+  'wn.076.lodreset': 'プリセット切替時に手動の tex_lod_scale_global / lod_scale / grass_lod が残り、4 GB GPU で低ポリゴン道路を引き起こす問題を修正しました。',
+  'wn.076.ds4': 'DualShock 4 接続時に PS5 DualSense 専用の適応トリガー / R2 ノッチ / 4ch USB ハプティクスフックが誤作動しないように修正しました。'
 };

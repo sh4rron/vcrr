@@ -62,18 +62,19 @@ pub fn all(seen: &Seen) -> Vec<Check> {
         out.push(check("options", "bad", options.to_vec(), "options"));
     }
     // The libraries beside vcrr.exe: without DLSS's an RTX card falls back to the title's own
-    // upscaler without saying so in the game.
+    // upscaler without saying so in the game. GTX (non-RTX NVIDIA) cards use FSR 3.1 instead.
     let missing = |name| libs.get(name).is_none_or(|s| !s.found());
-    out.push(match (missing("dlss"), hw.nvidia) {
+    let needs_dlss = hw.nvidia && !hw.is_gtx();
+    out.push(match (missing("dlss"), needs_dlss) {
         (false, _) => check("dlss", "ok", vec![], ""),
         (true, true) => check("dlss", "bad", vec![], "libs"),
         (true, false) => check("dlss", "warn", vec![], "libs"),
     });
-    if hw.nvidia {
+    if needs_dlss {
         // Streamline carries DLSS frame generation (RTX 40 and 50) and Reflex.
         out.push(if missing("streamline") { check("streamline", "warn", vec![], "libs") } else { check("streamline", "ok", vec![], "") });
     }
-    out.push(match (missing("fsr"), hw.nvidia) {
+    out.push(match (missing("fsr"), needs_dlss) {
         (false, _) => check("fsr", "ok", vec![], ""),
         (true, false) => check("fsr", "bad", vec![], "libs"),
         (true, true) => check("fsr", "warn", vec![], "libs"),
@@ -168,6 +169,7 @@ mod tests {
             gpu: "NVIDIA GeForce RTX 4060 Laptop GPU".into(),
             vram_gb: 8.0,
             nvidia: true,
+            gtx: false,
             framegen: true,
             native_ready: true,
             driver: "596.21".into(),
@@ -311,5 +313,15 @@ mod tests {
         let find = |id| checks.iter().find(|c| c.id == id).map(|c| c.level);
         assert_eq!((find("fsr"), find("dlss"), find("streamline"), find("heap")), (Some("bad"), Some("warn"), None, None));
         assert_eq!(find("dgpu"), Some("ok"));
+    }
+
+    #[test]
+    fn fsr_matters_on_gtx_cards() {
+        let hw = Hardware { gpu: "NVIDIA GeForce GTX 1650".into(), nvidia: true, gtx: true, framegen: false, vram_gb: 3.9, ..rig() };
+        let l = libs(&["fsr", "dlss"]);
+        let power = Power::default();
+        let checks = all(&Seen { vcrr_found: true, game: None, libs: &l, heap: &Heap::Set, hw: &hw, drive: None, power: &power, last_adapter: Some("NVIDIA GeForce GTX 1650"), options: &[], xess_chosen: false });
+        let find = |id| checks.iter().find(|c| c.id == id).map(|c| c.level);
+        assert_eq!((find("fsr"), find("dlss"), find("streamline")), (Some("bad"), Some("warn"), None));
     }
 }

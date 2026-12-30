@@ -10,6 +10,8 @@ pub struct Hardware {
     pub gpu: String,
     pub vram_gb: f64,
     pub nvidia: bool,
+    /// Non-RTX NVIDIA card (GTX 16-series, 10-series, etc.): uses AMD FSR 3.1 instead of DLSS.
+    pub gtx: bool,
     /// An RTX 40 or later: DLSS frame generation.
     pub framegen: bool,
     /// Modern GPU suitable for VCRR Native engine by default (RTX 20+ or non-NVIDIA 6 GB+ VRAM).
@@ -27,6 +29,13 @@ pub struct Hardware {
     pub laptop: bool,
     /// The main display's mode, in pixels.
     pub display: Option<(u32, u32)>,
+}
+
+impl Hardware {
+    /// Non-RTX NVIDIA card (GTX 1650/1660/10-series): no Tensor/RT cores, so FSR 3.1 + Classic engine fit best.
+    pub fn is_gtx(&self) -> bool {
+        self.gtx || (self.nvidia && rtx_generation(&self.gpu).is_none() && !self.gpu.is_empty())
+    }
 }
 
 /// `PagingFiles` (Session Manager\Memory Management): "?:\pagefile.sys" or a size of "0 0" means
@@ -101,6 +110,7 @@ pub fn detect() -> Hardware {
                 hw.gpu = String::from_utf16_lossy(&desc.Description[..len]).trim().to_string();
                 hw.vram_gb = vram as f64 / (1u64 << 30) as f64;
                 hw.nvidia = desc.VendorId == 0x10de;
+                hw.gtx = hw.nvidia && rtx_generation(&hw.gpu).is_none() && !hw.gpu.is_empty();
                 hw.framegen = hw.nvidia && rtx_generation(&hw.gpu).is_some_and(|g| g >= 4);
                 hw.native_ready = (hw.nvidia && rtx_generation(&hw.gpu).is_some_and(|g| g >= 2) && hw.vram_gb >= 5.5)
                     || (!hw.nvidia && hw.vram_gb >= 6.0);

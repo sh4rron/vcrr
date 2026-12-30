@@ -292,6 +292,7 @@ const SPILL_GUARD_MIN_DEDICATED: u64 = 3 << 30;
 const SPILL_GUARD_MAX_DEDICATED: u64 = crate::heaps::LARGE_CARD_VRAM;
 const SPILL_SUSTAINED_LOOKS: u32 = 6;
 const SPILL_TRIM_COOLDOWN_LOOKS: u32 = 18;
+const SPILL_TRIM_COOLDOWN_FOUR_GB: u32 = 8;
 const SPILL_CARD_POOL_KEEP_EMPTY: usize = 1;
 
 #[inline]
@@ -334,7 +335,11 @@ impl WddmSpillGuard {
                 }
                 let trim = self.cooldown == 0;
                 if trim {
-                    self.cooldown = SPILL_TRIM_COOLDOWN_LOOKS;
+                    self.cooldown = if dedicated < crate::heaps::FOUR_GB_CARD {
+                        SPILL_TRIM_COOLDOWN_FOUR_GB
+                    } else {
+                        SPILL_TRIM_COOLDOWN_LOOKS
+                    };
                 } else {
                     self.cooldown -= 1;
                 }
@@ -512,7 +517,7 @@ pub(crate) const SPARE_LEAST: u64 = 2 * crate::texheap::BLOCK;
 /// `kept` empty heaps leaves under the target, bounded by `block` (one block
 /// when already past target, two blocks otherwise) and [`SPARE_MOST`].
 pub(crate) fn spare_bytes_for(figures: Option<Figures>, kept: u64, block: u64) -> u64 {
-    let block = block.max(crate::texheap::TINY_CARD_BLOCK);
+    let block = block.max(crate::texheap::FOUR_GB_CARD_BLOCK);
     let tight = figures.is_some_and(|f| f.used > f.target());
     let least = if tight { block } else { 2 * block };
     let room = figures.map_or(0, |f| {
@@ -1023,6 +1028,7 @@ mod share_tests {
         assert_eq!(spare_bytes_for(Some(calm), 0, block_8g), 2 * block_8g);
         assert_eq!(spare_bytes_for(Some(tight), 0, block_8g), block_8g);
         assert_eq!(spare_bytes_for(Some(tight), 0, crate::texheap::TINY_CARD_BLOCK), crate::texheap::TINY_CARD_BLOCK);
+        assert_eq!(spare_bytes_for(Some(tight), 0, crate::texheap::FOUR_GB_CARD_BLOCK), crate::texheap::FOUR_GB_CARD_BLOCK);
     }
 
     #[test]

@@ -346,7 +346,8 @@ impl App {
         {
             return false;
         }
-        lines.push(("texture_detail", presets::texture_detail(&s.preset, s.safer)));
+        lines.push(("texture_detail", presets::texture_detail_for(&s.preset, s.safer, self.hw.vram_gb)));
+        lines.push(("vram_limit", presets::vram_limit(&s.preset, self.hw.vram_gb)));
         if let Some(&(_, up)) = lines.iter().find(|&&(k, _)| k == "upscaler") {
             if up.eq_ignore_ascii_case("dlss-rr") {
                 lines.push(("ray_reconstruction", "force on"));
@@ -615,7 +616,11 @@ struct Screen {
 fn screen(app: State<'_, Arc<App>>) -> Screen {
     let display = hw::display();
     let recommended = presets::recommended_for_gpu(display, &app.hw);
-    Screen { display, sizes: presets::sizes(display, recommended.resolution), recommended }
+    let mut sizes = presets::sizes(display, recommended.resolution);
+    if app.hw.is_gtx() && !sizes.contains(&"1280x720") {
+        sizes.insert(0, "1280x720");
+    }
+    Screen { display, sizes, recommended }
 }
 
 #[tauri::command]
@@ -832,7 +837,7 @@ fn set_console(app: State<'_, Arc<App>>, console: String) -> Res<Settings> {
 fn set_safer(app: State<'_, Arc<App>>, on: bool) -> Res<Settings> {
     let mut s = app.settings();
     s.safer = on;
-    let detail = presets::texture_detail(&s.preset, on);
+    let detail = presets::texture_detail_for(&s.preset, on, app.hw.vram_gb);
     app.store(s)?;
     if let Some(ini) = app.title_ini() {
         title::set(&ini, "picture", &[("texture_detail", detail)]).map_err(err)?;
@@ -1663,7 +1668,7 @@ async fn play(handle: AppHandle, app: State<'_, Arc<App>>, force: Option<Vec<Str
         if !skip("prepare") && !gate.prepared().ready() {
             return Some("not_prepared");
         }
-        if !skip("libs") && gate.hw.nvidia && gate.libs().get("dlss").is_some_and(|s| !s.found()) {
+        if !skip("libs") && gate.hw.nvidia && !gate.hw.is_gtx() && gate.libs().get("dlss").is_some_and(|s| !s.found()) {
             return Some("no-dlss");
         }
         if !skip("heap") && gate.hw.nvidia && gate.heap() == heap::Heap::Needed {

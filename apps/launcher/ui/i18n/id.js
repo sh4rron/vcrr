@@ -724,4 +724,8 @@ STRINGS.id = {
   'wn.074.mods': 'Memperbaiki pemuatan mod di VCRR Native agar folder VCRR\\mods\\ (dan proxy root seperti xinput1_4.dll / vise_core.dll di VCRR\\) kembali terdeteksi otomatis seperti versi Classic. Tidak perlu compile shader ulang.',
   'wn.075.lastrun': 'Memperbaiki durasi "Last run" di Beranda Launcher yang sebelumnya mentok di 1 menit saat main mode Native lebih lama.',
   'wn.075.banner': 'Memperbaiki banner Compiling pipelines di atas layar yang sempat muncul "0 / 1" saat memuat shader yang sudah ter-cache dari disk.',
+  'wn.076.gtxvram': 'Optimalisasi besar VRAM 4 GB & GTX (engine Classic): batas auto streaming lebih pas (~1,25 GB dari sebelumnya 1,67 GB), perbaikan bug step-down VRAM otomatis di GPU 4-6 GB, heap tekstur 8 MB / buffer 16 MB / upload 32 MB lebih hemat, dan pemangkasan WDDM lebih cepat untuk hilangkan stutter PCIe. Tidak mengubah performa, grafis, atau cache shader di GPU 8 GB+ RTX/AMD/Intel.',
+  'wn.076.gtxpreset': 'Peningkatan preset GTX (Low-End) di Launcher: GPU GTX 4 GB otomatis disetel ke 720p + FSR 3.1 Performance + FSR 3.1 2x Frame Gen + batas VRAM 80%, GTX 6-8 GB tetap memakai tekstur penuh di 1080p + FSR 3.1 2x FG, dan FSR 2x FG kini bisa langsung dipilih di Wizard.',
+  'wn.076.lodreset': 'Memperbaiki ganti preset yang sebelumnya menyisakan nilai manual tex_lod_scale_global / lod_scale / grass_lod (penyebab VRAM 4 GB jebol dan jalanan jadi low-poly).',
+  'wn.076.ds4': 'Memperbaiki kontroler DualShock 4 yang sebelumnya ikut mengaktifkan hook khusus PS5 DualSense (adaptive trigger / notch R2 / haptics USB 4-channel).',
 };

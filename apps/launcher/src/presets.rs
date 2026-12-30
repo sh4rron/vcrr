@@ -151,6 +151,10 @@ pub const PRESET_RESETS: &[(&str, &str)] = &[
     ("alpha_transmission", "default"),
     ("volumetrics_lighting_quality", "default"),
     ("decoration_resolution_shift", "default"),
+    ("tex_lod_scale_global", "default"),
+    ("lod_scale", "default"),
+    ("grass_lod", "default"),
+    ("graphics_quality_preset", "default"),
 ];
 
 /// [`graphics_lines`] and [`PRESET_RESETS`]: every `[untested]` line a picked preset writes.
@@ -241,11 +245,17 @@ pub fn recommended(display: Option<(u32, u32)>, vram_gb: f64, card_has_framegen:
 }
 
 /// Hardware-aware recommendation: non-RTX NVIDIA cards (GTX 1650 / 1660 / 10-series) get the
-/// `gtx` preset automatically at 1080p/1200p with FSR Performance.
+/// `gtx` preset automatically with FSR 3.1 Performance + FSR 3.1 2x Frame Generation.
+/// 4 GB GTX cards start at 720p so they stay inside DXGI's ~3.2 GB VRAM budget without WDDM paging;
+/// 6-8 GB GTX cards start at 1080p/1200p.
 pub fn recommended_for_gpu(display: Option<(u32, u32)>, hw: &crate::hw::Hardware) -> Pick {
-    if hw.nvidia && crate::hw::rtx_generation(&hw.gpu).is_none() && !hw.gpu.is_empty() {
-        let fit = display.and_then(|d| nearest(d, (1920, 1200))).unwrap_or("1920x1080");
-        return Pick { preset: "gtx", resolution: fit, mode: "performance", framegen: false };
+    if hw.is_gtx() {
+        let resolution = if hw.vram_gb > 0.0 && hw.vram_gb < 5.4 {
+            "1280x720"
+        } else {
+            display.and_then(|d| nearest(d, (1920, 1200))).unwrap_or("1920x1080")
+        };
+        return Pick { preset: "gtx", resolution, mode: "performance", framegen: true };
     }
     recommended(display, hw.vram_gb, hw.framegen)
 }
@@ -286,10 +296,9 @@ pub fn title_lines(p: &Preset, nvidia: bool, vram_gb: f64, card_has_framegen: bo
     let mut lines = vec![("upscaler", upscaler)];
     lines.extend(mode.map(|m| ("upscaler_mode", m)));
     if let Some(on) = framegen {
-        let on = on && card_has_framegen;
         lines.push(("frame_generation", if on { "2x" } else { "off" }));
         if on {
-            lines.push(("frame_generator", if nvidia { "dlss" } else { "fsr" }));
+            lines.push(("frame_generator", if nvidia && card_has_framegen { "dlss" } else { "fsr" }));
         }
     }
     lines
@@ -299,10 +308,29 @@ pub fn title_lines(p: &Preset, nvidia: bool, vram_gb: f64, card_has_framegen: bo
 /// (`texture_detail`, an option of the F10 menu).
 pub const SAFER_TEXTURES: &str = "1 level down";
 
-/// The `texture_detail` line: a level coarser with Crash Guard's safer settings and with the Low
-/// preset, else the title's own.
+/// The `texture_detail` line: a level coarser with Crash Guard's safer settings, Low, and 4 GB
+/// GTX cards; 6 GB+ GTX and higher presets keep the title's own texture detail.
+pub fn texture_detail_for(preset: &str, safer: bool, vram_gb: f64) -> &'static str {
+    if safer || by_id(preset).is_some_and(|p| p.id == "low" || (p.id == "gtx" && (vram_gb <= 0.0 || vram_gb < 5.4))) {
+        SAFER_TEXTURES
+    } else {
+        "default"
+    }
+}
+
+/// The `texture_detail` line without VRAM context (treats `gtx` conservatively as 4 GB).
 pub fn texture_detail(preset: &str, safer: bool) -> &'static str {
-    if safer || by_id(preset).is_some_and(|p| matches!(p.id, "low" | "gtx")) { SAFER_TEXTURES } else { "default" }
+    texture_detail_for(preset, safer, 0.0)
+}
+
+/// The `vram_limit` line for a preset: caps 4 GB GTX cards to `80%` so they stay below Windows'
+/// ~3.2 GB WDDM spill cliff; 6 GB+ cards and all RTX presets keep `off`.
+pub fn vram_limit(preset: &str, vram_gb: f64) -> &'static str {
+    if by_id(preset).is_some_and(|p| p.id == "gtx") && vram_gb > 0.0 && vram_gb < 5.4 {
+        "80%"
+    } else {
+        "off"
+    }
 }
 
 #[cfg(test)]
@@ -416,10 +444,23 @@ mod tests {
     #[test]
     fn a_mode_and_frame_generation_are_written_only_where_picked() {
         let [gtx, _, s, _, pro] = &PRESETS;
-        assert_eq!(title_lines(gtx, true, 3.9, false, Some("performance"), None, None), [("upscaler", "fsr"), ("upscaler_mode", "performance")]);
-        assert_eq!(texture_detail("gtx", false), SAFER_TEXTURES);
-        let gtx_hw = crate::hw::Hardware { gpu: "NVIDIA GeForce GTX 1650".into(), vram_gb: 3.9, nvidia: true, ..Default::default() };
-        assert_eq!(recommended_for_gpu(FHD, &gtx_hw), pick("gtx", "1920x1080", "performance", false));
+        assert_eq!(title_lines(gtx, true, 3.9, false, Some("performance"), Some(true), None), [
+            ("upscaler", "fsr"),
+            ("upscaler_mode", "performance"),
+            ("frame_generation", "2x"),
+            ("frame_generator", "fsr"),
+        ]);
+        assert_eq!(texture_detail_for("gtx", false, 3.9), SAFER_TEXTURES);
+        assert_eq!(texture_detail_for("gtx", false, 5.9), "default");
+        assert_eq!(vram_limit("gtx", 3.9), "80%");
+        assert_eq!(vram_limit("gtx", 5.9), "off");
+        assert_eq!(vram_limit("ps5-pro", 7.8), "off");
+        let gtx_4g = crate::hw::Hardware { gpu: "NVIDIA GeForce GTX 1650".into(), vram_gb: 3.9, nvidia: true, ..Default::default() };
+        assert_eq!(recommended_for_gpu(FHD, &gtx_4g), pick("gtx", "1280x720", "performance", true));
+        let gtx_6g = crate::hw::Hardware { gpu: "NVIDIA GeForce GTX 1660 SUPER".into(), vram_gb: 5.9, nvidia: true, ..Default::default() };
+        assert_eq!(recommended_for_gpu(FHD, &gtx_6g), pick("gtx", "1920x1080", "performance", true));
+        let rtx_4060 = crate::hw::Hardware { gpu: "NVIDIA GeForce RTX 4060 Laptop GPU".into(), vram_gb: 7.8, nvidia: true, framegen: true, ..Default::default() };
+        assert_eq!(recommended_for_gpu(QHD, &rtx_4060), pick("ps5-pro", "2560x1440", "performance", true));
         assert_eq!(title_lines(s, true, 5.8, true, None, None, None), [("upscaler", "dlss")]);
         for m in MODES {
             for p in &PRESETS {
@@ -431,9 +472,9 @@ mod tests {
         assert_eq!(mode("potato"), None);
         assert_eq!(title_lines(s, true, 5.8, true, None, Some(false), None), [("upscaler", "dlss"), ("frame_generation", "off")]);
         assert_eq!(title_lines(pro, true, 7.8, true, None, Some(true), None), [("upscaler", "dlss-rr"), ("frame_generation", "2x"), ("frame_generator", "dlss")]);
-        assert_eq!(title_lines(pro, false, 7.8, true, None, Some(true), None), [("upscaler", "fsr"), ("frame_generation", "2x"), ("frame_generator", "fsr")]);
-        // Only where the card has it.
-        assert_eq!(title_lines(pro, true, 7.8, false, None, Some(true), None), [("upscaler", "dlss-rr"), ("frame_generation", "off")]);
+        assert_eq!(title_lines(pro, false, 7.8, false, None, Some(true), None), [("upscaler", "fsr"), ("frame_generation", "2x"), ("frame_generator", "fsr")]);
+        // Non-RTX-40+ NVIDIA cards (RTX 20/30, GTX) use FSR 3.1 2x frame generation instead of DLSS.
+        assert_eq!(title_lines(pro, true, 7.8, false, None, Some(true), None), [("upscaler", "dlss-rr"), ("frame_generation", "2x"), ("frame_generator", "fsr")]);
     }
 
     #[test]

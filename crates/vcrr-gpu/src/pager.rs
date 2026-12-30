@@ -309,6 +309,7 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
 }
 
 const AUTO_FLOOR: u64 = 2880 << 20;
+const FOUR_GB_AUTO_FLOOR: u64 = 1024 << 20;
 const EIGHT_GB_AUTO_CEIL: u64 = 4000 << 20;
 /// Lower startup ceiling on <=8 GiB cards when frame generation is active at >=1440p,
 /// leaving headroom for FG surfaces so the title's category budgets match the card from frame 1.
@@ -346,6 +347,10 @@ fn auto_stream_budget_for(asked: u64, process_budget: u64, physical: u64, fg_hig
         return 0;
     }
     let floor = AUTO_FLOOR.min(process_budget / 2);
+    if physical < crate::heaps::FOUR_GB_CARD {
+        let floor_4g = FOUR_GB_AUTO_FLOOR.min(process_budget / 2);
+        return ((process_budget.min(physical) * 3) / 8).max(floor_4g) & !0xFFFF;
+    }
     if physical < crate::heaps::TINY_CARD {
         return (process_budget.min(physical) / 3).max(floor) & !0xFFFF;
     }
@@ -1049,8 +1054,16 @@ fn standing_budget(now: u64, used: u64, free: u64, lowered: u64, own: u64, may_r
 }
 
 /// The least the pool's budget comes down to ([`held_down`]) from the `lowered` one.
+/// Cards with `lowered >= AUTO_FLOOR` (8 GB+) stay clamped at `AUTO_FLOOR`; 4-6 GB cards
+/// (`lowered < AUTO_FLOOR`) can step down as far as `max(lowered / 2, FOUR_GB_AUTO_FLOOR)`
+/// so `held_down` actually relieves WDDM over-budget pressure instead of stalling at `lowered`.
 fn least_budget(lowered: u64) -> u64 {
-    lowered.saturating_sub(DOWN_MOST).max(AUTO_FLOOR.min(lowered))
+    let floor = if lowered < AUTO_FLOOR {
+        (lowered / 2).max(FOUR_GB_AUTO_FLOOR.min(lowered))
+    } else {
+        AUTO_FLOOR
+    };
+    lowered.saturating_sub(DOWN_MOST).max(floor)
 }
 
 /// The pool's budget where the card's use is `past` its own by more than is let be
@@ -2388,7 +2401,9 @@ mod tests {
         assert_eq!(auto_stream_budget(2000 * MIB, 16 << 30, 16 << 30), 2000 * MIB);
         assert_eq!(auto_stream_budget(0, 8 << 30, (7 << 30) - 1), AUTO_FLOOR);
         assert_eq!(auto_stream_budget(0, 5 << 30, 6 << 30), 2560 * MIB);
-        assert_eq!(auto_stream_budget(0, 4 << 30, 4 << 30), 2 << 30);
+        // 4 GB cards (< 5 GiB): 3/8 of process budget (floor 1024 MiB) so total VRAM fits inside WDDM's ~3.2 GB cliff.
+        assert_eq!(auto_stream_budget(0, 4 << 30, 4 << 30), 1536 * MIB);
+        assert_eq!(auto_stream_budget(0, 3344 * MIB, 3935 * MIB), 1254 * MIB);
         assert_eq!(auto_stream_budget(0, (4 << 30) + 1, 6 << 30), 2 << 30);
         // A larger adapter whose process budget currently sits below the
         // gate (pressure, or a low --card-budget) is not a small card.
@@ -2909,8 +2924,11 @@ mod tests {
         assert_eq!(at(3790, 3700, 0, 64, RAISE_LOOKS), Some(3854));
         assert_eq!(at(3790, 3700, 0, 64, RAISE_LOOKS - 1), Some(3790));
         assert_eq!(at(3990, 3700, 0, 64, 100), Some(4000));
-        // A small card's budget is the least there is already.
-        assert_eq!(held_down(2560 * MIB, 2560 * MIB, 900 * MIB, 0, 2560 * MIB, 100), Some(2560 * MIB));
+        // 4-6 GB cards (lowered < AUTO_FLOOR) can step down under sustained WDDM over-budget
+        // instead of pinning at lowered, while 8 GB+ cards stay floored at AUTO_FLOOR.
+        assert_eq!(held_down(2560 * MIB, 2560 * MIB, 900 * MIB, 0, 2560 * MIB, 100), Some(1852 * MIB));
+        assert_eq!(held_down(1254 * MIB, 1254 * MIB, 400 * MIB, 0, 1254 * MIB, 100), Some(1046 * MIB));
+        assert_eq!(least_budget(1254 * MIB), FOUR_GB_AUTO_FLOOR);
         assert_eq!(least_budget(3300 * MIB), AUTO_FLOOR);
 
         let _serial = title_of_statics(4000 * MIB, 4000 * MIB);

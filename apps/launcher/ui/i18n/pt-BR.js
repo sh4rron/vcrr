@@ -531,4 +531,13 @@ STRINGS['pt-BR'] = {
   'wn.070.classic': 'Correcoes de stutter e CPU no Classic: NtGetNextThread substitui snapshots Toolhelp, workers ajustados para CPUs hibridas e gerenciamento de VRAM mais suave em placas de 10-16 GB.',
   'wn.071.compile': 'Corrigido o seletor de compilação de shaders na tela inicial (Rápida / Média / Completa) que ficava preso em Média. Os arquivos do motor não mudaram (sem precisar recompilar shaders).',
   'wn.072.gtx': 'Adicionado o preset gráfico GTX (Low-End) no launcher (FSR + VRS, RT e sombras pesadas desligados, texturas/carros/água no médio, recomendado automaticamente em placas GTX) sem afetar RTX ou cache de shaders.',
+  'wn.073.precompile': 'Corrigido o bug que pulava a pre-compilacao de shaders em instalacoes novas ou apos limpar o cache, incluindo o catalogo completo comprimido (bin\\render.pipelines.zlib).',
+  'wn.073.banner': 'O aviso superior Compiling pipelines nao fica mais preso na tela ao carregar shaders ja em cache no disco.',
+  'wn.074.mods': 'Corrigido o carregamento de mods no VCRR Native para que VCRR\\mods\\ e proxies na raiz (xinput1_4.dll / vise_core.dll) carreguem automaticamente.',
+  'wn.075.lastrun': 'Corrigido o contador Last run na tela inicial que ficava travado em 1 min apos sessoes maiores no modo Native.',
+  'wn.075.banner': 'Corrigido o breve piscar de 0 / 1 no aviso Compiling pipelines ao carregar shaders ja compilados do disco.',
+  'wn.076.gtxvram': 'Reformulacao de VRAM para 4 GB e GTX (motor Classic): orcamento de streaming automatico ajustado (~1,25 GB em vez de 1,67 GB), reducao dinamica funcional em GPUs de 4-6 GB, heaps compactos de 8 MB textura / 16 MB buffer / 32 MB upload e limpeza WDDM mais rapida. Zero mudanca em GPUs RTX/AMD/Intel de 8 GB+ ou caches de shader.',
+  'wn.076.gtxpreset': 'Melhorado o preset GTX (Low-End) no Launcher: placas GTX 4 GB configuram 720p + FSR 3.1 Performance + FSR 3.1 2x Frame Gen + limite de 80% VRAM, GTX 6-8 GB mantem texturas completas em 1080p + FSR 3.1 2x FG, e FSR 2x FG fica disponivel no assistente.',
+  'wn.076.lodreset': 'Corrigida a troca de preset que mantinha valores manuais de tex_lod_scale_global / lod_scale / grass_lod (causando ruas low-poly em 4 GB).',
+  'wn.076.ds4': 'Controles DualShock 4 nao ativam mais por engano os hooks exclusivos do PS5 DualSense (gatilhos adaptativos, trava R2 e haptica USB de 4 canais).'
 };

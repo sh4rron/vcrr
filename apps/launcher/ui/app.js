@@ -209,8 +209,9 @@ async function showParts() {
   const rows = [];
   if (!S.init.vcrr_found) rows.push({ id: 'vcrr', tone: 'bad', title: t('c.vcrr'), sub: t('c.vcrr.d') });
   const dlss = libTone('dlss');
-  rows.push({ id: 'dlss', tone: dlss ? 'ok' : (hw.nvidia ? 'bad' : 'warn'), title: t('c.dlss'), sub: dlss ? t('c.dlss.ok') : t('c.dlss.miss'), action: dlss ? null : fetch });
-  if (hw.nvidia) {
+  const needsDlss = hw.nvidia && !hw.gtx;
+  rows.push({ id: 'dlss', tone: dlss ? 'ok' : (needsDlss ? 'bad' : 'warn'), title: t('c.dlss'), sub: dlss ? t('c.dlss.ok') : t('c.dlss.miss'), action: dlss ? null : fetch });
+  if (needsDlss) {
     const sl = libTone('streamline');
     rows.push({ id: 'streamline', tone: sl ? 'ok' : 'warn', title: t('c.sl'), sub: sl ? t('c.sl.ok') : t('c.sl.miss'), action: sl ? null : (dlss ? fetch : null) });
   }
@@ -287,7 +288,14 @@ const SIZES = { '1280x720': '720p', '1664x936': '936p', '1920x1080': '1080p', '1
   '3440x1440': '1440p 21:9', '3840x1200': '1200p 32:10', '5120x1440': '1440p 32:9', '3840x2160': '4K' };
 const pixels = r => r.replace('x', ' × ');
 const sizeName = r => SIZES[r] || pixels(r);
-const upscalerName = () => S.init.hw.nvidia ? 'DLSS' : 'FSR';
+const upscalerName = () => {
+  const hw = S.init.hw;
+  const up = (S.init.title && S.init.title.upscaler || '').toLowerCase();
+  if (up === 'fsr') return 'FSR';
+  if (up === 'xess') return 'XeSS';
+  if (!hw.nvidia || hw.gtx || (S.settings && S.settings.preset === 'gtx')) return 'FSR';
+  return 'DLSS';
+};
 // The mode the game starts with, '' where it is not one of the three.
 function modeNow() {
   const m = S.settings.pending_mode || (S.init.title && S.init.title.upscaler_mode) || '';
@@ -344,12 +352,12 @@ function showPresets() {
   seg($('w-res'), S.init.sizes.map(r => [r, star(sizeName(r), r === best.resolution)]), pick.resolution, r => set('resolution', r));
   $('w-mode-l').textContent = upscalerName();
   seg($('w-mode'), MODES.map(m => [m, star(t('mode.' + m), m === best.mode)]), pick.mode, m => set('mode', m));
-  // Until it is picked it follows the level.
-  $('w-rr-row').classList.toggle('hidden', !hw.nvidia);
+  // Until it is picked it follows the level. GTX cards have no DLSS Ray Reconstruction.
+  $('w-rr-row').classList.toggle('hidden', !hw.nvidia || !!hw.gtx);
   const comes = S.init.rr_presets.includes(pick.preset);
   rrSeg($('w-rr'), comes, pick.rr ?? comes, on => set('rr', on));
-  seg($('w-fg'), [[false, star(t('q.off'), !best.framegen)], [true, star('2x', best.framegen), !hw.framegen]], pick.framegen, on => set('framegen', on));
-  $('w-fg-d').textContent = t(hw.nvidia && !hw.framegen ? 'p.nofg' : 'p.fg.d');
+  seg($('w-fg'), [[false, star(t('q.off'), !best.framegen)], [true, star('2x', best.framegen)]], pick.framegen, on => set('framegen', on));
+  $('w-fg-d').textContent = t(hw.framegen ? 'p.fg.d' : 'q.fg.fsr.d');
 }
 // Picks the level alone, or with everything else given; what the game starts with is read again.
 async function applyPreset(pick) {
@@ -543,7 +551,7 @@ function renderFacts() {
     [t('f.console'), (S.settings.safer || S.settings.console === 'series-s') ? 'Xbox Series S' : 'Xbox Series X'],
     [t('f.res'), res],
     [t('f.fps'), fps === 'unlimited' ? t('st.fps.unlimited') : t('fps', fps)],
-    [t('f.up'), (hw.nvidia ? 'NVIDIA DLSS' : 'AMD FSR') + (modeNow() ? ' ' + t('mode.' + modeNow()) : '') + (hw.nvidia && rrNow() ? ' + ' + t('q.rr') : '')],
+    [t('f.up'), ({ DLSS: 'NVIDIA DLSS', FSR: 'AMD FSR', XeSS: 'Intel XeSS' }[upscalerName()] || 'AMD FSR') + (modeNow() ? ' ' + t('mode.' + modeNow()) : '') + (hw.nvidia && !hw.gtx && upscalerName() === 'DLSS' && rrNow() ? ' + ' + t('q.rr') : '')],
     [t('f.fg'), fgLabel()],
   ];
   if (hw.nvidia) {
@@ -778,7 +786,7 @@ async function renderQuick() {
   }));
   // Another upscaler picked in Settings or with F10 has no Ray Reconstruction to ask about.
   const upscaler = S.init.title ? S.init.title.upscaler : 'dlss';
-  const rrShown = S.init.hw.nvidia && ['dlss', 'dlss-rr', 'default'].includes(upscaler);
+  const rrShown = S.init.hw.nvidia && !S.init.hw.gtx && ['dlss', 'dlss-rr', 'default'].includes(upscaler);
   $('q-rr-row').classList.toggle('hidden', !rrShown);
   rrSeg($('q-rr'), S.init.rr_presets.includes(S.settings.preset), rrNow(), on => change(async () => {
     S.settings = await invoke('set_ray_reconstruction', { on });
