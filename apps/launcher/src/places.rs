@@ -20,6 +20,10 @@ pub struct Places {
     pub bin: PathBuf,
     /// `vcrr.exe`, when found.
     pub vcrr: Option<PathBuf>,
+    /// `vcrr-native.exe`, `vcrr_native.dll`, and `vcrr-pack.exe` for VCRR Native mode.
+    pub vcrr_native: Option<PathBuf>,
+    pub vcrr_native_dll: Option<PathBuf>,
+    pub vcrr_pack: Option<PathBuf>,
     /// The launcher's settings, logs, save backups and update downloads.
     pub data: PathBuf,
     /// The source tree the package folder is in (a build out of the repository): no updates then.
@@ -51,9 +55,20 @@ impl Places {
             None => (exe_dir.clone(), exe_dir.join("bin")),
         };
         let vcrr = [bin.join("vcrr.exe"), exe_dir.join("vcrr.exe")].into_iter().find(|p| p.is_file());
+        let vcrr_native = [bin.join("vcrr-native.exe"), exe_dir.join("vcrr-native.exe")].into_iter().find(|p| p.is_file());
+        let vcrr_native_dll = [bin.join("vcrr_native.dll"), exe_dir.join("vcrr_native.dll")].into_iter().find(|p| p.is_file());
+        let vcrr_pack = [bin.join("vcrr-pack.exe"), exe_dir.join("vcrr-pack.exe")].into_iter().find(|p| p.is_file());
         let source_tree = here.ancestors().find(|d| d.join(ROOT_MARKER).is_file()).map(Path::to_path_buf);
         let data = here.join("launcher-data");
-        Places { here, bin, vcrr, data, source_tree }
+        Places { here, bin, vcrr, vcrr_native, vcrr_native_dll, vcrr_pack, data, source_tree }
+    }
+
+    pub fn native_available(&self) -> bool {
+        self.vcrr_native.is_some() && self.vcrr_native_dll.is_some() && self.vcrr_pack.is_some()
+    }
+
+    pub fn vcrr_game(&self) -> PathBuf {
+        self.bin.join("vcrr-game.exe")
     }
 
     pub fn logs(&self) -> PathBuf {

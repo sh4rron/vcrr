@@ -1,0 +1,28 @@
+[package]
+name = "vcrr-overlay"
+description = "VCRR's panels over the picture (F9, F10, alerts), painted into memory: the sources of crates/vcrr-gpu/src/overlay with figures from the native renderer."
+version = "0.7.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# (The shared sources have their tests in vcrr-gpu; those here are in tests/.)
+test = false
+
+[dependencies]
+smallvec = "1.15"
+tracing.workspace = true
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+zlib-rs.workspace = true
+
+[lints]
+workspace = true

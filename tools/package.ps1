@@ -24,6 +24,7 @@ param(
     [Parameter(Mandatory)][string]$Runtime,
     [string]$Exe,
     [string]$Launcher,
+    [string]$NativeDir,
     [string]$Engine
 )
 $ErrorActionPreference = 'Stop'
@@ -95,6 +96,17 @@ foreach ($set in Get-LibrarySets) { New-Item -ItemType Directory -Force (Join-Pa
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $stage 'LICENSE.txt')
 Copy-Item -LiteralPath $Exe -Destination (Join-Path $stage 'bin\vcrr.exe')
 Copy-Item -LiteralPath $Launcher -Destination (Join-Path $stage 'vcrr-launcher.exe')
+if ($NativeDir) {
+    foreach ($nf in @('vcrr-native.exe', 'vcrr_native.dll', 'vcrr-pack.exe')) {
+        $src = Join-Path $NativeDir $nf
+        if (-not (Test-Path -LiteralPath $src)) { throw "missing native binary: $src" }
+        Copy-Item -LiteralPath $src -Destination (Join-Path $stage "bin\$nf")
+    }
+    $morePipelines = Join-Path $repo 'native\more.pipelines'
+    if (Test-Path -LiteralPath $morePipelines) {
+        Copy-Item -LiteralPath $morePipelines -Destination (Join-Path $stage 'bin\more.pipelines')
+    }
+}
 Copy-Item -Path (Join-Path $shaders '*') -Destination (Join-Path $stage 'bin\shader-replace') -Recurse
 foreach ($f in $runtimeFiles) { Copy-Item -LiteralPath (Join-Path $Runtime $f) -Destination (Join-Path $stage "bin\$f") }
 

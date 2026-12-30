@@ -23,24 +23,31 @@ pub enum Heap {
 const MIN_HEAP_MIB: u32 = 2048;
 
 /// What `vcrr nv-profile` said (its stdout and stderr together).
+/// When multiple executables are checked (e.g. `vcrr.exe` and `vcrr-game.exe`),
+/// every reported line must have at least [`MIN_HEAP_MIB`] for [`Heap::Set`].
 pub fn parse(status: &str) -> Heap {
     if status.contains("not an NVIDIA") || status.contains("no NVIDIA") {
         return Heap::NotNvidia;
     }
-    if let Some(after) = status.split("shader heap ").nth(1) {
-        if let Some(mib) = after
+    let mut saw_heap = false;
+    for line in status.lines() {
+        let Some(after) = line.split("shader heap ").nth(1) else {
+            if line.contains("shader heap") {
+                return Heap::Needed;
+            }
+            continue;
+        };
+        saw_heap = true;
+        let ok = after
             .split_whitespace()
             .next()
             .and_then(|tok| tok.parse::<u32>().ok())
-        {
-            return if mib >= MIN_HEAP_MIB { Heap::Set } else { Heap::Needed };
+            .is_some_and(|mib| mib >= MIN_HEAP_MIB);
+        if !ok {
+            return Heap::Needed;
         }
-        return Heap::Needed;
     }
-    if status.contains("shader heap") {
-        return Heap::Needed;
-    }
-    Heap::Unknown
+    if saw_heap { Heap::Set } else { Heap::Unknown }
 }
 
 /// How a "run as administrator" start ended.
@@ -111,6 +118,14 @@ mod tests {
         assert_eq!(parse("vcrr.exe: profile \"Vcrr (shader heap)\", matched application \"vcrr.exe\" (lookup \"vcrr.exe\"), shader heap 4096 MiB (0x100000000)"), Heap::Set);
         assert_eq!(parse("vcrr.exe: profile \"Vcrr (shader heap)\", matched application \"vcrr.exe\" (lookup \"vcrr.exe\"), shader heap 1024 MiB (0x40000000)"), Heap::Needed);
         assert_eq!(parse("vcrr.exe: in no profile, shader heap not set (the driver's 512 MiB); lookup \"vcrr.exe\""), Heap::Needed);
+        assert_eq!(
+            parse("vcrr.exe: profile \"VCRR (shader heap)\", shader heap 2048 MiB (0x80000000)\nvcrr-game.exe: shader heap not set (the driver's 512 MiB)"),
+            Heap::Needed
+        );
+        assert_eq!(
+            parse("vcrr.exe: profile \"VCRR (shader heap)\", shader heap 2048 MiB (0x80000000)\nvcrr-game.exe: profile \"VCRR (shader heap)\", shader heap 2048 MiB (0x80000000)"),
+            Heap::Set
+        );
         assert_eq!(parse("Error: nvapi64.dll is not on this PC: no NVIDIA driver, nothing to do"), Heap::NotNvidia);
         assert_eq!(parse(""), Heap::Unknown);
     }

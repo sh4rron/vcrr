@@ -414,15 +414,41 @@ impl HybridTopology {
     }
 }
 
-/// Recording worker budget by logical processor count, matching the launcher's
-/// automatic rule. Capacity can be tuned independently of CPU placement.
+/// Recording worker budget by logical processor count for uniform (non-hybrid)
+/// CPUs. 6C/12T CPUs get 6 workers; 8C/16T+ get 8.
 #[must_use]
 pub fn recommended_subrender_workers(logical_processors: usize) -> usize {
     match logical_processors {
-        0..=12 => 5,
-        13..=15 => 6,
+        0..=11 => 5,
+        12..=15 => 6,
         _ => 8,
     }
+}
+
+/// Recording worker budget for hybrid P+E CPUs so recording threads do not
+/// oversubscribe P-cores and starve `PHASES` or `vcrr-submit-ahead`.
+#[must_use]
+pub fn recommended_hybrid_subrender_workers(p_phys_cores: usize, p_lps: usize) -> usize {
+    if p_phys_cores >= 8 && p_lps >= 16 {
+        8
+    } else if p_phys_cores >= 8 {
+        6
+    } else {
+        5
+    }
+}
+
+/// Topology-aware recording worker budget: respects hybrid P-core count when
+/// hybrid topology is known, otherwise uses [`recommended_subrender_workers`].
+#[must_use]
+pub fn recommended_subrender_workers_for_topology(
+    logical_processors: usize,
+    hybrid: Option<&HybridTopology>,
+) -> usize {
+    if let Some(topo) = hybrid.filter(|t| t.is_hybrid) {
+        return recommended_hybrid_subrender_workers(topo.p_phys_cores, topo.p_lps.len());
+    }
+    recommended_subrender_workers(logical_processors)
 }
 
 /// Scheduling role for a thread governed by `VCRR_SMT_POLICY`.
@@ -3078,5 +3104,62 @@ mod tests {
         );
         drop(policy);
         assert_eq!(unsafe { GetThreadPriority(thread) }, THREAD_PRIORITY_NORMAL);
+    }
+
+    #[test]
+    fn recommended_subrender_workers_matches_hybrid_and_uniform_topologies() {
+        assert_eq!(recommended_subrender_workers(6), 5);
+        assert_eq!(recommended_subrender_workers(8), 5);
+        assert_eq!(recommended_subrender_workers(12), 6);
+        assert_eq!(recommended_subrender_workers(16), 8);
+
+        // Hybrid 6P/12T + 4E (e.g. i5-14400F, 16 LPs total): must stay at 5, not 8.
+        let i5_14400f = HybridTopology {
+            is_hybrid: true,
+            p_phys_cores: 6,
+            p_primary_lps: vec![0, 2, 4, 6, 8, 10],
+            p_lps: (0..12).collect(),
+            ring_e_lps: (12..16).collect(),
+            lpe_lps: Vec::new(),
+            p_mask: 0x0FFF,
+            ring_e_mask: 0xF000,
+            lpe_mask: 0,
+            p_l3_mask: 0xFFFF,
+        };
+        assert_eq!(recommended_subrender_workers_for_topology(16, Some(&i5_14400f)), 5);
+
+        // Hybrid 8P/8T + 16E (no-HT): 6 workers.
+        let arrow_lake_8p = HybridTopology {
+            is_hybrid: true,
+            p_phys_cores: 8,
+            p_primary_lps: (0..8).collect(),
+            p_lps: (0..8).collect(),
+            ring_e_lps: (8..24).collect(),
+            lpe_lps: Vec::new(),
+            p_mask: 0x00FF,
+            ring_e_mask: 0x00FF_FF00,
+            lpe_mask: 0,
+            p_l3_mask: 0x00FF_FFFF,
+        };
+        assert_eq!(recommended_subrender_workers_for_topology(24, Some(&arrow_lake_8p)), 6);
+
+        // Hybrid 8P/16T + 16E (e.g. i9-14900K): 8 workers.
+        let i9_14900k = HybridTopology {
+            is_hybrid: true,
+            p_phys_cores: 8,
+            p_primary_lps: vec![0, 2, 4, 6, 8, 10, 12, 14],
+            p_lps: (0..16).collect(),
+            ring_e_lps: (16..32).collect(),
+            lpe_lps: Vec::new(),
+            p_mask: 0xFFFF,
+            ring_e_mask: 0xFFFF_0000,
+            lpe_mask: 0,
+            p_l3_mask: 0xFFFF_FFFF,
+        };
+        assert_eq!(recommended_subrender_workers_for_topology(32, Some(&i9_14900k)), 8);
+
+        // Uniform 6C/12T: 6 workers; uniform 8C/16T: 8 workers.
+        assert_eq!(recommended_subrender_workers_for_topology(12, None), 6);
+        assert_eq!(recommended_subrender_workers_for_topology(16, None), 8);
     }
 }

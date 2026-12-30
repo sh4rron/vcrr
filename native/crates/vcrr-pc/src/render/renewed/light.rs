@@ -1,0 +1,601 @@
+//! What the frames before leave of the light from other surfaces, on the card and on WARP: a wall lit by made-up grain, frame after frame. Every frame
+//! writes the history the next one reads, as in the game.
+use std::mem::ManuallyDrop;
+
+use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+
+use super::super::testgpu::{Gpu, committed};
+use super::LIGHT;
+
+const SIZE: [u32; 2] = [256, 32];
+/// How far the view reaches to a side, as a share of the depth: a piece of a picture, so a pixel is about as wide an angle as in the game.
+const REACH: [f32; 2] = [0.1; 2];
+/// How far off the wall is.
+const FAR: f32 = 10.0;
+/// A probe's light reaches this far.
+const PATCH: u32 = 8;
+/// The pictures it reads (`t0..`) and writes (`u0..`), and which of them have whole numbers.
+const READS: usize = 20;
+const WRITES: usize = 11;
+const WHOLE_READS: [usize; 7] = [1, 3, 5, 9, 12, 18, 19];
+const WHOLE_WRITES: [usize; 2] = [1, 10];
+/// What a frame reads of what the one before it wrote: (`t`, `u`).
+const HISTORY: [(usize, usize); 6] = [(7, 0), (8, 2), (9, 1), (10, 6), (15, 9), (17, 5)];
+const HALF: (usize, usize) = (19, 10);
+/// The matte, the glossy and the translucent light, as written.
+const LIGHTS: [usize; 3] = [6, 9, 5];
+
+type Texel = [u32; 4];
+
+fn f(v: [f32; 4]) -> Texel {
+    v.map(f32::to_bits)
+}
+
+/// Light of the frame `n`: patches as large as [`PATCH`], each brighter or darker by itself in every frame, about `level`.
+fn grain(size: [u32; 2], n: u32, level: f32) -> Vec<Texel> {
+    lit(size, |x, y| level * grain_at(n, x, y))
+}
+
+fn lit(size: [u32; 2], at: impl Fn(u32, u32) -> f32) -> Vec<Texel> {
+    (0..size[1]).flat_map(|y| (0..size[0]).map(|x| f([at(x, y); 4])).collect::<Vec<_>>()).collect()
+}
+
+fn grain_at(n: u32, x: u32, y: u32) -> f32 {
+    let mut h = (x / PATCH).wrapping_mul(0x9e37_79b1) ^ (y / PATCH).wrapping_mul(0x85eb_ca77) ^ n.wrapping_mul(0xc2b2_ae3d);
+    for _ in 0..3 {
+        h = (h ^ h >> 15).wrapping_mul(0x2c1b_3c6d);
+    }
+    0.6 + 0.8 * (h >> 8) as f32 / 16_777_216.0
+}
+
+/// A run of the program: a flat wall, matte, glossy and letting light through at once, that the view moves over by `step` pixels a frame.
+struct Wall<'a> {
+    gpu: &'a Gpu,
+    size: [u32; 2],
+    signature: ID3D12RootSignature,
+    pipeline: ID3D12PipelineState,
+    heap: ID3D12DescriptorHeap,
+    stride: usize,
+    buffers: Vec<ID3D12Resource>,
+    read: Vec<ID3D12Resource>,
+    /// Two of each, in turn the frame's own and the last one's.
+    written: [Vec<ID3D12Resource>; 2],
+    groups: u32,
+    frame: u32,
+}
+
+fn texture(gpu: &Gpu, size: [u32; 2], whole: bool) -> ID3D12Resource {
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Width: u64::from(size[0]),
+        Height: size[1],
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: format(whole),
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS,
+        ..Default::default()
+    };
+    let at_home = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+    let mut made: Option<ID3D12Resource> = None;
+    // SAFETY: a plain creation.
+    unsafe { gpu.device.CreateCommittedResource(&at_home, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut made) }.unwrap();
+    made.unwrap()
+}
+
+fn format(whole: bool) -> DXGI_FORMAT {
+    if whole { DXGI_FORMAT_R32G32B32A32_UINT } else { DXGI_FORMAT_R32G32B32A32_FLOAT }
+}
+
+fn buffer(gpu: &Gpu, words: &[u32]) -> ID3D12Resource {
+    // (A view of constants is whole blocks of 256 bytes.)
+    let made =
+        committed(&gpu.device, D3D12_HEAP_TYPE_DEFAULT, (words.len() as u64 * 4).next_multiple_of(256), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    gpu.write_buffer(&made, 0, &words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>());
+    made
+}
+
+fn fill(gpu: &Gpu, size: [u32; 2], to: &ID3D12Resource, whole: bool, texels: &[Texel]) {
+    let words: Vec<u32> = texels.iter().flatten().copied().collect();
+    gpu.copy_rows(to, &buffer(gpu, &words), format(whole), size, size[0] * 16, true);
+}
+
+fn root(gpu: &Gpu) -> ID3D12RootSignature {
+    let ranges = [(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, READS, 0), (D3D12_DESCRIPTOR_RANGE_TYPE_UAV, WRITES, READS)].map(|(kind, count, at)| {
+        D3D12_DESCRIPTOR_RANGE {
+            RangeType: kind,
+            NumDescriptors: count as u32,
+            BaseShaderRegister: 0,
+            RegisterSpace: 2,
+            OffsetInDescriptorsFromTableStart: at as u32,
+        }
+    });
+    let all = |kind, what| D3D12_ROOT_PARAMETER { ParameterType: kind, Anonymous: what, ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL };
+    let mut parameters = vec![all(
+        D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+        D3D12_ROOT_PARAMETER_0 { Constants: D3D12_ROOT_CONSTANTS { ShaderRegister: 0, RegisterSpace: 0, Num32BitValues: 8 } },
+    )];
+    for (kind, count) in [(D3D12_ROOT_PARAMETER_TYPE_CBV, 4), (D3D12_ROOT_PARAMETER_TYPE_SRV, 3)] {
+        parameters.extend(
+            (128..128 + count)
+                .map(|at| all(kind, D3D12_ROOT_PARAMETER_0 { Descriptor: D3D12_ROOT_DESCRIPTOR { ShaderRegister: at, RegisterSpace: 1 } })),
+        );
+    }
+    let table = D3D12_ROOT_DESCRIPTOR_TABLE { NumDescriptorRanges: 2, pDescriptorRanges: ranges.as_ptr() };
+    parameters.push(all(D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, D3D12_ROOT_PARAMETER_0 { DescriptorTable: table }));
+    let samplers = [0, 1].map(|at| D3D12_STATIC_SAMPLER_DESC {
+        Filter: D3D12_FILTER_MIN_MAG_MIP_POINT,
+        AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        AddressV: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        AddressW: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        ShaderRegister: at,
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+        ..Default::default()
+    });
+    let desc = D3D12_ROOT_SIGNATURE_DESC {
+        NumParameters: parameters.len() as u32,
+        pParameters: parameters.as_ptr(),
+        NumStaticSamplers: 2,
+        pStaticSamplers: samplers.as_ptr(),
+        ..Default::default()
+    };
+    let mut blob = None;
+    // SAFETY: what the description points at outlives both calls.
+    unsafe {
+        D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, None).unwrap();
+        let blob = blob.unwrap();
+        gpu.device.CreateRootSignature(0, std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())).unwrap()
+    }
+}
+
+impl<'a> Wall<'a> {
+    /// `group`: rows of a group of the program.
+    fn new(gpu: &'a Gpu, code: &[u8], group: u32, step: f32) -> Wall<'a> {
+        // (A point `step` pixels further right in the frame before, whatever its depth.)
+        Self::seen_from(gpu, code, group, SIZE, REACH, [2.0 * step / SIZE[0] as f32, 0.0], step)
+    }
+
+    /// `before`: how much further right a point was in the frame before, of the picture's half: whatever its depth, and over its depth. `step`: how
+    /// many pixels that is for the wall.
+    fn seen_from(gpu: &'a Gpu, code: &[u8], group: u32, size: [u32; 2], reach: [f32; 2], turned: [f32; 2], step: f32) -> Wall<'a> {
+        let [w, h] = size.map(|v| v as f32);
+        let pixels = (size[0] * size[1]) as usize;
+        let one = 1.0f32;
+        let mut main = [[0f32; 4]; 33];
+        main[1] = [w, h, 1.0 / w, 1.0 / h];
+        main[2] = [f32::from_bits(1), 0.0, 0.0, 0.0];
+        main[7][3] = 10.0;
+        main[8] = [0.0, f32::from_bits(15), f32::from_bits(15), 1.0];
+        main[16] = [0.0, 0.0, 10.0, 0.0];
+        [main[21], main[22], main[23]] = [[reach[0], 0.0, 0.0, 0.0], [0.0, reach[1], 0.0, 0.0], [0.0, 0.0, one, 0.0]];
+        main[30][2] = 1.0;
+        let mut before = [[0f32; 4]; 30];
+        [before[26], before[27], before[28]] = [[1.0 / reach[0], 0.0, 0.0, 0.0], [0.0, 1.0 / reach[1], 0.0, 0.0], [turned[0], 0.0, 0.0, one]];
+        before[29][0] = turned[1];
+        let mut tones = [[0f32; 4]; 43];
+        tones[9][0] = 0.1;
+        let tiles = [[0f32; 4]; 158];
+        // The view's words from its byte 8 on: the depth's two, then the ray through a pixel; a cleared depth at 56, the motion's scale at 76.
+        let mut view = [0f32; 24];
+        [view[2], view[4], view[8], view[12]] = [FAR / 2.0, reach[0], reach[1], one];
+        [view[14], view[19], view[20]] = [1000.0, one, one];
+        let blocks = |rows: &[[f32; 4]]| buffer(gpu, &rows.iter().flatten().map(|v| v.to_bits()).collect::<Vec<_>>());
+        let words = |all: &[f32]| buffer(gpu, &all.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+        let buffers = vec![blocks(&main), blocks(&tiles), blocks(&before), blocks(&tones), words(&view), words(&[one, one]), words(&[one])];
+
+        let read: Vec<_> = (0..READS).map(|i| texture(gpu, size, WHOLE_READS.contains(&i))).collect();
+        let written = [(); 2].map(|()| (0..WRITES).map(|i| texture(gpu, size, WHOLE_WRITES.contains(&i))).collect::<Vec<_>>());
+        for (i, t) in read.iter().enumerate() {
+            let texel = match i {
+                0 => f([0.5; 4]),
+                // Facing the viewer, twelve bits a direction.
+                2 => f([0.0, 136.0 / 255.0, 128.0 / 255.0, 0.0]),
+                // Somewhat smooth: the title keeps two frames of such a surface.
+                3 => [0x02; 4],
+                6 => f([step / w, 0.0, 0.0, 0.0]),
+                12 => [12; 4],
+                13 => f([one; 4]),
+                _ => [0; 4],
+            };
+            fill(gpu, size, t, WHOLE_READS.contains(&i), &vec![texel; pixels]);
+        }
+        for (i, t) in written.iter().flat_map(|w| w.iter().enumerate()) {
+            fill(gpu, size, t, WHOLE_WRITES.contains(&i), &vec![[0; 4]; pixels]);
+        }
+
+        let signature = root(gpu);
+        // SAFETY: plain creations; the description outlives the calls.
+        unsafe {
+            let mut desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                pRootSignature: ManuallyDrop::new(Some(signature.clone())),
+                CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                ..Default::default()
+            };
+            let pipeline: ID3D12PipelineState = gpu.device.CreateComputePipelineState(&desc).unwrap();
+            ManuallyDrop::drop(&mut desc.pRootSignature);
+            let desc = D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                NumDescriptors: 2 * (READS + WRITES) as u32,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                NodeMask: 0,
+            };
+            let heap: ID3D12DescriptorHeap = gpu.device.CreateDescriptorHeap(&desc).unwrap();
+            let stride = gpu.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) as usize;
+            let place = |i: usize| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: heap.GetCPUDescriptorHandleForHeapStart().ptr + i * stride };
+            for turn in 0..2 {
+                for i in 0..READS {
+                    let last = HISTORY.iter().chain([&HALF]).find(|(t, _)| *t == i).map(|&(_, u)| &written[1 - turn][u]);
+                    gpu.device.CreateShaderResourceView(last.unwrap_or(&read[i]), None, place(turn * (READS + WRITES) + i));
+                }
+                for i in 0..WRITES {
+                    gpu.device.CreateUnorderedAccessView(&written[turn][i], None, None, place(turn * (READS + WRITES) + READS + i));
+                }
+            }
+            Wall { gpu, size, signature, pipeline, heap, stride, buffers, read, written, groups: size[1] / group, frame: 0 }
+        }
+    }
+
+    /// One frame lit by `light`: what is written of the three lights.
+    fn draw(&mut self, light: &[Texel]) -> [Vec<f32>; 3] {
+        for i in [4, 14, 16] {
+            fill(self.gpu, self.size, &self.read[i], false, light);
+        }
+        let turn = (self.frame % 2) as usize;
+        self.frame += 1;
+        let user = [0u32; 8];
+        // SAFETY: a list that runs to its end before what it uses goes.
+        self.gpu.run(|l| unsafe {
+            l.SetDescriptorHeaps(&[Some(self.heap.clone())]);
+            l.SetComputeRootSignature(&self.signature);
+            l.SetPipelineState(&self.pipeline);
+            l.SetComputeRoot32BitConstants(0, 8, user.as_ptr().cast(), 0);
+            for (i, b) in self.buffers.iter().enumerate() {
+                let at = b.GetGPUVirtualAddress();
+                if i < 4 { l.SetComputeRootConstantBufferView(1 + i as u32, at) } else { l.SetComputeRootShaderResourceView(1 + i as u32, at) }
+            }
+            let table = self.heap.GetGPUDescriptorHandleForHeapStart().ptr + (turn * (READS + WRITES) * self.stride) as u64;
+            l.SetComputeRootDescriptorTable(8, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: table });
+            l.Dispatch(self.size[0] / 8, self.groups, 1);
+        });
+        LIGHTS.map(|i| self.seen(i))
+    }
+
+    /// The red of a picture's pixels.
+    fn seen(&self, output: usize) -> Vec<f32> {
+        let picture = &self.written[((self.frame - 1) % 2) as usize][output];
+        let bytes = u64::from(self.size[0] * self.size[1]) * 16;
+        let to = committed(&self.gpu.device, D3D12_HEAP_TYPE_DEFAULT, bytes, D3D12_RESOURCE_FLAG_NONE);
+        self.gpu.copy_rows(picture, &to, format(WHOLE_WRITES.contains(&output)), self.size, self.size[0] * 16, false);
+        let bytes = self.gpu.read_buffer(&to, 0, bytes);
+        bytes.as_chunks::<16>().0.iter().map(|t| f32::from_le_bytes([t[0], t[1], t[2], t[3]])).collect()
+    }
+}
+
+/// The pixels away from the edges, and so far from where a moving view uncovers something that their history is whole.
+fn inner(all: &[f32]) -> impl Iterator<Item = f32> + '_ {
+    let [w, h] = SIZE.map(|v| v as usize);
+    (4..h - 4).flat_map(move |y| (4..w - 120).map(move |x| all[y * w + x]))
+}
+
+fn mean(all: &[f32]) -> f32 {
+    inner(all).sum::<f32>() / inner(all).count() as f32
+}
+
+/// By how much a pixel changes from frame to frame, as a share of the light, once the history is whole: for each of the three lights; and their levels.
+fn unrest(gpu: &Gpu, code: &[u8], group: u32, step: f32) -> [[f32; 2]; 3] {
+    let mut wall = Wall::new(gpu, code, group, step);
+    let mut last = wall.draw(&grain(SIZE, 0, 1.0));
+    let mut all = [[0.0; 2]; 3];
+    const FROM: u32 = 40;
+    const TO: u32 = 80;
+    for n in 1..TO {
+        let now = wall.draw(&grain(SIZE, n, 1.0));
+        if n >= FROM {
+            for ((all, now), last) in all.iter_mut().zip(&now).zip(&last) {
+                all[0] += inner(now).zip(inner(last)).map(|(a, b)| (a - b).abs()).sum::<f32>() / inner(now).count() as f32 / (TO - FROM) as f32;
+                all[1] += mean(now) / (TO - FROM) as f32;
+            }
+        }
+        last = now;
+    }
+    all.map(|[change, level]| [change / level, level])
+}
+
+fn ours() -> &'static [u8] {
+    super::RENEWED.iter().find(|r| r.0 == LIGHT).unwrap().1[0]
+}
+
+/// The card, if its waves can be 32 wide.
+fn card() -> Option<Gpu> {
+    let gpu = Gpu::get()?;
+    let mut waves = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
+    // SAFETY: a plain query.
+    unsafe { gpu.device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, (&raw mut waves).cast(), size_of_val(&waves) as u32) }.ok()?;
+    (waves.WaveLaneCountMin <= 32 && waves.WaveLaneCountMax >= 32).then_some(gpu)
+}
+
+/// The grain changes a patch by about 27 % from frame to frame.
+#[test]
+fn grain_does_not_come_through_at_rest_or_while_the_view_moves() {
+    let Some(gpu) = card() else { return };
+    for step in [0.0, 1.0, 3.0] {
+        let all = unrest(&gpu, ours(), 4, step);
+        println!("{step} pixels a frame: {all:.4?}");
+        for [change, level] in all {
+            assert!(change < 0.06 && (0.9..1.1).contains(&level), "{step} pixels a frame: {all:?}");
+        }
+    }
+}
+
+#[test]
+fn light_that_goes_on_or_off_is_followed_within_a_few_frames() {
+    let Some(gpu) = card() else { return };
+    let mut wall = Wall::new(&gpu, ours(), 4, 0.0);
+    let mut n = 0;
+    let mut run = |level: f32, frames: u32| {
+        let mut last = [0.0; 3];
+        for _ in 0..frames {
+            n += 1;
+            last = wall.draw(&grain(SIZE, n, level)).map(|l| mean(&l));
+        }
+        last
+    };
+    let calm = run(1.0, 40);
+    let on = run(8.0, 12);
+    let off = run(0.2, 16);
+    println!("{calm:?} {on:?} {off:?}");
+    assert!(on.iter().all(|v| (5.6..9.6).contains(v)), "{on:?}");
+    assert!(off.iter().all(|v| (0.1..0.4).contains(v)), "{off:?}");
+}
+
+#[test]
+fn what_is_no_number_does_not_stay() {
+    let Some(gpu) = card() else { return };
+    let mut wall = Wall::new(&gpu, ours(), 4, 0.0);
+    for n in 0..12 {
+        let mut light = grain(SIZE, n, 1.0);
+        if n == 6 {
+            let middle = light.len() / 2;
+            light[middle + 20] = f([f32::NAN, 1.0, 1.0, 1.0]);
+            light[middle + 30] = f([f32::INFINITY; 4]);
+        }
+        let seen = wall.draw(&light);
+        assert!(seen.iter().flatten().all(|v| v.is_finite() && (0.0..4.0).contains(v)), "frame {n}");
+    }
+}
+
+/// The original, whether the replacement was selected for this run or not.
+fn packed_light() -> Vec<u8> {
+    let pack = super::super::pack::Pack::open(&super::super::pack::tests::real()).unwrap();
+    let code = pack.program(LIGHT, super::Stage::Compute).unwrap().code;
+    let old = if *code == *ours() { pack.alternate(LIGHT, super::Stage::Compute, &code).unwrap() } else { code };
+    assert!(super::of_with(LIGHT, super::Stage::Compute, &old, false) == Some(ours()));
+    old.to_vec()
+}
+
+/// The same with the program the pack has.
+#[test]
+#[ignore = "needs the pack of the game's programs"]
+fn the_packs_own_lets_more_of_it_through() {
+    let Some(gpu) = card() else { return };
+    let old = packed_light();
+    for step in [0.0, 1.0, 3.0] {
+        let [old, new] = [unrest(&gpu, &old, 8, step), unrest(&gpu, ours(), 4, step)];
+        println!("{step} pixels a frame, the pack's: {old:.4?}, ours: {new:.4?}");
+        assert!(new.iter().zip(&old).all(|(new, old)| new[0] * 2.0 < old[0]));
+    }
+}
+
+/// A shoe just above the road. The view moves a pixel, the shoe another pixel. Its dark edge is within the
+/// ordinary 5% depth tolerance of the road. Farther right the full-size tap is road but the rounded half-size
+/// writer was a tyre (different depth), another material, or the road itself (control).
+///
+/// The road is looked at in the frame after: one bright frame alone may be a probe's stray hit.
+fn contacts(gpu: &Gpu, code: &[u8], group: u32) -> (f32, [u32; 3]) {
+    let mut wall = Wall::new(gpu, code, group, 1.0);
+    let width = SIZE[0] as usize;
+    let count = width * SIZE[1] as usize;
+    let old = lit(SIZE, |x, _| if x < 96 { 0.45 } else { 1.0 });
+    wall.draw(&old);
+    let mut meta = vec![[7; 4]; count];
+    for row in meta.chunks_exact_mut(width) {
+        row[132] = [7 | 64; 4];
+    }
+    fill(gpu, SIZE, &wall.written[0][1], true, &meta);
+    fill(gpu, SIZE, &wall.written[0][0], false, &lit(SIZE, |x, _| if x == 128 { -NEAR } else { -FAR }));
+    let shoe = |x| (66..=72).contains(&x);
+    let depth = lit(SIZE, |x, _| if shoe(x) { 1.0 - 0.5 / 0.97 } else { 0.5 });
+    fill(gpu, SIZE, &wall.read[0], false, &depth);
+    let motion: Vec<_> = (0..count).map(|i| f([if shoe((i % width) as u32) { 0.0 } else { 1.0 / width as f32 }, 0.0, 0.0, 0.0])).collect();
+    fill(gpu, SIZE, &wall.read[6], false, &motion);
+    fill(gpu, SIZE, &wall.read[18], true, &vec![[65535; 4]; count]);
+    let new = lit(SIZE, |x, _| if shoe(x) { 0.0 } else { 1.0 });
+    wall.draw(&new);
+    let half = wall.seen(HALF.1);
+    let [diffuse, ..] = wall.draw(&new);
+    (diffuse[16 * width + 64], [128, 132, 136].map(|x| half[8 * width + x / 2].to_bits()))
+}
+
+#[test]
+fn a_moving_shoe_and_an_uncovered_half_pixel_leave_no_dark_edge() {
+    let Some(gpu) = card() else { return };
+    let (road, half) = contacts(&gpu, ours(), 4);
+    println!("road {road}, half {half:?}");
+    assert!((road - 1.0).abs() < 0.01);
+    assert_eq!(&half[..2], &[65535, 65535]);
+    assert!(half[2] > 0 && half[2] < 65535);
+}
+
+/// Somebody stands or sits on the road and sways `sways` pixels a frame, less than what counts as moving by itself. `light`: how bright the road is in
+/// a frame, at a pixel. What the matte light of the road beside them is in each frame.
+fn beside_somebody(gpu: &Gpu, code: &[u8], sways: f32, frames: u32, light: impl Fn(u32, u32, u32) -> f32) -> Vec<Vec<f32>> {
+    let mut wall = Wall::new(gpu, code, 4, 0.0);
+    let width = SIZE[0] as usize;
+    let body = |x: u32| (66..=72).contains(&x);
+    fill(gpu, SIZE, &wall.read[0], false, &lit(SIZE, |x, _| if body(x) { 1.0 - 0.5 / 0.97 } else { 0.5 }));
+    (0..frames)
+        .map(|n| {
+            // To one side and back.
+            let by = if n % 2 == 0 { sways } else { -sways } / SIZE[0] as f32;
+            let moved: Vec<Texel> = (0..SIZE[1]).flat_map(|_| 0..SIZE[0]).map(|x| f([if body(x) { by } else { 0.0 }, 0.0, 0.0, 0.0])).collect();
+            fill(gpu, SIZE, &wall.read[6], false, &moved);
+            let [matte, ..] = wall.draw(&lit(SIZE, |x, y| light(n, x, y)));
+            let beside = (4..SIZE[1] as usize - 4).flat_map(|y| (44..96).filter(|x| !(62..=76).contains(x)).map(move |x| y * width + x));
+            beside.map(|at| matte[at]).collect()
+        })
+        .collect()
+}
+
+/// By how much it changes from frame to frame once the history is whole, as a share of the light, and how bright it is.
+fn flicker(all: &[Vec<f32>]) -> [f32; 2] {
+    let all = &all[60..];
+    let level = all.iter().flatten().sum::<f32>() / all.iter().flatten().count() as f32;
+    let steps: Vec<f32> = all.windows(2).flat_map(|w| w[0].iter().zip(&w[1]).map(|(a, b)| (a - b).abs())).collect();
+    [steps.iter().sum::<f32>() / steps.len() as f32 / level, level]
+}
+
+/// The grain, and in one patch of six light that a probe hit or missed by chance: more than twice as much, or less than half.
+fn strays(n: u32, x: u32, y: u32) -> f32 {
+    let chance = (grain_at(n ^ 0x5555, x, y) - 0.6) / 0.8 * 12.0;
+    grain_at(n, x, y) * if chance < 1.0 { 2.5 } else if chance < 2.0 { 0.4 } else { 1.0 }
+}
+
+#[test]
+fn the_grain_beside_somebody_who_hardly_moves_is_no_shadow_that_went() {
+    let Some(gpu) = card() else { return };
+    for (name, light) in [("grain", grain_at as fn(u32, u32, u32) -> f32), ("strays", strays)] {
+        let [still, sways] = [0.0, 1.0].map(|by| flicker(&beside_somebody(&gpu, ours(), by, 160, light)));
+        println!("{name}, beside somebody still: {still:.4?}, swaying: {sways:.4?}");
+        assert!(sways[0] < 0.02 && (sways[1] / still[1] - 1.0).abs() < 0.02, "{name}, still: {still:?}, swaying: {sways:?}");
+    }
+}
+
+/// What the frames after keep of a shade that somebody close by cast and that is gone, as a share.
+#[test]
+fn a_shade_that_went_beside_somebody_who_hardly_moves_goes_within_a_few_frames() {
+    let Some(gpu) = card() else { return };
+    let without = beside_somebody(&gpu, ours(), 1.0, 66, grain_at);
+    for (was, after, most) in [(0.35, 2, 0.35), (0.6, 8, 0.25)] {
+        let with = beside_somebody(&gpu, ours(), 1.0, 66, |n, x, y| grain_at(n, x, y) * if n < 50 { was } else { 1.0 });
+        let (without, with) = (&without[49 + after], &with[49 + after]);
+        let left = without.iter().zip(with).map(|(a, b)| a - b).sum::<f32>() / with.len() as f32 / (1.0 - was);
+        println!("a shade of {was}, {after} frames after: {left:.3}");
+        assert!(left < most, "a shade of {was}, {after} frames after: {left}");
+    }
+}
+
+// ---- A vehicle ------------------------------------------------------------------------------------------------------------------------------------
+
+const ROAD: [u32; 2] = [640, 16];
+/// Ten metres off, one of them is 40 pixels.
+const ROAD_REACH: [f32; 2] = [0.8, 0.8 * ROAD[1] as f32 / ROAD[0] as f32];
+/// The vehicle, nearer than the road behind it, and how far to each side what it does to the road's light goes: in pixels.
+const LONG: f32 = 160.0;
+const NEAR: f32 = 8.5;
+const AROUND: f32 = 20.0;
+/// So long after that is over it is asked what is left of it: the first frame without, and those behind.
+const AFTER: [u32; 5] = [1, 4, 8, 16, 32];
+
+/// A vehicle drives over a road, `speed` pixels a frame, and the road beside it is `times` as bright. `step`: as in [`Wall::new`], for the road; nearer
+/// things pass faster. What the frames of [`AFTER`] have left of that, as a share, in each of the three lights: from a drive with it and one without, in
+/// the same grain.
+fn left_behind(gpu: &Gpu, code: &[u8], group: u32, speed: f32, step: f32, times: &[f32]) -> Vec<[[f32; AFTER.len()]; 3]> {
+    const CALM: u32 = 36;
+    // The road that is looked at, by its place in the first frame: on the screen all the time.
+    const LOOKED: f32 = 200.0;
+    let whole = LONG + 2.0 * AROUND;
+    let frames = CALM + ((whole + LOOKED) / speed) as u32 + AFTER[AFTER.len() - 1] + 2;
+    let from = step * frames as f32 + 2.0;
+    assert!(from + LOOKED < ROAD[0] as f32);
+    let drive = |times: f32| {
+        let mut wall = Wall::seen_from(gpu, code, group, ROAD, ROAD_REACH, [0.0, 2.0 * step * FAR / ROAD[0] as f32], step);
+        (0..frames)
+            .map(|n| {
+                // Where what it does to the light ends, on the road and on the screen.
+                let end = from - whole + (n as f32 - CALM as f32) * speed;
+                let end = if n < CALM { -1e6 } else { end - step * n as f32 };
+                let place = |x: u32| x as f32 + 0.5 - end;
+                let car = |x: u32| (AROUND..AROUND + LONG).contains(&place(x));
+                let depth = lit(ROAD, |x, _| 1.0 - FAR / 2.0 / if car(x) { NEAR } else { FAR });
+                let moved: Vec<Texel> = (0..ROAD[1])
+                    .flat_map(|_| 0..ROAD[0])
+                    .map(|x| f([if car(x) { step - speed } else { step } / ROAD[0] as f32, 0.0, 0.0, 0.0]))
+                    .collect();
+                fill(gpu, ROAD, &wall.read[0], false, &depth);
+                fill(gpu, ROAD, &wall.read[6], false, &moved);
+                wall.draw(&lit(ROAD, |x, y| grain_at(n, x, y) * if !car(x) && (0.0..whole).contains(&place(x)) { times } else { 1.0 }))
+            })
+            .collect::<Vec<_>>()
+    };
+    let without = drive(1.0);
+    times
+        .iter()
+        .map(|&times| {
+            let with = drive(times);
+            std::array::from_fn(|light| {
+                AFTER.map(|after| {
+                    let (mut sum, mut count) = (0.0, 0u32);
+                    for n in CALM..frames {
+                        let end = from - whole + (n as f32 - CALM as f32) * speed;
+                        for x in 0..ROAD[0] {
+                            let road = x as f32 + 0.5 + step * n as f32;
+                            let ago = (end - road) / speed;
+                            if (from..from + LOOKED).contains(&road) && ago > (after - 1) as f32 && ago <= after as f32 {
+                                for y in 0..ROAD[1] {
+                                    let at = (y * ROAD[0] + x) as usize;
+                                    sum += (with[n as usize][light][at] - without[n as usize][light][at]) / (times - 1.0);
+                                    count += 1;
+                                }
+                            }
+                        }
+                    }
+                    assert!(count > 100);
+                    sum / count as f32
+                })
+            })
+        })
+        .collect()
+}
+
+/// The pack's own leaves 0.05 of it after four frames, 0.003 after eight and nothing after sixteen (`what_a_vehicle_leaves_beside_the_packs_own`).
+#[test]
+fn a_vehicle_leaves_no_trail_of_shade_or_light() {
+    let Some(gpu) = card() else { return };
+    for step in [0.0, 2.0] {
+        for (times, left) in [0.6, 3.0].iter().zip(left_behind(&gpu, ours(), 4, 32.0, step, &[0.6, 3.0])) {
+            println!("view {step}, light x{times}: {left:.3?}");
+            for light in left {
+                assert!(light[1] < 0.03 && light[2] < 0.015 && light[3] < 0.008, "view {step}, light x{times}: {left:?}");
+            }
+        }
+    }
+}
+
+/// (With `VCRR_LIGHT_PROGRAMS`: other programs too, a list of files. With `VCRR_LIGHT_SPEED` one speed alone.)
+#[test]
+#[ignore = "needs the pack of the game's programs"]
+fn what_a_vehicle_leaves_beside_the_packs_own() {
+    let Some(gpu) = card() else { return };
+    let mut all = vec![("title".to_owned(), packed_light(), 8), ("ours".to_owned(), ours().to_vec(), 4)];
+    for file in std::env::var("VCRR_LIGHT_PROGRAMS").unwrap_or_default().split(';').filter(|f| !f.is_empty()) {
+        all.push((file.rsplit(['/', '\\']).next().unwrap().to_owned(), std::fs::read(file).unwrap(), 4));
+    }
+    let speed_alone = std::env::var("VCRR_LIGHT_SPEED").ok().and_then(|s| s.parse::<f32>().ok());
+    for (speed, step) in
+        [(32.0, 0.0), (32.0, 2.0), (8.0, 0.0), (8.0, 2.0), (3.0, 0.0)].into_iter().filter(|(s, _)| speed_alone.is_none_or(|a| a == *s))
+    {
+        for (name, code, group) in &all {
+            let times = [0.6, 0.25, 3.0];
+            for (times, left) in times.iter().zip(left_behind(&gpu, code, *group, speed, step, &times)) {
+                println!("{speed} a frame, view {step}, light x{times}, {name}: {left:.3?}");
+            }
+        }
+    }
+    for (name, code, group) in &all {
+        println!("contact, {name}: {:?}", contacts(&gpu, code, *group));
+        for step in [0.0, 3.0] {
+            println!("flash, view {step}, {name}: {:.4?}", unrest(&gpu, code, *group, step));
+        }
+    }
+}

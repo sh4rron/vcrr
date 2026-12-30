@@ -3596,7 +3596,10 @@ fn worker_setting(name: &str, most: usize) -> Option<usize> {
 
 fn worker_count(requested: Option<usize>, cap: Option<usize>, most: usize, logical: Option<usize>) -> usize {
     let default = logical.map_or(most, |logical| {
-        most.min(vcrr_core::thread_policy::recommended_subrender_workers(logical))
+        most.min(vcrr_core::thread_policy::recommended_subrender_workers_for_topology(
+            logical,
+            vcrr_core::thread_policy::hybrid_topology(),
+        ))
     });
     requested.unwrap_or(default).min(cap.unwrap_or(most))
 }

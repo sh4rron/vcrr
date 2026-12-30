@@ -1,0 +1,7 @@
+# Keep DXIL signatures and the source checksums reproducible on Windows.
+*.dxil binary
+*.hlsl text eol=lf
+*.hlsli text eol=lf
+*.sh text eol=lf
+DXC_VERSION.txt text eol=lf
+SHA256SUMS text eol=lf

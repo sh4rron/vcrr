@@ -1,0 +1,424 @@
+"""Check and reproduce the native renderer's DXIL from the HLSL in this repository.
+
+  python shaders/native/build_all.py --check
+      Every program of BUILTIN_NATIVE (render/pack.rs) and every .dxil under
+      native/crates/vcrr-pc/shaders needs a source, resolvable includes and a
+      dxc command, and BUILD.md has to agree with them. No compiler is needed.
+  python shaders/native/build_all.py --verify-compile NAME [NAME ...]
+      Compile into a temporary directory and compare with the tracked program.
+      NAME is a hash, a .dxil name without its extension, or "all". Tracked
+      .dxil files are only read. --assembler PATH (native/tools/meshes/asm.cpp,
+      built) also applies the documented step after dxc.
+  python shaders/native/build_all.py --write-md
+      Write BUILD.md again.
+
+The command of a program in native_overrides is the "// Build: dxc" line of its
+source. The commands of the other programs are in others() below.
+"""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+
+from build_ada_lighting import restore_mad
+from build_wave21 import surface_barycentrics
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCES = "shaders/native"
+SHADERS = "native/crates/vcrr-pc/shaders"
+OVERRIDES = SHADERS + "/native_overrides"
+PACK = "native/crates/vcrr-pc/src/render/pack.rs"
+BUILD_MD = ROOT / SOURCES / "BUILD.md"
+BASE = "207a096c"
+DXC = r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe"
+STAGES = {"Compute": "compute", "Pixel": "pixel", "Quad": "quad-mask-pixel", "Mesh": "mesh"}
+PROFILES = {"compute": "cs_6_6", "pixel": "ps_6_6", "quad-mask-pixel": "ps_6_6", "mesh": "ms_6_6"}
+
+# Programs changed since BASE outside native_overrides and pt (all of those are new).
+CHANGED = {"clean_pair", "fog_even", "guides", "neural", "plain", "programs/0e90505eff274aa4", "programs/34fb51b8a0312e82",
+           "programs/rays_corners4", "raw_energy",
+           "rays_corners_vector", "rays_instances_vector", "rays_positions_vector", "rays_triangles_vector",
+           "screen_corner", "screen_pane", "screen_texel"}
+
+# Edits of the `dxc -dumpbin` listing before native/tools/meshes/asm.cpp assembles and signs it.
+MAD = (restore_mad,)
+POST = {
+    "3e6992c064c72c10.mesh": MAD,
+    "41b1fbed3ee9b8ff.mesh": MAD,
+    "48e74d16cbfa45e3.quad-mask-pixel": MAD,
+    "4ee6e34d8e008c63.mesh": MAD,
+    "59b1ba494f18c894.pixel": (restore_mad, surface_barycentrics),
+    "59b1ba494f18c894.quad-mask-pixel": (restore_mad, surface_barycentrics),
+    "5b6eed17c131f881.compute": MAD,
+    "6697dff15287e544.compute": MAD,
+    "903776ba469c8bac.mesh": MAD,
+    "9b75e0fbdd13c3aa.pixel": MAD,
+    "9b75e0fbdd13c3aa.quad-mask-pixel": MAD,
+    "b36c288fccc767b0.pixel": MAD,
+    "b36c288fccc767b0.quad-mask-pixel": MAD,
+    "b8ca32a6899b87fb.pixel": (restore_mad, surface_barycentrics),
+    "b8ca32a6899b87fb.quad-mask-pixel": (restore_mad, surface_barycentrics),
+    "d4f7cbbbf181e452.pixel": MAD,
+    "d4f7cbbbf181e452.quad-mask-pixel": MAD,
+}
+
+
+@dataclass
+class Program:
+    dxil: str                       # Path from the root of the repository.
+    source: str
+    flags: list                     # dxc's arguments without -Fo and the source.
+    post: tuple = ()
+    problems: list = field(default_factory=list)
+
+    @property
+    def name(self):
+        return self.dxil.removeprefix(SHADERS + "/").removeprefix("native_overrides/").removesuffix(".dxil")
+
+    def option(self, flag, default):
+        return self.flags[self.flags.index(flag) + 1] if flag in self.flags else default
+
+    @property
+    def defines(self):
+        return [value for flag, value in zip(self.flags, self.flags[1:]) if flag == "-D"]
+
+    @property
+    def command(self):
+        return " ".join(["dxc", *self.flags, "-Fo", Path(self.dxil).name, self.source])
+
+
+def stated_commands(text):
+    """The dxc commands in the comments of a source: (flags, output name or None)."""
+    found = []
+    for line in re.findall(r"^\ufeff?//.*?\bdxc (-T .*)$", text, re.IGNORECASE | re.MULTILINE):
+        words = shlex.split(line.rstrip(" ."))
+        flags, output = [], None
+        while words and words[0].startswith("-"):
+            flag = words.pop(0)
+            if flag == "-Fo":
+                output = words.pop(0)
+            else:
+                flags.append(flag)
+                if flag in ("-T", "-E", "-HV", "-D", "-I"):
+                    flags.append(words.pop(0))
+        if "-E" not in flags:
+            flags[2:2] = ["-E", "main"]
+        found.append((flags, output))
+    return found
+
+
+def override(path):
+    key, stage = path.name.split(".")[:2]
+    source = f"{SOURCES}/{key}.{'pixel' if stage == 'quad-mask-pixel' else stage}.hlsl"
+    program = Program(f"{OVERRIDES}/{path.name}", source, [], POST.get(f"{key}.{stage}", ()))
+    if not (ROOT / source).is_file():
+        program.problems.append(f"no source {source}")
+        return program
+    stated = stated_commands((ROOT / source).read_text(encoding="utf-8"))
+    flags = [flags for flags, output in stated if output == path.name]
+    if not flags and stage != "quad-mask-pixel":
+        flags = [flags for flags, output in stated if output is None]
+    if len(flags) != 1:
+        program.problems.append(f"{source} states {len(flags)} dxc commands for {path.name}, not one")
+        return program
+    program.flags = flags[0]
+    if program.option("-T", None) != PROFILES.get(stage):
+        program.problems.append(f"{source} states another profile than {PROFILES.get(stage)}")
+    return program
+
+
+def others():
+    programs = []
+
+    def add(name, flags, source=None):
+        programs.append(Program(f"{SHADERS}/{name}.dxil", f"{SHADERS}/{source or name}.hlsl", flags.split()))
+
+    for name in ("clean", "clean_pair", "fog_even", "guides", "mask", "plain", "raw_distance", "raw_energy",
+                 "raw_layers", "sampler_places", "warp_edges", "warp_field"):
+        add(name, "-T cs_6_0 -E main")
+    add("awake", "-T cs_6_0 -E main -Qstrip_reflect")
+    add("wake", "-T cs_6_0 -E main -Qstrip_reflect")  # Its source leaves -Qstrip_reflect out.
+    add("neural", "-T cs_6_6 -E main")
+    add("parts", "-T cs_6_6 -E main -Qstrip_reflect")
+    add("quad_mask", "-T ps_6_0 -E main")
+    add("nis", "-HV 2018 -T cs_6_0 -E main -D NIS_HDR_MODE=0 -D NIS_CLAMP_OUTPUT=1")
+    add("nis_hdr", "-HV 2018 -T cs_6_0 -E main -D NIS_HDR_MODE=1 -D NIS_CLAMP_OUTPUT=0", "nis")
+    for entry in ("keep", "mean", "place", "gather", "gather_more", "clear_air", "reflect_light", "bound_light",
+                  "raise", "neutral", "nothing", "measured", "corner", "mirror"):
+        profile = {"corner": "vs_6_6", "mirror": "ps_6_6"}.get(entry, "cs_6_6")
+        add(f"estimate_{entry}", f"-HV 2018 -T {profile} -E {entry}", "estimate")
+    for entry in ("triangles", "corners", "positions", "instances"):
+        add(f"rays_{entry}", f"-T cs_6_6 -E {entry}", "rays")
+        add(f"rays_{entry}_vector", f"-T cs_6_6 -D RAYS_VECTOR -E {entry}", "rays")
+    add("rectangles", "-T gs_6_0 -E main")
+    for name, defines in (("c4_t2", "-D COLOUR=float4 -D FIRST=float2"), ("t2", "-D FIRST=float2"),
+                          ("t4", "-D FIRST=float4"), ("t4_t4", "-D FIRST=float4 -D SECOND=float4")):
+        add(f"rectangles_{name}", f"-T gs_6_0 -E main {defines}", "rectangles")
+    add("screen_corner", "-T vs_6_6 -E corner -Qstrip_reflect", "screen")  # As for wake.
+    add("screen_texel", "-T ps_6_6 -E texel", "screen")
+    add("screen_pane", "-T ps_6_6 -E pane -Qstrip_reflect", "screen")
+    for entry in ("range", "tile"):
+        add(f"sheet_{entry}", f"-T cs_6_6 -E {entry}", "sheet")
+    for part in ("turn", "behind", "clear", "reach", "whose", "moved"):
+        add(f"warp_own_{part}", f"-T cs_6_0 -E main -D {part.upper()}", "warp_own")
+    add("programs/0e90505eff274aa4", "-T cs_6_6 -E main -HV 2021 -O3 -Qstrip_reflect -Qstrip_debug",
+        "programs/0e90505eff274aa4.compute")
+    add("programs/34fb51b8a0312e82", "-T cs_6_6 -E main -HV 2021 -O3 -Qstrip_reflect -Qstrip_debug -Gis",
+        "programs/34fb51b8a0312e82.compute")
+    add("programs/rays_corners4", "-T cs_6_6 -E corners4", "programs/rays")
+
+    # pt/compile_shaders.sh has the same list.
+    pt = {name: (name, "") for name in (
+        "ao_apply", "contact_ao", "gi_reservoir_reuse", "guide_fill", "hit_probe", "light_cells", "probe_step1",
+        "radiance_cache_resolve", "reuse_cells", "reuse_spatial", "reuse_temporal", "standalone_ao", "sun_shadow")}
+    pt |= {"ao_trace": ("standalone_ao", " -D HALF_RES_TRACE"), "gi_bounce": ("gi_contact", ""),
+           "gi_real_bounce": ("gi_bounce", ""), "reuse_cache_resolve": ("reuse_cache", ""),
+           "reuse_cache_clear": ("reuse_cache", " -D PT_CLEAR_CACHE"),
+           "reuse_write_r": ("reuse_write", " -D PT_LIVE_MODE=1"), "reuse_write_c": ("reuse_write", " -D PT_LIVE_MODE=2"),
+           "reuse_initial_r": ("reuse_initial", " -D PT_LIVE_MODE=1"),
+           "reuse_initial_c": ("reuse_initial", " -D PT_LIVE_MODE=2"),
+           "reuse_initial_rc": ("reuse_initial", " -D PT_LIVE_MODE=3")}
+    for name, (source, define) in pt.items():
+        add(f"pt/pt_{name}", f"-T cs_6_6 -E main -HV 2021 -O3 -Qstrip_reflect -Qstrip_debug -WX{define} -I {SHADERS}/pt",
+            f"pt/pt_{source}")
+    return programs
+
+
+def programs():
+    found = [override(path) for path in sorted((ROOT / OVERRIDES).glob("*.dxil"))]
+    return found + sorted(others(), key=lambda program: program.dxil)
+
+
+def missing_includes(program):
+    """Quoted includes that no folder dxc searches has, conditional ones among them."""
+    folders = [ROOT / value for flag, value in zip(program.flags, program.flags[1:]) if flag == "-I"]
+    missing, seen, todo = [], set(), [ROOT / program.source]
+    while todo:
+        path = todo.pop()
+        if path in seen or not path.is_file():
+            continue
+        seen.add(path)
+        for name in re.findall(r'^\s*#\s*include\s+"([^"]+)"', path.read_text(encoding="utf-8-sig"), re.MULTILINE):
+            hits = [folder / name for folder in (path.parent, *folders) if (folder / name).is_file()]
+            if hits:
+                todo.append(hits[0].resolve())
+            else:
+                missing.append(f"{path.name} includes {name}, which is not in the repository")
+    return missing
+
+
+def changed(program):
+    return program.dxil.startswith((OVERRIDES, SHADERS + "/pt/")) or program.name in CHANGED
+
+
+def table(rows):
+    lines = ["| DXIL | HLSL source | Profile | Entry | Defines | After dxc | Command |", "|---|---|---|---|---|---|---|"]
+    for program in rows:
+        folder = Path(program.dxil).parent.as_posix().removeprefix(SHADERS).strip("/")
+        name = f"{folder}/{Path(program.dxil).name}".lstrip("/")
+        post = ", ".join(step.__name__ for step in program.post) or "-"
+        defines = ", ".join(f"`{define}`" for define in program.defines) or "-"
+        lines.append(f"| `{name}` | `{program.source}` | `{program.option('-T', '?')}` | `{program.option('-E', 'main')}` "
+                     f"| {defines} | {post} | `{program.command}` |")
+    return "\n".join(lines)
+
+
+def markdown(all_programs):
+    new = [program for program in all_programs if changed(program)]
+    old = [program for program in all_programs if not changed(program)]
+    return HEAD.format(base=BASE, new=len(new), shaders=SHADERS) + table(new) + (
+        f"\n\n## Programs unchanged since `{BASE}`\n\n") + table(old) + "\n"
+
+
+HEAD = """# How the native renderer's DXIL is made
+
+Written by `python shaders/native/build_all.py --write-md`. Do not edit the tables by hand.
+
+Every command runs from the root of the repository. DXIL paths are relative to `{shaders}`.
+`dxc` is the Windows SDK's 10.0.26100.0 (`dxcompiler.dll` 1.8.2502.11), with `dxil.dll` beside it so the result is signed.
+The programs in `pt/` are the exception: `pt/compile_shaders.sh` made them with the compiler in `pt/DXC_VERSION.txt`, so
+the SDK's compiler accepts the same commands but gives other bytes. `pt/SHA256SUMS` ties those programs to their sources.
+With dxc and the step below, the commands give the tracked bytes of every other program but those under
+"Known gaps".
+
+```
+python shaders/native/build_all.py --check
+python shaders/native/build_all.py --verify-compile 0c028454b58543f0 guides
+python shaders/native/build_all.py --verify-compile all --assembler PATH
+```
+
+`--check` needs no compiler. `--verify-compile` compiles into a temporary directory and never writes a tracked `.dxil`.
+
+## The step after dxc
+
+Where "After dxc" names a function, the command alone does not give the tracked program. The function edits the listing
+of `dxc -dumpbin`, and `native/tools/meshes/asm.cpp` assembles, validates and signs the result. The functions:
+
+- `restore_mad` (`build_ada_lighting.py`): `-Gis` also marks explicit `mad`s precise. This lets them fuse again.
+- `surface_barycentrics` (`build_wave21.py`): restores the declared `SV_Barycentrics` mask.
+
+## Concrete road normals
+
+Both `d4f7cbbbf181e452` entries use `road_normals.hlsli` to compute fine gradients before the layer branches
+and compensate for up to two levels of negative sampler bias on the four normal maps. Set
+`LARP_PC_ROAD_NORMALS=0` before launch to use the pack's road shaders.
+
+## Known gaps
+
+- `488b335d556ef168` and `b0e293b1b8fa5a77` (pixel and quad-mask-pixel): their sources include
+  `d3bf7d8dc468a3d7.pixel.hlsl`, which is not in the repository. The commands below fail until it is added, and
+  `--check` fails for it. The file they were made with has the git blob hash `9d79edafe5a656feddcf7ce2723af1d6d16f1057`
+  (LF line ends). The version in commit `934d72a5` is another one and gives other programs.
+- `64ea0f3428db6a24.quad-mask-pixel`: made with `-D QUAD_MASK=1`, but the source tests `QUAD_MASK`. The tracked program is
+  therefore byte for byte the pixel program and has no coverage mask. `-D QUAD_MASK=1` compiles the masked path.
+- `3e6992c064c72c10.mesh`: after `restore_mad`, the unreferenced `t255, space1` view and an empty primitive signature were
+  added to the listing by hand. No script here does that, so the bytes are not reproduced.
+
+## Programs new or changed since `{base}` ({new})
+
+"""
+
+
+def check():
+    all_programs = programs()
+    errors, warnings = [], []
+    known = {program.dxil: program for program in all_programs}
+    tracked = {path.relative_to(ROOT).as_posix() for path in (ROOT / SHADERS).rglob("*.dxil")}
+    errors += [f"{path}: no command for it" for path in sorted(tracked - set(known))]
+    errors += [f"{path}: listed, but there is no such file" for path in sorted(set(known) - tracked)]
+    for program in all_programs:
+        if not program.problems and not (ROOT / program.source).is_file():
+            program.problems.append(f"no source {program.source}")
+        errors += [f"{program.name}: {problem}" for problem in program.problems + missing_includes(program)]
+
+    pack = (ROOT / PACK).read_text(encoding="utf-8")
+    pack = pack[pack.index("const BUILTIN_NATIVE:"):]
+    pack = pack[:pack.index("\n];")]
+    embedded = set()
+    entries = re.findall(r'BuiltinNative \{ hash: 0x([0-9a-f_]+), stage: Stage::(\w+),.*?include_bytes!\("([^"]+)"\)', pack)
+    if len(entries) != pack.count("BuiltinNative {"):
+        errors.append("pack.rs: an entry of BUILTIN_NATIVE does not read as expected")
+    for key, stage, path in entries:
+        name = f"{key.replace('_', '')}.{STAGES.get(stage, stage)}.dxil"
+        embedded.add(f"{OVERRIDES}/{name}")
+        if path != f"../../shaders/native_overrides/{name}":
+            errors.append(f"pack.rs: {name} embeds {path}")
+    overrides = {path for path in tracked if path.startswith(OVERRIDES)}
+    errors += [f"{path}: in BUILTIN_NATIVE, but there is no such file" for path in sorted(embedded - overrides)]
+    errors += [f"{path}: not in BUILTIN_NATIVE" for path in sorted(overrides - embedded)]
+
+    for path in sorted(overrides):
+        if path.endswith(".quad-mask-pixel.dxil"):
+            pixel = ROOT / path.replace(".quad-mask-pixel.", ".pixel.")
+            if pixel.is_file() and pixel.read_bytes() == (ROOT / path).read_bytes():
+                warnings.append(f"{path}: the same bytes as the pixel program, so it has no coverage mask")
+
+    # The base commit is absent from shallow clones.
+    diff = subprocess.run(["git", "diff", "--name-only", "--diff-filter=d", BASE, "--", "*.dxil"],
+                          cwd=ROOT, capture_output=True, text=True)
+    listed = {program.dxil for program in all_programs if changed(program)}
+    if diff.returncode:
+        warnings.append(f"commit {BASE} is not here: the list of changed programs is not checked")
+    elif set(diff.stdout.split()) != listed:
+        errors.append(f"changed since {BASE} and not listed so, or the reverse: {sorted(set(diff.stdout.split()) ^ listed)}")
+    if not BUILD_MD.is_file() or BUILD_MD.read_text(encoding="utf-8") != markdown(all_programs):
+        errors.append("BUILD.md is not up to date: run --write-md")
+
+    for line in warnings:
+        print("warning:", line)
+    for line in errors:
+        print("error:", line)
+    print(f"{len(entries)} programs in BUILTIN_NATIVE, {len(tracked)} .dxil files, {len(listed)} changed since {BASE}: "
+          f"{len(errors)} errors, {len(warnings)} warnings")
+    return not errors
+
+
+def compile_one(program, dxc, assembler):
+    """Returns (ok, message)."""
+    if program.problems:
+        return False, program.problems[0]
+
+    def run(args):
+        return subprocess.run([str(arg) for arg in args], cwd=ROOT, capture_output=True, text=True)
+
+    def listing(path):
+        done = run([dxc, "-dumpbin", path])
+        if done.returncode:
+            raise ValueError(f"-dumpbin rc = {done.returncode}")
+        return done.stdout
+
+    with tempfile.TemporaryDirectory(prefix="native-dxil-") as work:
+        made = Path(work) / "compiled.dxil"
+        done = run([dxc, "-nologo", *program.flags, "-Fo", made, program.source])
+        if done.returncode or not made.is_file():
+            return False, f"rc = {done.returncode}: {(done.stderr or done.stdout).strip()[:300]}"
+        tracked = ROOT / program.dxil
+        step = ""
+        if program.post and not assembler:
+            return True, "rc = 0, not compared: give --assembler for the step after dxc"
+        try:
+            if program.post:
+                text = listing(made)
+                for edit in program.post:
+                    text = edit(text)
+                edited, made = Path(work) / "edited.ll", Path(work) / "assembled.dxil"
+                edited.write_bytes(text.encode("utf-8"))
+                done = run([assembler, edited, made])
+                if done.returncode or not made.is_file():
+                    return False, f"assembler rc = {done.returncode}: {done.stdout.strip()[:300]}"
+                step = " after the listed step"
+            if made.read_bytes() == tracked.read_bytes():
+                return True, "rc = 0, same bytes" + step
+            if listing(made) == listing(tracked):
+                return True, "rc = 0, same listing, other bytes" + step
+        except ValueError as error:
+            return False, str(error)
+        return True, "rc = 0, DIFFERS from the tracked program" + step
+
+
+def verify(names, dxc, assembler):
+    all_programs = programs()
+    chosen = {}
+    for name in names:
+        hits = [program for program in all_programs
+                if name == "all" or name in (program.name, Path(program.dxil).stem, Path(program.dxil).name.split(".")[0])]
+        if not hits:
+            print(f"error: no program {name}")
+            return False
+        chosen.update((program.dxil, program) for program in hits)
+    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+        results = list(pool.map(lambda program: compile_one(program, dxc, assembler), chosen.values()))
+    for program, (ok, message) in zip(chosen.values(), results):
+        print(f"{'ok  ' if ok else 'FAIL'} {program.name} [{program.option('-T', '?')}]: {message}")
+    failed = sum(not ok for ok, _ in results)
+    print(f"{len(results) - failed} of {len(results)} compiled")
+    return not failed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--check", action="store_true")
+    action.add_argument("--verify-compile", nargs="+", metavar="NAME")
+    action.add_argument("--write-md", action="store_true")
+    parser.add_argument("--dxc", default=os.environ.get("DXC") or DXC)
+    parser.add_argument("--assembler", type=lambda path: Path(path).resolve())
+    args = parser.parse_args()
+    if args.write_md:
+        BUILD_MD.write_text(markdown(programs()), encoding="utf-8")
+        return 0
+    return 0 if (check() if args.check else verify(args.verify_compile, args.dxc, args.assembler)) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

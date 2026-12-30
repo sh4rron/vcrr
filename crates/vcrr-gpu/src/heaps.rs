@@ -200,8 +200,9 @@ impl Kind {
 
     fn spares(self, dedicated: u64) -> usize {
         match self {
-            Kind::Card if dedicated == 0 || large_card(dedicated) => card_spares(),
-            Kind::CardSlabs if dedicated >= TINY_CARD => 1,
+            Kind::Card if dedicated == 0 || !low_end(dedicated) => card_spares(),
+            Kind::CardSlabs | Kind::CardTiles | Kind::CardRtTiles if dedicated != 0 && !low_end(dedicated) => 2,
+            Kind::CardSlabs | Kind::CardRtTiles if dedicated >= TINY_CARD => 1,
             Kind::CardSlabs | Kind::CardRtTiles => 0,
             _ => 1,
         }
@@ -494,11 +495,13 @@ fn card_spares() -> usize {
 }
 
 const CARD_SPARES_LARGE: usize = 6;
+const CARD_SPARES_MID: usize = 4;
 
 fn card_spares_for(raw: Option<&str>, dedicated_vram: u64) -> usize {
     match raw.and_then(|v| v.trim().parse::<usize>().ok()) {
         Some(n) => n.clamp(1, 32),
         None if large_card(dedicated_vram) => CARD_SPARES_LARGE,
+        None if dedicated_vram != 0 && !low_end(dedicated_vram) => CARD_SPARES_MID,
         None => 1,
     }
 }
@@ -1037,9 +1040,10 @@ mod tests {
     fn card_spares_are_six_from_a_20_gb_class_card_and_follow_the_switch() {
         const GIB: u64 = 1 << 30;
         assert_eq!(card_spares_for(None, 0), 1);
-        assert_eq!(card_spares_for(None, 12 * GIB), 1);
-        assert_eq!(card_spares_for(None, 16_376 << 20), 1);
-        assert_eq!(card_spares_for(None, 16 * GIB), 1);
+        assert_eq!(card_spares_for(None, 8 * GIB), 1);
+        assert_eq!(card_spares_for(None, 12 * GIB), 4);
+        assert_eq!(card_spares_for(None, 16_376 << 20), 4);
+        assert_eq!(card_spares_for(None, 16 * GIB), 4);
         assert_eq!(card_spares_for(None, 20 * GIB), 6);
         assert_eq!(card_spares_for(None, 24 * GIB), 6);
         assert_eq!(card_spares_for(None, 32 * GIB), 6);
@@ -1221,7 +1225,9 @@ mod lifetime_heap_tests {
                 assert_eq!(kind.resolved(vram), kind);
                 assert_eq!(card_heap_size(kind, vram), mib << 20);
             }
-            assert_eq!(card_spares_for(None, vram), 1);
+            assert_eq!(card_spares_for(None, vram), 4);
+            assert_eq!(Kind::CardSlabs.spares(vram), 2);
+            assert_eq!(Kind::CardRtTiles.spares(vram), 2);
         }
         for vram in [20 << 30, 24 << 30, 96 << 30] {
             for kind in CARD_KINDS {

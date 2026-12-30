@@ -12,6 +12,8 @@ pub struct Hardware {
     pub nvidia: bool,
     /// An RTX 40 or later: DLSS frame generation.
     pub framegen: bool,
+    /// Modern GPU suitable for VCRR Native engine by default (RTX 20+ or non-NVIDIA 6 GB+ VRAM).
+    pub native_ready: bool,
     /// NVIDIA's own number (e.g. "596.21"), else Windows' driver version.
     pub driver: String,
     /// NVIDIA's number as a value, for the "old driver" check.
@@ -100,6 +102,8 @@ pub fn detect() -> Hardware {
                 hw.vram_gb = vram as f64 / (1u64 << 30) as f64;
                 hw.nvidia = desc.VendorId == 0x10de;
                 hw.framegen = hw.nvidia && rtx_generation(&hw.gpu).is_some_and(|g| g >= 4);
+                hw.native_ready = (hw.nvidia && rtx_generation(&hw.gpu).is_some_and(|g| g >= 2) && hw.vram_gb >= 5.5)
+                    || (!hw.nvidia && hw.vram_gb >= 6.0);
                 if let Ok(umd) = adapter.CheckInterfaceSupport(&IDXGIDevice::IID) {
                     let umd = umd as u64;
                     if hw.nvidia {
@@ -300,6 +304,7 @@ pub fn power() -> Power {
 /// The card the last run drew on, from its log: `host device: selected ... adapter adapter=NAME
 /// vendor=...`, else the header's `gpu            NAME (vendor 0x10de, ...` line.
 pub fn adapter_in_log(log: &str) -> Option<String> {
+    let log = crate::errors::plain(log);
     for line in log.lines().take(20_000) {
         if line.contains("host device: selected")
             && let Some(at) = line.find(" adapter=")
@@ -307,6 +312,11 @@ pub fn adapter_in_log(log: &str) -> Option<String> {
             let rest = &line[at + 9..];
             let end = rest.find(" vendor=").unwrap_or(rest.len());
             return Some(rest[..end].trim_matches('"').trim().to_string());
+        }
+        if let Some((_, rest)) = line.split_once("PC renderer: the card: ")
+            && let Some((name, _)) = rest.split_once(", LUID")
+        {
+            return Some(name.trim().to_string());
         }
         if let Some(rest) = line.strip_prefix("gpu ")
             && let Some(end) = rest.find(" (vendor")
@@ -334,6 +344,8 @@ mod power_tests {
         assert_eq!(adapter_in_log(log).as_deref(), Some("NVIDIA GeForce RTX 4060 Laptop GPU"));
         let head = "gpu            AMD Radeon 780M Graphics (vendor 0x1002, device 0x15bf), driver 32.0.12011.1036";
         assert_eq!(adapter_in_log(head).as_deref(), Some("AMD Radeon 780M Graphics"));
+        let native = "\u{1b}[2m2026-12-29T16:27:48Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m vcrr_pc::render::card: PC renderer: the card: NVIDIA GeForce RTX 4060 Laptop GPU, LUID 000000000001550f, 7956 MiB";
+        assert_eq!(adapter_in_log(native).as_deref(), Some("NVIDIA GeForce RTX 4060 Laptop GPU"));
         assert_eq!(adapter_in_log("nothing"), None);
     }
 }

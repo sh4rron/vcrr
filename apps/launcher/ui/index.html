@@ -194,6 +194,8 @@
         </div>
         <div class="card quick hidden" id="quick">
           <div class="card-head"><h3 data-i="q.t"></h3><span class="sub" data-i="q.s"></span><button class="btn small q-auto" id="q-auto"><svg class="ic sm"><use href="#i-sparkles"/></svg><span data-i="q.auto"></span></button></div>
+          <div class="q-row hidden" id="q-engine-row"><span class="q-l" data-i="q.engine"></span><div class="seg" id="q-engine"></div></div>
+          <div class="q-row hidden" id="q-compile-row"><span class="q-l" data-i="q.compile"></span><div class="seg" id="q-compile"></div></div>
           <div class="q-row"><span class="q-l" data-i="q.preset"></span><div class="seg" id="q-preset"></div></div>
           <div class="q-row"><span class="q-l" data-i="st.res"></span><div class="seg" id="q-res"></div></div>
           <div class="q-row"><span class="q-l" id="q-mode-l"></span><div class="seg" id="q-mode"></div></div>
@@ -216,7 +218,11 @@
         </div>
         <div class="card banner hidden" id="update-banner">
           <div class="tile accent"><svg class="ic"><use href="#i-down"/></svg></div>
-          <div class="grow"><b id="upd-title"></b><span class="sub" id="upd-notes"></span></div>
+          <div class="grow">
+            <b id="upd-title"></b>
+            <span class="sub" id="upd-notes"></span>
+            <div class="upd-prog hidden" id="upd-prog"><div class="upd-bar"><div class="upd-fill" id="upd-fill"></div></div><small id="upd-prog-t"></small></div>
+          </div>
           <button class="btn" id="upd-what" data-i="u.what"></button>
           <button class="btn primary" id="upd-install" data-i="u.get"></button>
         </div>
@@ -234,6 +240,7 @@
         <header class="page-head"><h1 data-i="n.settings"></h1><p class="lede" data-i="st.s"></p></header>
         <h4 class="group-title" data-i="st.g.picture"></h4>
         <div class="card group">
+          <div class="row hidden" id="st-engine-row"><div class="grow"><b data-i="st.engine"></b><span class="sub" data-i="st.engine.d"></span></div><div class="seg" id="seg-engine"></div></div>
           <div class="row"><div class="grow"><b data-i="st.preset"></b><span class="sub" data-i="st.preset.d"></span></div><div class="seg" id="seg-preset"></div></div>
           <div class="row"><div class="grow"><b data-i="st.console"></b><span class="sub" data-i="st.console.d"></span></div><div class="seg" id="seg-console"></div></div>
           <div class="row"><div class="grow"><b data-i="st.res"></b><span class="sub" data-i="st.res.d"></span></div><select class="select" id="sel-res"></select></div>

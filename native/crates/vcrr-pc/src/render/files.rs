@@ -1,0 +1,2260 @@
+//! The textures of the game's files, from their bytes to the slots that show them (`docs/PC_RENDER.md`, "The files' textures").
+//!
+//! The engine decides by itself which levels of a texture it wants, asks the storage queue for their bytes and writes the views. Where it kept
+//! the address of the levels' memory it has a **handle** now ([`super::handles`]: the functions in which it took, grew and gave back that memory
+//! are replaced for good). Here are the books of those handles ([`Files`]): which levels a texture has, which are on their way, which slots
+//! show it.
+//!
+//! The levels a handle is to have next are a [`Change`]. The bytes of its reads land in buffers of ours; the thread that brings the last of one
+//! lays the levels in it out in rows. When all are there, a texture for just these levels is filled by the card's copying queue: with the rows,
+//! and with the levels the older one has already. Then the handle's slots are written anew, and the older texture goes when no list reads it.
+//! So the picture never waits for a texture, and what it shows is always whole. Only work that would read one that is on its way, and may be done
+//! only once, waits for it ([`Files::wait`]).
+//!
+//! A texture nobody shows any more stays on the card as long as there is room ([`Store`]): when the engine wants it again, nothing is read.
+//!
+//! The few textures the title fills itself lie in memory of its own, at an address. Their handles are ours alone ([`Files::plain`]); every time the
+//! title says that it wrote one, what lies there becomes a new texture, which takes the place of the one before ([`Plain`]).
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock, Weak};
+use std::time::{Duration, Instant};
+
+use vcrr_formats::texture::Layout;
+use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12Resource};
+use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+use windows::Win32::System::Threading::GetCurrentProcess;
+
+use super::fast::Map;
+use super::files_card::{Card, Done, Job, Made, Tex, Upload, Worker};
+use super::files_tiles::{self as tiles, Key, Read, Rows};
+use super::handles::{self, Content, CpuImage, HANDLE, Kind, Loaded, Range};
+use super::limit::{self, Pressure};
+
+/// Whether the engine has a handle where it had an address.
+pub(crate) use super::handles::is_handle;
+
+/// Single rollback for streaming changes, independent of the existing per-feature switches.
+pub(super) fn stream_opt() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| super::dlss_inputs::says("VCRR_PC_STREAM_OPT"))
+}
+
+/// Rollback for the work taken out of the locks that frames, storage and upload threads share.
+pub(super) fn files_opt2() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| super::dlss_inputs::says("VCRR_PC_FILES_OPT2"))
+}
+
+/// Frames after which no list reads a slot any more that belonged to a handle the engine gave up.
+const FRAMES: u64 = 6;
+/// Of the card's memory, what textures nobody shows leave to everybody else.
+const RESERVE: u64 = 1 << 30;
+/// Maximum reserve left for driver, RT, FG and desktop when trimming unused textures.
+const KEPT_RESERVE_MAX: u64 = 2 << 30;
+/// Default caps on unused textures kept for reuse (`VCRR_KEPT_MIPS_MB` overrides).
+const KEPT_CAP_SMALL: u64 = 384 << 20;
+const KEPT_CAP_GUARDED: u64 = 256 << 20;
+const KEPT_CAP_TRIM: u64 = 320 << 20;
+const KEPT_CAP_MIDDLE: u64 = 768 << 20;
+const KEPT_CAP_LARGE: u64 = 1536 << 20;
+/// The same if Windows does not say how much there is: bytes of such textures.
+const UNTOLD: u64 = 1 << 30;
+
+// Nerr / upstream ab44cbd (GPL-3.0-or-later). The first sixteenth is typically stranded in live heaps.
+fn reclaimable(all: u64, spare: u64, adaptive: bool) -> u64 {
+    if adaptive { spare.saturating_sub(all / 16) } else { spare }
+}
+
+fn reserve(budget: u64, fg: bool) -> u64 {
+    if limit::tuned(budget) { limit::headroom(budget, fg) } else if fg { 1536 << 20 } else { RESERVE }
+}
+
+fn kept_reserve(budget: u64, fg: bool) -> u64 {
+    let floor = reserve(budget, fg);
+    if limit::tuned(budget) { floor } else { (budget / 7).clamp(floor, KEPT_RESERVE_MAX) }
+}
+
+fn kept_ceiling(budget: Option<u64>, manual_mb: Option<&str>) -> u64 {
+    if let Some(mb) = manual_mb.and_then(|v| v.trim().parse::<u64>().ok()) {
+        return mb.saturating_mul(1 << 20);
+    }
+    match budget {
+        Some(b) if b < (10 << 30) => KEPT_CAP_GUARDED,
+        Some(b) if b < (18 << 30) => KEPT_CAP_MIDDLE,
+        Some(_) => KEPT_CAP_LARGE,
+        None => UNTOLD,
+    }
+}
+
+fn kept_room(budget: Option<(u64, u64)>, spare: u64, kept: u64, beside: u64) -> u64 {
+    budget.map_or(UNTOLD, |(budget, used)| {
+        let others = used.saturating_sub(spare.saturating_add(kept));
+        // DXGI's local usage excludes L0 heaps. Keep the old spill penalty only outside the 8 GiB policy.
+        let penalty = if limit::tuned(budget) { 0 } else { beside };
+        budget.saturating_sub(kept_reserve(budget, super::card::fg_reserve())).saturating_sub(others).saturating_sub(penalty)
+    })
+}
+
+/// Conservative tier limit, also used when the worker has no pressure sample.
+fn kept_most(budget: Option<(u64, u64)>, spare: u64, kept: u64, beside: u64, manual_mb: Option<&str>) -> u64 {
+    kept_room(budget, spare, kept, beside).min(kept_ceiling(budget.map(|(b, _)| b), manual_mb))
+}
+
+struct Recycle {
+    pressure: Pressure,
+    short: bool,
+    trim: bool,
+}
+
+impl Recycle {
+    /// Allow the tuned 8 GiB tier to exceed the general 320 MiB trim cap only while both
+    /// the upload worker and frame thread have room. Explicit caps still replace all tiers.
+    fn limit(&self, budget: Option<(u64, u64)>, spare: u64, kept: u64, beside: u64, manual_mb: Option<&str>) -> u64 {
+        let automatic = manual_mb.and_then(|s| s.trim().parse::<u64>().ok()).is_none();
+        if automatic && !self.short && self.pressure != Pressure::Tight && budget.is_some_and(|(room, _)| limit::tuned(room)) {
+            return kept_room(budget, spare, kept, beside).min(KEPT_CAP_SMALL);
+        }
+        let most = kept_most(budget, spare, kept, beside, manual_mb);
+        if automatic && self.trim && budget.is_some_and(|(room, used)| room <= 12 << 30 || room.saturating_sub(used) < 2560 << 20) {
+            most.min(KEPT_CAP_TRIM)
+        } else {
+            most
+        }
+    }
+}
+
+/// A hole in a still-live heap cannot pay for another heap, render target or ray structure. Under pressure count actual headroom,
+/// retaining at most half the surplus above the reserve. The ordinary tier and any smaller user cap still win.
+fn under_pressure(most: u64, budget: Option<(u64, u64)>, pressure: Pressure, enabled: bool) -> u64 {
+    if enabled && pressure == Pressure::Tight && let Some((room, used)) = budget {
+        most.min(room.saturating_sub(used).saturating_sub(reserve(room, super::card::fg_reserve())) / 2)
+    } else {
+        most
+    }
+}
+
+fn kept_asked() -> Option<&'static str> {
+    static ASKED: OnceLock<Option<String>> = OnceLock::new();
+    ASKED.get_or_init(|| std::env::var("VCRR_KEPT_MIPS_MB").ok()).as_deref()
+}
+/// Bytes of loaded textures that wait for a thread to lay them out. (Past it whoever brings one does it himself.)
+const STAGED: usize = 256 << 20;
+/// Memory for reads that is kept for the next ones, in blocks of two to the power of so much and more.
+const BLOCKS: usize = 96 << 20;
+const LEAST: u32 = 12;
+const CLASSES: usize = 16;
+/// How long the processor waits for a texture it wants to look into.
+const LOOK: Duration = Duration::from_secs(2);
+/// So often somebody looks after the textures in the title's memory ([`Files::look_over`]), at so many bytes of it at the most.
+const ROUND: Duration = Duration::from_millis(250);
+const ROUND_BYTES: u64 = 8 << 20;
+/// Frames after which one of them that no slot shows is forgotten.
+const ALONE: u64 = 600;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Tests: the card is through with a texture so long after its first bytes at the soonest (`VCRR_PC_RENDER_LATE_FILES`, milliseconds).
+fn late_files() -> Duration {
+    static LATE: OnceLock<Duration> = OnceLock::new();
+    *LATE.get_or_init(|| Duration::from_millis(std::env::var("VCRR_PC_RENDER_LATE_FILES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0)))
+}
+
+/// A texture of the files as a view shows it.
+#[derive(Clone)]
+pub(crate) struct FileTexture {
+    /// The view's words, with the levels as the texture has them.
+    pub(crate) words: [u32; 10],
+    /// (Whoever shows it holds the place it lies in.)
+    there: Arc<Made>,
+}
+
+impl FileTexture {
+    pub(crate) fn resource(&self) -> &ID3D12Resource {
+        &self.there.resource
+    }
+}
+
+/// Who writes the views of the files' textures into slots. A slot has a turn, which ends when something else is written into it.
+///
+/// Nobody hands a slot what it is to show: he says that there is something new, and `now` answers what there is at that moment. It is asked while
+/// the slot is nobody else's. So whoever is held up on his way to a slot never brings it something older than it has.
+pub(crate) trait Shows: Send + Sync {
+    /// The slot is still in this turn.
+    fn there(&self, slot: u32, turn: u32) -> bool;
+    /// There is something new for it, or what was on its way came to nothing.
+    fn arrived(&self, slot: u32, turn: u32, now: &dyn Fn() -> Seen);
+    /// The engine gave up what it shows some frames ago.
+    fn left(&self, slot: u32, turn: u32);
+    /// The title wrote what it shows. If that is still on its way (`now`), whoever reads the slot from now on waits for it.
+    fn awaited(&self, slot: u32, turn: u32, now: &dyn Fn() -> bool);
+}
+
+/// What a resource object that the engine asks for with a handle in the address's place is to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asked {
+    /// One of the texture behind the handle.
+    Given,
+    /// None: the handle is of a texture the engine streams, or of none any more.
+    Nothing,
+    Refused,
+}
+
+/// What there is to show of a handle just now.
+pub(crate) enum Seen {
+    /// This (`None`: the texture has no such view). `coming`: what the view is meant for is still on its way.
+    Here { what: Option<FileTexture>, coming: bool },
+    /// Nothing yet, but the card is about to have it.
+    Coming,
+    Nothing,
+}
+
+/// Blocks of memory reads go into, by size.
+#[derive(Default)]
+struct Blocks(Mutex<([Vec<usize>; CLASSES], usize)>);
+
+/// One of them.
+struct Block {
+    at: usize,
+    class: usize,
+    blocks: Arc<Blocks>,
+}
+
+impl Blocks {
+    fn layout(class: usize) -> std::alloc::Layout {
+        std::alloc::Layout::from_size_align(1 << (LEAST as usize + class), 64).expect("a power of two")
+    }
+
+    fn take(self: &Arc<Self>, bytes: usize) -> Block {
+        let class = (bytes.next_power_of_two().trailing_zeros().max(LEAST) - LEAST) as usize;
+        let free = {
+            let mut b = lock(&self.0);
+            let free = b.0.get_mut(class).and_then(Vec::pop);
+            b.1 -= if free.is_some() { Self::layout(class).size() } else { 0 };
+            free
+        };
+        let at = free.unwrap_or_else(|| {
+            let layout = Self::layout(class);
+            // SAFETY: a layout of some size. (Noughts: nobody ever sees what somebody else left there.)
+            let at = unsafe { std::alloc::alloc_zeroed(layout) };
+            if at.is_null() {
+                std::alloc::handle_alloc_error(layout);
+            }
+            at as usize
+        });
+        Block { at, class, blocks: self.clone() }
+    }
+}
+
+impl Drop for Block {
+    fn drop(&mut self) {
+        let bytes = Blocks::layout(self.class).size();
+        {
+            let mut b = lock(&self.blocks.0);
+            if self.class < CLASSES && b.1 + bytes <= BLOCKS {
+                b.0[self.class].push(self.at);
+                b.1 += bytes;
+                return;
+            }
+        }
+        // SAFETY: a block of this layout nobody else has.
+        unsafe { std::alloc::dealloc(self.at as *mut u8, Blocks::layout(self.class)) };
+    }
+}
+
+/// Where bytes of the game's files go that somebody wants at an address.
+pub(crate) enum Landing {
+    /// There.
+    There,
+    /// Into what the bytes of a texture's levels are read into, from this one of them on.
+    Texture(Arc<Buffer>, usize),
+    /// Partly into that: nowhere.
+    Across,
+}
+
+/// Where the bytes of one read land.
+pub(crate) struct Buffer {
+    block: Block,
+    bytes: usize,
+    handle: u64,
+    /// The change they are for (`None`: for nobody).
+    change: Option<u64>,
+    /// Where they lie in the texture's bytes.
+    offset: u64,
+    landed: Mutex<Landed>,
+}
+
+#[derive(Default)]
+struct Landed {
+    /// What is there: from, to. No two of them touch.
+    pieces: BTreeMap<usize, usize>,
+    bytes: usize,
+    failed: bool,
+}
+
+impl Landed {
+    /// These are there as well. (Some may come twice.)
+    fn add(&mut self, from: usize, to: usize) {
+        let (mut all, mut before) = ((from, to), 0);
+        while let Some((&a, &b)) = self.pieces.range(..=to).next_back().filter(|&(_, &end)| end >= from) {
+            self.pieces.remove(&a);
+            before += b - a;
+            all = (all.0.min(a), all.1.max(b));
+        }
+        self.pieces.insert(all.0, all.1);
+        self.bytes += all.1 - all.0 - before;
+    }
+}
+
+/// What a texture is called in the game's files, and its first level: the same name is the same picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Name {
+    path: u32,
+    index: u32,
+    first: u32,
+}
+
+/// A whole texture on the card.
+struct Stored {
+    tex: Arc<Tex>,
+    key: Key,
+    /// Handles that have it, or are about to. With none it is kept since then ([`Store::kept`]).
+    users: u32,
+    since: u64,
+    bytes: u64,
+}
+
+/// Every whole texture of a name.
+#[derive(Default)]
+struct Store {
+    named: Map<Name, Stored>,
+    /// Those nobody has, the one that was let go first in front.
+    kept: BTreeMap<u64, Name>,
+    kept_bytes: u64,
+    /// The last handle left before the copy worker allocated the texture. Recheck only these, by their unique keep number.
+    pending: Vec<u64>,
+    times: u64,
+}
+
+impl Store {
+    fn discard(&mut self, name: Name) {
+        if let Some(s) = self.named.remove(&name)
+            && s.users == 0
+        {
+            self.kept.remove(&s.since);
+            self.kept_bytes -= s.bytes;
+        }
+    }
+
+    /// A failed upload can have left the handle already, but must never stay kept as a cache hit.
+    fn discard_failed(&mut self, tex: &Arc<Tex>) {
+        let names: Vec<_> = self.named.iter().filter(|(_, s)| Arc::ptr_eq(&s.tex, tex)).map(|(&name, _)| name).collect();
+        for name in names {
+            self.discard(name);
+        }
+    }
+
+    fn find(&mut self, name: Name, key: &Key) -> Option<Arc<Tex>> {
+        if self.named.get(&name).is_some_and(|s| s.tex.upload_failed()) {
+            self.discard(name);
+            return None;
+        }
+        let s = self.named.get_mut(&name).filter(|s| s.key == *key)?;
+        if s.users == 0 {
+            self.kept.remove(&s.since);
+            self.kept_bytes -= s.bytes;
+        }
+        s.users += 1;
+        Some(s.tex.clone())
+    }
+
+    /// A new one has this name from now on, and one that has it. `false`: another in use has the name already.
+    fn enter(&mut self, name: Name, key: Key, tex: &Arc<Tex>) -> bool {
+        if tex.upload_failed() {
+            return false;
+        }
+        if let Some(s) = self.named.get(&name) {
+            if s.users > 0 && !s.tex.upload_failed() {
+                return false;
+            }
+            self.discard(name);
+        }
+        self.named.insert(name, Stored { tex: tex.clone(), key, users: 1, since: 0, bytes: 0 });
+        true
+    }
+
+    /// One less has it.
+    fn leave(&mut self, name: Name, tex: &Arc<Tex>) {
+        let Some(s) = self.named.get_mut(&name).filter(|s| Arc::ptr_eq(&s.tex, tex)) else { return };
+        if tex.upload_failed() {
+            self.discard(name);
+            return;
+        }
+        s.users -= 1;
+        if s.users == 0 {
+            // The last handle can go before there is a texture on the card, or there never is one. Kept with no bytes, what it takes later would count for
+            // nothing. (Whoever still fills it has it by itself.)
+            let bytes = tex.bytes();
+            if bytes == 0 {
+                self.named.remove(&name);
+                return;
+            }
+            self.times += 1;
+            (s.since, s.bytes) = (self.times, bytes);
+            self.kept.insert(s.since, name);
+            self.kept_bytes += s.bytes;
+        }
+    }
+
+    fn charge_pending(&mut self) {
+        self.pending.retain(|since| {
+            // Reused, evicted or replaced in the meantime.
+            let Some(name) = self.kept.get(since) else { return false };
+            let Some(s) = self.named.get_mut(name) else { return false };
+            let Some(bytes) = s.tex.allocated() else { return true };
+            s.bytes = bytes;
+            self.kept_bytes += bytes;
+            false
+        });
+    }
+
+    /// Lets go of those nobody has, but for so many bytes. How many went.
+    fn trim(&mut self, bytes: u64) -> u64 {
+        self.trim_into(bytes, None)
+    }
+
+    fn trim_into(&mut self, bytes: u64, mut retired: Option<&mut Vec<Arc<Tex>>>) -> u64 {
+        let mut n = 0;
+        while (bytes == 0 || self.kept_bytes > bytes)
+            && let Some((_, name)) = self.kept.pop_first()
+        {
+            if let Some(s) = self.named.remove(&name) {
+                self.kept_bytes -= s.bytes;
+                if let Some(retired) = &mut retired {
+                    retired.push(s.tex);
+                }
+                n += 1;
+            }
+        }
+        n
+    }
+}
+
+/// The levels a handle is to have next: from `first` on, of which `new` (from, up to) come with reads of their own.
+struct Change {
+    id: u64,
+    first: u32,
+    new: (u32, u32),
+    tex: Option<Arc<Tex>>,
+    /// Reads not all of whose bytes are laid out.
+    open: u32,
+    /// All of its reads are asked for.
+    issued: bool,
+    /// Levels and slices that are laid out, and their rows.
+    done: BTreeSet<(u32, u32)>,
+    uploads: Vec<Upload>,
+    name: Option<Name>,
+    /// Its texture was on the card already.
+    found: bool,
+    since: Option<Instant>,
+}
+
+/// What a loaded texture has beside the others: it came whole with its resource and never changes.
+struct Loading {
+    /// The title's texture names the handle, and whether anybody has said so.
+    named: bool,
+    told: bool,
+    /// Resource objects of the title's that stand for it.
+    objects: u32,
+    /// The beginning of its bytes, for the title's function that reads rows.
+    start: Arc<[u8]>,
+}
+
+/// What a texture in memory of the title's own has beside the others: the title writes it as often as it likes.
+struct Plain {
+    address: u64,
+    /// The [`sum`] of what it was made from the last time, and another one that was seen in its memory since.
+    sum: Option<u64>,
+    seen: Option<u64>,
+    // upstream e777546 (GPL-3.0-or-later).
+    /// The one on its way has begun to be read: what is written from now on may not be in it.
+    begun: bool,
+    /// It was written since then: it comes once more.
+    again: bool,
+    /// The object it belonged to is gone: what lies in the memory now may be anything.
+    left: bool,
+    /// No slot has shown it since this frame.
+    alone: Option<u64>,
+    /// The read on its way, and the one behind it, only make sure: nobody said that the title wrote. Until one of them finds other bytes what is
+    /// shown is right as far as anybody knows, so no list waits for them ([`Record::coming`]).
+    unasked: bool,
+    again_unasked: bool,
+    /// The frame in which a view of it was first written since another object may lie there. (`None`: in none yet.) What was read when that
+    /// object was made may be of the one before, so the views of that frame do wait.
+    viewed: Option<u64>,
+}
+
+impl Plain {
+    /// Whether what is on its way is known to be worth waiting for.
+    fn awaited(&self) -> bool {
+        !self.unasked || self.again && !self.again_unasked
+    }
+}
+
+/// CPU-supplied flat color images. Streamed resources are excluded at the
+/// call site; render targets, depth, UAVs, arrays and mip chains use other paths.
+fn dynamic_picture(key: &Key) -> bool {
+    use windows::Win32::Graphics::Dxgi::Common::*;
+    key[0] == windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DIMENSION_TEXTURE2D.0 as u32
+        && key[7] == (1 << 16 | 1)
+        && key[9] <= 1
+        && key[12] & 7 == 0
+        && matches!(
+            DXGI_FORMAT(key[8] as i32),
+            DXGI_FORMAT_R8G8B8A8_TYPELESS | DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+                | DXGI_FORMAT_B8G8R8A8_TYPELESS | DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+        )
+}
+
+/// A slot, its turn, and the words of its view (`None`: all of the texture).
+type Ask = (u32, u32, Option<[u32; 10]>);
+
+struct Record {
+    key: Key,
+    layout: Option<Arc<Layout>>,
+    kind: Kind,
+    cpu_read: bool,
+    shifted: bool,
+    content: Option<Content>,
+    changes: VecDeque<Change>,
+    changed: u64,
+    /// The first level of the last change.
+    target: u32,
+    /// The texture after every change that is complete, the name it has in the store, and whether nothing is missing in it.
+    latest: Option<Arc<Tex>>,
+    name: Option<Name>,
+    whole: bool,
+    /// The one the card is through with, and how many are on their way there.
+    shown: Option<Arc<Tex>>,
+    flying: u32,
+    /// Goes up with everything that came, or came to nothing.
+    came: u32,
+    /// The slots that show it: the slot's turn, and the view's words (`None`: all of the texture).
+    slots: Map<u32, (u32, Option<[u32; 10]>)>,
+    look_at: usize,
+    /// The finest level for the processor: its slices so far, and all of them.
+    plain: BTreeMap<u32, Vec<u8>>,
+    image: Option<CpuImage>,
+    loaded: Option<Loading>,
+    own: Option<Plain>,
+}
+
+impl Record {
+    fn new(key: Key, layout: Option<Arc<Layout>>, kind: Kind) -> Record {
+        Record {
+            key,
+            layout,
+            kind,
+            cpu_read: false,
+            shifted: false,
+            content: None,
+            changes: VecDeque::new(),
+            changed: 0,
+            target: 0,
+            latest: None,
+            name: None,
+            whole: false,
+            shown: None,
+            flying: 0,
+            came: 0,
+            slots: Map::default(),
+            look_at: 64,
+            plain: BTreeMap::new(),
+            image: None,
+            loaded: None,
+            own: None,
+        }
+    }
+
+    /// The slots that show it.
+    fn asks(&self) -> Vec<Ask> {
+        self.slots.iter().map(|(&slot, &(turn, words))| (slot, turn, words)).collect()
+    }
+
+    /// Whether what a view with these words shows of `tex` is about to be replaced.
+    fn coming(&self, words: Option<&[u32; 10]>, tex: &Tex) -> bool {
+        self.flying > 0 && self.own.as_ref().map_or_else(|| finer(words, tex), Plain::awaited)
+    }
+
+    fn mips(&self) -> u32 {
+        self.layout.as_ref().map_or(0, |l| l.desc.mips)
+    }
+
+    /// The levels a change to `first` brings itself: those the last one did not have. A part of a volume's bytes is worth nothing by itself; if one
+    /// before it may have come to nothing, a volume's change has to bring all.
+    fn brings(&self, first: u32) -> (u32, u32) {
+        let before = self.target;
+        if first < before
+            && self.layout.as_ref().is_some_and(|l| tiles::volume(l))
+            && (!self.whole || self.latest.as_ref().is_none_or(|t| t.held > before) || self.changes.iter().any(|c| c.first > before))
+        {
+            return (first, self.mips().max(first));
+        }
+        (first, before.max(first))
+    }
+}
+
+/// Keep adjacent releases from one frame together. A slot can return in a different turn, so keep every pair in release order.
+#[derive(Default)]
+struct Leaving {
+    batches: VecDeque<(u64, Vec<(u32, u32)>)>,
+}
+
+impl Leaving {
+    const BATCH: usize = 4096;
+
+    fn add(&mut self, frame: u64, slots: impl ExactSizeIterator<Item = (u32, u32)>) {
+        if slots.len() == 0 {
+            return;
+        }
+        if let Some((last, batch)) = self.batches.back_mut()
+            && *last == frame
+            && batch.len() + slots.len() <= Self::BATCH
+        {
+            batch.extend(slots);
+        } else {
+            self.batches.push_back((frame, slots.collect()));
+        }
+    }
+
+    fn front_frame(&self) -> u64 {
+        self.batches.front().map_or(u64::MAX, |l| l.0)
+    }
+
+    fn due(&mut self, now: u64) -> Option<impl Iterator<Item = Vec<(u32, u32)>> + use<>> {
+        let mut ready = std::iter::from_fn(|| {
+            let (since, _) = self.batches.front()?;
+            if since + FRAMES > now {
+                return None;
+            }
+            self.batches.pop_front().map(|(_, slots)| slots)
+        });
+        let first = ready.next()?;
+        let others: Vec<_> = ready.collect();
+        Some(std::iter::once(first).chain(others))
+    }
+}
+
+struct Books {
+    /// By a handle's number: which generation of it is the one there is, and that.
+    all: Vec<(u16, Option<Box<Record>>)>,
+    free: VecDeque<u32>,
+    /// The handles of the textures in the title's own memory, by address and description.
+    plain: BTreeMap<(u64, Key), u64>,
+    store: Store,
+    /// Slots of handles that were given up, and in which frame.
+    leaving: Leaving,
+    /// The frame of the first of them (`u64::MAX`: there are none), for frames that begin to see without the lock.
+    first_left: Arc<AtomicU64>,
+}
+
+fn record(all: &mut [(u16, Option<Box<Record>>)], handle: u64) -> Option<&mut Record> {
+    let (n, generation) = handles::parts(handle)?;
+    let (is, r) = all.get_mut(n as usize)?;
+    if *is == generation { r.as_deref_mut() } else { None }
+}
+
+impl Books {
+    fn get(&mut self, handle: u64) -> Option<&mut Record> {
+        record(&mut self.all, handle)
+    }
+
+    fn insert(&mut self, r: Record) -> Option<u64> {
+        let n = match self.free.pop_front() {
+            Some(n) => n,
+            None if self.all.len() < 1 << 24 => {
+                self.all.push((1, None));
+                self.all.len() as u32 - 1
+            }
+            None => return None,
+        };
+        let (generation, place) = &mut self.all[n as usize];
+        *place = Some(Box::new(r));
+        Some(handles::handle_of(n, *generation))
+    }
+
+    /// The handle names nothing any more: what it had is let go, and its slots are emptied when no list reads them.
+    fn remove(&mut self, handle: u64, frame: u64) -> Option<Box<Record>> {
+        self.get(handle)?;
+        let (n, _) = handles::parts(handle)?;
+        let (generation, place) = &mut self.all[n as usize];
+        let r = place.take()?;
+        *generation = generation.wrapping_add(1).max(1);
+        self.free.push_back(n);
+        if let Some(p) = &r.own {
+            self.plain.remove(&(p.address, r.key));
+        }
+        for c in r.changes.iter().filter(|c| c.found) {
+            if let (Some(name), Some(tex)) = (c.name, &c.tex) {
+                self.store.leave(name, tex);
+            }
+        }
+        if let (Some(name), Some(tex)) = (r.name, &r.latest) {
+            self.store.leave(name, tex);
+        }
+        if !r.slots.is_empty() {
+            self.leaving.add(frame, r.slots.iter().map(|(&slot, &(turn, _))| (slot, turn)));
+            self.left();
+        }
+        Some(r)
+    }
+
+    fn left(&self) {
+        self.first_left.store(self.leaving.front_frame(), Relaxed);
+    }
+}
+
+/// A texture that waits for a thread to lay it out.
+struct Load {
+    handle: u64,
+    tex: Arc<Tex>,
+    layout: Arc<Layout>,
+    bytes: Bytes,
+}
+
+enum Bytes {
+    /// Of a loaded one.
+    Kept(Vec<u8>),
+    /// In the title's memory, from here on.
+    At(u64),
+}
+
+#[derive(Default)]
+struct Counts {
+    /// Handles given out for whole ranges, for ranges that grow in place, and for loaded textures; given up.
+    whole: AtomicU64,
+    in_place: AtomicU64,
+    loaded: AtomicU64,
+    released: AtomicU64,
+    grown: AtomicU64,
+    shrunk: AtomicU64,
+    /// Changes that were answered from the card, and the bytes nobody had to read for them.
+    found: AtomicU64,
+    saved: AtomicU64,
+    reads: AtomicU64,
+    read: AtomicU64,
+    failed: AtomicU64,
+    /// Bytes laid out in rows, and microseconds that took.
+    laid: AtomicU64,
+    laying: AtomicU64,
+    /// Changes after which the texture stayed as it was, and textures with pieces nobody brought.
+    refused: AtomicU64,
+    patched: AtomicU64,
+    /// Textures shown, microseconds from their first bytes until then, in all and at the most.
+    shown: AtomicU64,
+    way: AtomicU64,
+    way_most: AtomicU64,
+    /// Uses of handles there are not (any more).
+    stale: AtomicU64,
+    trimmed: AtomicU64,
+    /// Cumulative logical cache bytes, not dedicated allocations or residency.
+    charged_late: AtomicU64,
+    pressure_trimmed: AtomicU64,
+    images: AtomicU64,
+    starts: AtomicU64,
+    objects: AtomicU64,
+    /// Of the textures in the title's memory: read, of these the same as before; writes the title told of, and those it did not; forgotten.
+    plain: AtomicU64,
+    same: AtomicU64,
+    written: AtomicU64,
+    unsaid: AtomicU64,
+    rebound: AtomicU64,
+    alone: AtomicU64,
+}
+
+/// See the module.
+pub(crate) struct Files {
+    card: Arc<Card>,
+    books: Mutex<Books>,
+    /// Reads whose bytes are not all there, by the address of their memory; how many.
+    buffers: RwLock<BTreeMap<usize, Arc<Buffer>>>,
+    reading: AtomicUsize,
+    blocks: Arc<Blocks>,
+    layouts: Mutex<Map<(Key, u32), Option<Arc<Layout>>>>,
+    tell: OnceLock<Weak<dyn Shows>>,
+    /// Goes up with every texture the card is through with.
+    done: (Mutex<u64>, Condvar),
+    loads: (Mutex<VecDeque<Load>>, Condvar),
+    staged: AtomicUsize,
+    /// When somebody looked after the textures in the title's memory, and where he stopped.
+    round: Mutex<(Instant, usize)>,
+    frame: AtomicU64,
+    /// [`Books::first_left`].
+    first_left: Arc<AtomicU64>,
+    counts: Counts,
+    odd: Mutex<BTreeMap<&'static str, u64>>,
+}
+
+/// A sum of bytes, to see whether they changed.
+fn sum(bytes: &[u8]) -> u64 {
+    const ODD: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mix = |s: u64, w: &[u8]| (s ^ u64::from_le_bytes(w.try_into().expect("eight"))).wrapping_mul(ODD).rotate_left(29);
+    let mut s = [bytes.len() as u64, 1, 2, 3];
+    let mut rows = bytes.chunks_exact(32);
+    for row in &mut rows {
+        for (s, w) in s.iter_mut().zip(row.chunks_exact(8)) {
+            *s = mix(*s, w);
+        }
+    }
+    let mut last = [0; 32];
+    last[..rows.remainder().len()].copy_from_slice(rows.remainder());
+    for (s, w) in s.iter_mut().zip(last.chunks_exact(8)) {
+        *s = mix(*s, w);
+    }
+    s.iter().fold(0, |all, s| mix(all, &s.to_le_bytes()))
+}
+
+/// Copies the title's memory from `address` on into `to`. `false`: there is not so much of it (any more).
+pub(super) fn copied(address: u64, to: &mut [u8]) -> bool {
+    // SAFETY: Windows reads our own process, and says so if it cannot; `to` has room for as much.
+    unsafe { ReadProcessMemory(GetCurrentProcess(), address as *const _, to.as_mut_ptr().cast(), to.len(), None) }.is_ok()
+}
+
+/// The word at `address` in the title's memory, if there is memory.
+///
+/// (Windows can also be asked what there is ([`super::buffers::readable`]). But it says how far that goes on, too, and looks at every page for
+/// it: on a gigabyte that is two milliseconds. This is one microsecond.)
+pub(super) fn word(address: u64) -> Option<u64> {
+    let mut bytes = [0; 8];
+    copied(address, &mut bytes).then(|| u64::from_le_bytes(bytes))
+}
+
+thread_local! {
+    /// What a thread copies the title's memory into.
+    static COPY: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Shows a copy of the title's memory (`None`: it cannot be read), and says its [`sum`].
+fn with_copy<R>(address: u64, bytes: usize, look: impl FnOnce(Option<(u64, &[u8])>) -> R) -> R {
+    /// So much is kept for the next one.
+    const KEEP: usize = 8 << 20;
+    COPY.with_borrow_mut(|copy| {
+        copy.resize(bytes, 0);
+        let done = copied(address, copy);
+        let r = look(done.then(|| (sum(copy), &copy[..])));
+        if copy.capacity() > KEEP {
+            *copy = Vec::new();
+        }
+        r
+    })
+}
+
+/// Whether the threads that lay loaded textures out go before the engine's workers (`VCRR_PC_TEX_THREADS_FIRST=0`: they do not).
+fn loads_go_first(asked: Option<&str>) -> bool {
+    !asked.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// What a texture shows with a view's words.
+fn shown(tex: &Arc<Tex>, words: Option<&[u32; 10]>) -> Option<FileTexture> {
+    Some(FileTexture { words: tex.view(words)?, there: tex.there()? })
+}
+
+/// A view asks for finer levels than the texture has.
+fn finer(words: Option<&[u32; 10]>, tex: &Tex) -> bool {
+    words.map_or(0, |w| w[4]) < tex.held
+}
+
+impl Files {
+    /// Bytes of the heaps its textures lie in, and how many of them nobody has.
+    pub(super) fn memory(&self) -> (u64, u64) {
+        self.card.memory()
+    }
+
+    pub(crate) fn new(device: &ID3D12Device) -> Result<Arc<Files>, String> {
+        let first_left = Arc::new(AtomicU64::new(u64::MAX));
+        Ok(Arc::new(Files {
+            card: Card::new(device)?,
+            books: Mutex::new(Books { all: Vec::new(), free: VecDeque::new(), plain: BTreeMap::new(), store: Store::default(), leaving: Leaving::default(), first_left: first_left.clone() }),
+            buffers: RwLock::default(),
+            reading: AtomicUsize::new(0),
+            blocks: Arc::default(),
+            layouts: Mutex::default(),
+            tell: OnceLock::new(),
+            done: Default::default(),
+            loads: Default::default(),
+            staged: AtomicUsize::new(0),
+            round: Mutex::new((Instant::now(), 0)),
+            frame: AtomicU64::new(0),
+            first_left,
+            counts: Counts::default(),
+            odd: Mutex::default(),
+        }))
+    }
+
+    /// Who writes the slots. (Once.)
+    pub(crate) fn shown_by(&self, who: Weak<dyn Shows>) {
+        let _ = self.tell.set(who);
+    }
+
+    fn books(&self) -> MutexGuard<'_, Books> {
+        lock(&self.books)
+    }
+
+    /// Counts something that should not be, and says the first of its kind whole.
+    fn odd(&self, what: &'static str, whole: impl FnOnce() -> String) {
+        let n = {
+            let mut all = lock(&self.odd);
+            let n = all.entry(what).or_default();
+            *n += 1;
+            *n
+        };
+        if n <= 3 {
+            tracing::info!(what, "PC renderer: a file's texture: {}", whole());
+        }
+    }
+
+    fn stale(&self, what: &'static str, handle: u64) {
+        self.counts.stale.fetch_add(1, Relaxed);
+        self.odd(what, || format!("of {handle:#x}, which there is not"));
+    }
+
+    fn layout(&self, key: &Key) -> Option<Arc<Layout>> {
+        self.layout_at(key, 0)
+    }
+
+    fn layout_at(&self, key: &Key, first: u32) -> Option<Arc<Layout>> {
+        if first != 0 && !stream_opt() {
+            return tiles::from_level(key, first).map(Arc::new);
+        }
+        let id = (*key, first);
+        let all = lock(&self.layouts);
+        if let Some(l) = all.get(&id) {
+            return l.clone();
+        }
+        let held = (!stream_opt()).then_some(all);
+        let l = if first == 0 { tiles::layout(key) } else { tiles::from_level(key, first) }.map(Arc::new);
+        let mut all = held.unwrap_or_else(|| lock(&self.layouts));
+        if let Some(known) = all.get(&id) {
+            return known.clone();
+        }
+        all.insert(id, l.clone());
+        drop(all);
+        if first == 0 && l.is_none() {
+            self.odd("a description nobody knows how it lies in memory", || format!("{key:x?}"));
+        }
+        l
+    }
+
+    // ---- What the engine wants.
+
+    fn open(&self, store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
+        let name = r.content.filter(|_| !r.cpu_read && r.layout.is_some()).map(|c| Name { path: c.path, index: c.index, first });
+        let found = name.and_then(|n| store.find(n, &r.key));
+        self.counts.found.fetch_add(u64::from(found.is_some()), Relaxed);
+        let tex = found.clone().or_else(|| r.layout.as_ref().map(|l| Tex::new(&self.card, &r.key, l, first)));
+        r.changed += 1;
+        r.target = first;
+        r.changes.push_back(Change {
+            id: r.changed,
+            first,
+            new,
+            tex,
+            open: 0,
+            issued: false,
+            done: BTreeSet::new(),
+            uploads: Vec::new(),
+            name,
+            found: found.is_some(),
+            since: None,
+        });
+    }
+
+    /// Completes what is complete, in the order it was asked for.
+    fn advance(&self, books: &mut Books, handle: u64) {
+        let Books { all, store, .. } = books;
+        let Some(r) = record(all, handle) else { return };
+        while r.changes.front().is_some_and(|c| c.issued && c.open == 0) {
+            let c = r.changes.pop_front().expect("just seen");
+            self.complete(store, handle, r, c);
+        }
+    }
+
+    fn complete(&self, store: &mut Store, handle: u64, r: &mut Record, c: Change) {
+        let (Some(l), Some(tex)) = (r.layout.clone(), c.tex) else { return };
+        let since = c.since.unwrap_or_else(Instant::now);
+        let mut name = c.name;
+        let (mut whole, mut uploads, mut kept) = (true, c.uploads, None);
+        if c.found {
+            // (It was sent to the card before this: nothing is to be done but to wait for its turn.)
+            if let (Some(n), Some(t)) = (c.name, &r.latest)
+                && Arc::ptr_eq(t, &tex)
+            {
+                return store.leave(n, &tex);
+            }
+        } else {
+            let (mips, slices, volume) = (l.desc.mips, tiles::slices(&l), tiles::volume(&l));
+            let before = r.latest.as_ref().map(|t| t.held);
+            let shrinks = c.new.0 == c.new.1;
+            // Levels it counts on that never came, or none of those it brings.
+            let lacks = c.new.1 < mips && before.is_none_or(|first| first > c.new.1);
+            let nothing = !shrinks && !c.done.iter().any(|&(level, _)| (c.new.0..c.new.1).contains(&level));
+            if shrinks && before == Some(c.first) {
+                return;
+            }
+            if lacks || nothing || c.first >= mips {
+                self.counts.refused.fetch_add(1, Relaxed);
+                return self.odd("levels that came to nothing", || format!("{handle:#x} from {} on, new {:?}, it has {before:?} of {mips}", c.first, c.new));
+            }
+            let pieces = |level: u32| (0..slices).map(move |s| (level, s));
+            let mut missing: Vec<(u32, u32)> = (c.new.0..c.new.1.min(mips)).flat_map(pieces).filter(|p| !c.done.contains(p)).collect();
+            let older = (c.first..mips).filter(|level| !(c.new.0..c.new.1).contains(level));
+            let count = older.clone().count() * slices as usize;
+            whole = missing.is_empty();
+            if count > 0
+                && let Some(old) = &r.latest
+            {
+                whole &= r.whole;
+                let mut parts = Vec::with_capacity(count);
+                for (level, slice) in older.flat_map(pieces) {
+                    match Card::common(old, &tex, level, slice) {
+                        Some(p) => parts.push(p),
+                        None => missing.push((level, slice)),
+                    }
+                }
+                kept = Some((old.clone(), parts));
+            }
+            if !missing.is_empty() {
+                whole = false;
+                // (What is whole is not given up for something that is not.)
+                if volume || r.whole {
+                    self.counts.refused.fetch_add(1, Relaxed);
+                    return self.odd("levels with pieces missing", || format!("{handle:#x} from {} on, new {:?}: {:?}", c.first, c.new, &missing[..missing.len().min(4)]));
+                }
+                self.counts.patched.fetch_add(1, Relaxed);
+                uploads.extend(self.card.blank(&tex, &l, &missing));
+            }
+            name = name.filter(|&n| whole && store.enter(n, r.key, &tex));
+        }
+        r.flying += 1;
+        self.card.send(Job { handle, into: tex.clone(), uploads, kept, since });
+        if let (Some(n), Some(old)) = (r.name.take(), r.latest.take()) {
+            store.leave(n, &old);
+        }
+        (r.latest, r.name, r.whole) = (Some(tex), name, whole);
+    }
+
+    // ---- Bytes.
+
+    /// Bytes of a buffer are there. The thread that brings the last of them lays them out.
+    /// Where bytes go that somebody wants there.
+    pub(super) fn landing(&self, at: usize, bytes: usize) -> Landing {
+        if self.reading.load(Relaxed) == 0 {
+            return Landing::There;
+        }
+        let end = at.saturating_add(bytes);
+        let all = self.buffers.read().unwrap_or_else(|e| e.into_inner());
+        let around = all.range(..=at).next_back().filter(|&(&a, b)| a + b.bytes > at);
+        let within = all.range(at..end).next().is_some_and(|(&a, _)| a > at);
+        match around {
+            Some((&a, b)) if end <= a + b.bytes => Landing::Texture(b.clone(), at - a),
+            None if !within => Landing::There,
+            _ => {
+                self.odd("a request past the end of a buffer", || format!("{bytes} bytes at {at:#x}"));
+                Landing::Across
+            }
+        }
+    }
+
+    pub(super) fn bytes_landed(&self, b: &Arc<Buffer>, from: usize, bytes: usize, ok: bool) {
+        let failed = {
+            let mut l = lock(&b.landed);
+            let was = l.bytes;
+            l.add(from, (from + bytes).min(b.bytes));
+            l.failed |= !ok;
+            if l.bytes < b.bytes || was == b.bytes {
+                return;
+            }
+            l.failed
+        };
+        self.buffers.write().unwrap_or_else(|e| e.into_inner()).remove(&b.block.at);
+        self.reading.fetch_sub(1, Relaxed);
+        if failed {
+            self.counts.failed.fetch_add(1, Relaxed);
+            self.odd("a read that failed", || format!("{} bytes at {:#x} of {:#x}", b.bytes, b.offset, b.handle));
+        }
+        let (layout, shift, tex, new, plain) = {
+            let mut books = self.books();
+            let Some(r) = books.get(b.handle) else { return };
+            let front = r.changes.front().map(|c| c.id);
+            let (cpu_read, shifted, kind, key, held) = (r.cpu_read, r.shifted, r.kind, r.key, r.latest.as_ref().map(|t| t.held));
+            let Some(c) = r.changes.iter_mut().find(|c| Some(c.id) == b.change) else { return };
+            c.since.get_or_insert_with(Instant::now);
+            match (r.layout.clone(), c.tex.clone()) {
+                (Some(l), Some(tex)) if !failed => {
+                    let shift = (shifted && c.first > 0).then_some((key, c.first));
+                    // A read of the whole texture for a few new levels: it also brings those an earlier change should have, if that came to nothing or may.
+                    let all = b.offset == 0 && b.bytes as u64 >= l.size && kind == Kind::InPlace && !shifted && !tiles::volume(&l);
+                    let more = all && c.new.0 < c.new.1 && c.new.1 < l.desc.mips && (held.is_none_or(|h| h > c.new.1) || front != Some(c.id));
+                    let new = if more { (c.first, l.desc.mips) } else { c.new };
+                    (l, shift, tex, new, cpu_read)
+                }
+                _ => {
+                    // (There is nothing to lay out: the change goes on without it.)
+                    c.open -= 1;
+                    return self.advance(&mut books, b.handle);
+                }
+            }
+        };
+        // A cube can have many separate reads of the same shifted layout. No tile math under the handle lock.
+        let image = shift.and_then(|(key, first)| self.layout_at(&key, first).map(|l| (l, first)));
+        let began = Instant::now();
+        // SAFETY: every byte of it is there, and nobody writes to it any more: requests that brought them are over.
+        let bytes = unsafe { std::slice::from_raw_parts(b.block.at as *const u8, b.bytes) };
+        let read = match &image {
+            Some((l, shift)) => Read { bytes, offset: b.offset, image: l, shift: *shift },
+            None => Read { bytes, offset: b.offset, image: &layout, shift: 0 },
+        };
+        let (pieces, partly) = read.pieces(new);
+        if partly {
+            self.odd("a read with levels cut in two", || format!("{} bytes at {:#x} of {:#x} for {new:?} of {:?}, slices of {:#x}", b.bytes, b.offset, b.handle, layout.desc, layout.slice_size));
+        }
+        let laid = if pieces.is_empty() { None } else { self.card.lay(&tex, &read, &pieces) };
+        let slices: Vec<(u32, Vec<u8>)> = if plain { pieces.iter().filter(|p| p.0 == 0).filter_map(|&p| Some((p.1, plain_rows(&read, p)?))).collect() } else { Vec::new() };
+        self.counts.laid.fetch_add(b.bytes as u64, Relaxed);
+        self.counts.laying.fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+        let mut books = self.books();
+        let Some(r) = books.get(b.handle) else { return };
+        r.plain.extend(slices);
+        if plain && r.image.is_none() && r.plain.len() as u32 >= tiles::slices(&layout) {
+            let slices = std::mem::take(&mut r.plain);
+            if files_opt2() {
+                // Megabytes to copy, with every handle locked, are too many. The read counts as open until the image is in its place, so nobody
+                // looks for it before.
+                drop(books);
+                let image = picture(&layout, 0, joined(slices));
+                books = self.books();
+                let Some(r) = books.get(b.handle) else { return };
+                r.image.get_or_insert(image);
+            } else {
+                r.image = Some(picture(&layout, 0, slices.into_values().flatten().collect()));
+            }
+        }
+        let Some(r) = books.get(b.handle) else { return };
+        let Some(c) = r.changes.iter_mut().find(|c| Some(c.id) == b.change) else { return };
+        if let Some((upload, done)) = laid {
+            c.uploads.push(upload);
+            c.done.extend(done);
+        }
+        if new.1 > c.new.1 && (new.0..new.1).all(|level| (0..tiles::slices(&layout)).all(|s| c.done.contains(&(level, s)))) {
+            c.new = new;
+        }
+        c.open -= 1;
+        self.advance(&mut books, b.handle);
+    }
+
+    /// Lays a loaded texture out and sends it to the card.
+    fn load(&self, handle: u64, tex: &Arc<Tex>, layout: &Arc<Layout>, bytes: &[u8]) {
+        let began = Instant::now();
+        let read = Read { bytes, offset: 0, image: layout, shift: 0 };
+        let (pieces, partly) = read.pieces((0, layout.desc.mips));
+        let (mut uploads, done) = match (!pieces.is_empty()).then(|| self.card.lay(tex, &read, &pieces)).flatten() {
+            Some((upload, done)) => (vec![upload], done),
+            None => (Vec::new(), Vec::new()),
+        };
+        let all = (0..layout.desc.mips).flat_map(|level| (0..tiles::slices(layout)).map(move |s| (level, s)));
+        let missing: Vec<(u32, u32)> = all.filter(|p| !done.contains(p)).collect();
+        if partly || !missing.is_empty() {
+            self.odd("a loaded texture whose bytes are not all there", || format!("{handle:#x}: {} bytes of {:?} ({}), {} pieces missing", bytes.len(), layout.desc, layout.size, missing.len()));
+            self.counts.patched.fetch_add(1, Relaxed);
+            uploads.extend(self.card.blank(tex, layout, &missing));
+        }
+        self.counts.laid.fetch_add(bytes.len() as u64, Relaxed);
+        self.counts.laying.fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+        self.card.send(Job { handle, into: tex.clone(), uploads, kept: None, since: began });
+    }
+
+    // ---- The title's own memory.
+
+    /// The handle of the texture of this description in memory of the title's own. (Nobody asked for it before: what lies there is on its way now.)
+    pub(crate) fn plain(&self, address: u64, desc: &[u32; 14]) -> Option<u64> {
+        let key = tiles::key(desc);
+        let layout = self.layout(&key).filter(|_| address != 0)?;
+        let mut books = self.books();
+        let handle = match books.plain.get(&(address, key)) {
+            Some(&handle) => handle,
+            None => {
+                let mut r = Record::new(key, Some(layout), Kind::Whole);
+                r.own = Some(Plain { address, sum: None, seen: None, begun: false, again: false, left: true, alone: None, unasked: false, again_unasked: false, viewed: None });
+                let handle = books.insert(r)?;
+                books.plain.insert((address, key), handle);
+                handle
+            }
+        };
+        let r = books.get(handle)?;
+        let p = r.own.as_mut()?;
+        p.alone = None;
+        if std::mem::take(&mut p.left) {
+            self.read_again(handle, r, false);
+        }
+        Some(handle)
+    }
+
+    /// The same if somebody asked for it before.
+    pub(crate) fn known(&self, address: u64, desc: &[u32; 14]) -> Option<u64> {
+        self.books().plain.get(&(address, tiles::key(desc))).copied()
+    }
+
+    /// What lies in the title's memory now is on its way to the card: at once, or behind the one that is. (One nobody has begun to read yet takes
+    /// it along: whoever waits for the last write waits for one less then.) `unasked`: only to make sure ([`Plain::unasked`]).
+    fn read_again(&self, handle: u64, r: &mut Record, unasked: bool) {
+        let (Some(p), Some(layout)) = (&mut r.own, &r.layout) else { return };
+        if r.flying > 0 {
+            if p.begun {
+                p.again_unasked = unasked && (!p.again || p.again_unasked);
+                p.again = true;
+            } else {
+                p.unasked &= unasked;
+            }
+            return;
+        }
+        (r.flying, p.begun, p.again, p.unasked) = (1, false, false, unasked);
+        let load = Load { handle, tex: Tex::new(&self.card, &r.key, layout, 0), layout: layout.clone(), bytes: Bytes::At(p.address) };
+        lock(&self.loads.0).push_back(load);
+        self.loads.1.notify_one();
+    }
+
+    /// Lays out what lies in the title's memory, if it is not what is shown already.
+    fn load_plain(&self, l: &Load, address: u64) {
+        self.counts.plain.fetch_add(1, Relaxed);
+        // (Before a byte of it is read.)
+        if let Some(p) = self.books().get(l.handle).and_then(|r| r.own.as_mut()) {
+            p.begun = true;
+        }
+        with_copy(address, l.layout.size as usize, |copy| {
+            let new = {
+                let mut books = self.books();
+                let Some(p) = books.get(l.handle).and_then(|r| r.own.as_mut()) else { return };
+                p.seen = None;
+                match copy {
+                    Some((sum, _)) => p.sum.replace(sum) != Some(sum),
+                    None => false,
+                }
+            };
+            match copy {
+                Some((_, bytes)) if new => self.load(l.handle, &l.tex, &l.layout, bytes),
+                Some(_) => {
+                    self.counts.same.fetch_add(1, Relaxed);
+                    self.arrive(l.handle, None, None);
+                }
+                None => {
+                    self.odd("a texture in memory that is not there", || format!("{address:#x}: {:?}", l.layout.desc));
+                    self.arrive(l.handle, None, None);
+                }
+            }
+        });
+    }
+
+    /// Looks after the textures in the title's memory, a part of them at a time. Those no slot shows any more are forgotten. The memory of the others is
+    /// compared with what they were made from: a write the title said nothing of is found so. (Twice the same, or it is being written.)
+    fn look_over(&self) {
+        let who = self.tell.get().and_then(Weak::upgrade);
+        let now = self.frame.load(Relaxed);
+        let mut looks = Vec::new();
+        // (What they had may take the driver a while to let go: not while the handles are locked.)
+        let mut gone = Vec::new();
+        {
+            let mut round = lock(&self.round);
+            let mut books = self.books();
+            let all: Vec<u64> = books.plain.values().copied().collect();
+            let (mut bytes, first) = (0, round.1);
+            for n in 0..all.len() {
+                let handle = all[(first + n) % all.len()];
+                let Some(r) = books.get(handle) else { continue };
+                if let Some(who) = &who {
+                    r.slots.retain(|&slot, &mut (turn, _)| who.there(slot, turn));
+                }
+                let (Some(p), Some(layout)) = (&mut r.own, &r.layout) else { continue };
+                if r.slots.is_empty() {
+                    if now >= *p.alone.get_or_insert(now) + ALONE && r.flying == 0 {
+                        self.counts.alone.fetch_add(1, Relaxed);
+                        gone.extend(books.remove(handle, now));
+                    }
+                    continue;
+                }
+                p.alone = None;
+                if r.flying == 0 && !p.left && (looks.is_empty() || bytes + layout.size <= ROUND_BYTES) {
+                    bytes += layout.size;
+                    looks.push((handle, p.address, layout.size as usize));
+                    round.1 = (first + n + 1) % all.len();
+                }
+            }
+            round.0 = Instant::now();
+        }
+        drop(gone);
+        for (handle, address, bytes) in looks {
+            let Some(sum) = with_copy(address, bytes, |copy| copy.map(|c| c.0)) else { continue };
+            let mut books = self.books();
+            let Some(r) = books.get(handle).filter(|r| r.flying == 0) else { continue };
+            let Some(p) = r.own.as_mut() else { continue };
+            if p.sum == Some(sum) {
+                p.seen = None;
+            } else if p.seen.replace(sum) == Some(sum) {
+                self.counts.unsaid.fetch_add(1, Relaxed);
+                let what = format!("{address:#x}: {:?}", r.layout.as_ref().map(|l| l.desc));
+                self.read_again(handle, r, false);
+                drop(books);
+                self.odd("a texture in memory the title wrote without a word", || what);
+            }
+        }
+    }
+
+    // ---- The card's end.
+
+    fn done(&self, what: Done) {
+        match what {
+            Done::Filled(job) => self.publish(job, true),
+            Done::Failed(job) => self.publish(job, false),
+            Done::Moved(tex) => self.moved(&tex),
+        }
+    }
+
+    /// A texture lies elsewhere from now on: the slots that show it are written anew. (Lists that read them have the other place until they have run.)
+    fn moved(&self, tex: &Arc<Tex>) {
+        let handles = lock(&tex.by).clone();
+        for handle in handles {
+            let told = self.books().get(handle).filter(|r| r.shown.as_ref().is_some_and(|t| Arc::ptr_eq(t, tex))).map_or(Vec::new(), |r| r.asks());
+            self.tell(handle, told);
+        }
+    }
+
+    /// Slots that show a handle are to look what there is to show now.
+    fn tell(&self, handle: u64, slots: Vec<Ask>) {
+        if let Some(who) = self.tell.get().and_then(Weak::upgrade) {
+            for (slot, turn, words) in slots {
+                who.arrived(slot, turn, &|| self.seen(handle, words.as_ref()));
+            }
+        }
+    }
+
+    /// The card is through with a texture: every slot that shows its handle shows it.
+    fn publish(&self, job: Job, filled: bool) {
+        let Job { handle, into: tex, uploads, kept, since } = job;
+        // (What the rows lay in is free again at once. But a buffer of its own for a large level takes the driver a while to let go: whoever waits
+        // for the texture has it first.)
+        let over = files_opt2().then_some((uploads, kept));
+        let there = filled && tex.there().is_some();
+        let late = late_files();
+        if !late.is_zero() {
+            std::thread::sleep(late.saturating_sub(since.elapsed()));
+        }
+        self.arrive(handle, there.then_some(&tex), (!filled).then_some(&tex));
+        drop(over);
+        if !filled {
+            return;
+        }
+        let (c, way) = (&self.counts, since.elapsed().as_micros() as u64);
+        c.shown.fetch_add(1, Relaxed);
+        c.way.fetch_add(way, Relaxed);
+        c.way_most.fetch_max(way, Relaxed);
+    }
+
+    /// What was on its way to a handle is there, or came to nothing.
+    fn arrive(&self, handle: u64, tex: Option<&Arc<Tex>>, failed: Option<&Arc<Tex>>) {
+        // (The one before may go with this: not while the handles are locked.)
+        let mut _before = None;
+        let told = {
+            let mut books = self.books();
+            if let Some(failed) = failed {
+                books.store.discard_failed(failed);
+            }
+            if let Some(tex) = tex {
+                // (Those that show something else by now are forgotten from time to time.)
+                let mut by = lock(&tex.by);
+                if by.len() >= 16 && by.len().is_power_of_two() {
+                    by.retain(|&h| books.get(h).is_some_and(|r| r.shown.as_ref().is_some_and(|t| Arc::ptr_eq(t, tex))));
+                }
+                if !by.contains(&handle) {
+                    by.push(handle);
+                }
+            }
+            books.get(handle).map_or(Vec::new(), |r| {
+                r.flying -= 1;
+                r.came = r.came.wrapping_add(1);
+                if let Some(failed) = failed {
+                    // Do not forget a later change that has already been queued. No unfilled levels
+                    // can be used as the basis of a new change, and the last shown texture stays.
+                    if r.latest.as_ref().is_some_and(|t| Arc::ptr_eq(t, failed)) {
+                        (r.latest, r.name, r.whole) = (None, None, false);
+                        if r.changes.is_empty() {
+                            r.target = r.mips();
+                        }
+                    }
+                    if let Some(p) = r.own.as_mut() {
+                        // An ordinary later read of the same bytes must not assume they reached the card.
+                        (p.sum, p.seen) = (None, None);
+                    }
+                }
+                if tex.is_some() {
+                    _before = std::mem::replace(&mut r.shown, tex.cloned());
+                }
+                // (A look that found what is shown already: no slot waits for it, and none has to be written anew.)
+                let nothing_new = tex.is_none() && failed.is_none() && r.shown.is_some() && r.own.as_ref().is_some_and(|p| !p.awaited());
+                if let Some(p) = r.own.as_ref().filter(|p| p.again) {
+                    let unasked = p.again_unasked;
+                    self.read_again(handle, r, unasked);
+                }
+                if nothing_new {
+                    return Vec::new();
+                }
+                // (A slot whose handle never had anything keeps what it showed before.)
+                if r.shown.is_some() || r.own.is_some() { r.asks() } else { Vec::new() }
+            })
+        };
+        self.tell(handle, told);
+        *lock(&self.done.0) += 1;
+        self.done.1.notify_all();
+    }
+
+    /// Sends textures to the card and shows them when they are there, until the process ends.
+    pub(crate) fn work(&self) {
+        crate::engine::placement::waited_for();
+        super::strayed::begin(self.card.luid());
+        let mut worker = Worker::default();
+        if limit::trims().burst {
+            self.trim();
+        }
+        loop {
+            worker.serve(&self.card, &mut |d| self.done(d), || self.trim());
+            worker.wait(&self.card);
+        }
+    }
+
+    /// The next one that waits for a thread to lay it out is through when this returns.
+    #[cfg(test)]
+    pub(crate) fn once(&self) {
+        let next = lock(&self.loads.0).pop_front();
+        if let Some(l) = next {
+            self.lay(&l);
+        }
+        let mut worker = Worker::default();
+        loop {
+            worker.turn(&self.card, &mut |d| self.done(d));
+            if worker.idle(&self.card) {
+                break;
+            }
+            worker.wait(&self.card);
+        }
+    }
+
+    /// Everything that was asked for is done when this returns.
+    #[cfg(test)]
+    pub(crate) fn settle(&self) {
+        loop {
+            let Some(l) = lock(&self.loads.0).pop_front() else { break };
+            self.lay(&l);
+        }
+        let mut worker = Worker::default();
+        loop {
+            worker.turn(&self.card, &mut |d| self.done(d));
+            if worker.idle(&self.card) {
+                break;
+            }
+            worker.wait(&self.card);
+        }
+        // (One that was written while it was on its way comes again.)
+        if !lock(&self.loads.0).is_empty() {
+            self.settle();
+        }
+    }
+
+    fn lay(&self, l: &Load) {
+        match &l.bytes {
+            Bytes::Kept(bytes) => {
+                self.load(l.handle, &l.tex, &l.layout, bytes);
+                self.staged.fetch_sub(bytes.len(), Relaxed);
+            }
+            Bytes::At(address) => self.load_plain(l, *address),
+        }
+    }
+
+    /// Lays loaded textures and those in the title's memory out, and looks after the latter, until the process ends.
+    pub(crate) fn work_loads(&self) {
+        if loads_go_first(std::env::var("VCRR_PC_TEX_THREADS_FIRST").ok().as_deref()) {
+            crate::engine::placement::waited_for();
+        }
+        loop {
+            let load = {
+                let mut all = lock(&self.loads.0);
+                loop {
+                    match all.pop_front() {
+                        Some(l) => break Some(l),
+                        // (One at a time is enough for that.)
+                        None if self.round.try_lock().is_ok_and(|r| r.0.elapsed() >= ROUND) => break None,
+                        None => all = self.loads.1.wait_timeout(all, ROUND).unwrap_or_else(|e| e.into_inner()).0,
+                    }
+                }
+            };
+            match load {
+                Some(l) => self.lay(&l),
+                None => self.look_over(),
+            }
+        }
+    }
+
+    /// Textures nobody shows go when the card has no room for them.
+    fn trim(&self) {
+        let (budget, pressure) = self.card.budget();
+        pressure.publish();
+        if let Some((room, used)) = budget {
+            self.card.fetch_back(super::strayed::bytes(), used, room);
+        }
+        let (all, spare, beside) = self.card.usage();
+        let mut retired = Vec::new();
+        let mut books = self.books();
+        let before = books.store.kept_bytes;
+        books.store.charge_pending();
+        let kept = books.store.kept_bytes;
+        if kept > before {
+            self.counts.charged_late.fetch_add(kept - before, Relaxed);
+        }
+        // (What nobody shows is no reason to stream less.)
+        if let Some((budget, used)) = budget {
+            crate::system::pool_size::card(used.saturating_sub(spare.saturating_add(kept)), budget.saturating_sub(RESERVE));
+        }
+        // The reserve applies to unused textures only. Leave the engine's live streaming pool unchanged.
+        let spare = reclaimable(all, spare, super::card::adaptive_trim());
+        let recycle = Recycle { pressure, short: super::card::short(), trim: super::dlss_inputs::vram_trim() };
+        let most = recycle.limit(budget, spare, kept, beside, kept_asked());
+        let target = under_pressure(most, budget, pressure, limit::trims().cache);
+        let gone = if stream_opt() { books.store.trim_into(target, Some(&mut retired)) } else { books.store.trim(target) };
+        if target < most && kept > target {
+            self.counts.pressure_trimmed.fetch_add(kept - books.store.kept_bytes, Relaxed);
+        }
+        drop(books);
+        // Dropping the last reference can enqueue a COM resource for collection. Keep that out of the handle lock.
+        drop(retired);
+        self.counts.trimmed.fetch_add(gone, Relaxed);
+    }
+
+    // ---- Views.
+
+    /// The view of a handle is written into a slot in this turn: what there is to show, and it is told of everything that comes.
+    pub(crate) fn view(&self, handle: u64, slot: u32, turn: u32, words: Option<&[u32; 10]>) -> Seen {
+        let mut books = self.books();
+        let Some(r) = books.get(handle) else {
+            drop(books);
+            self.stale("a view", handle);
+            return Seen::Nothing;
+        };
+        if r.slots.len() >= r.look_at {
+            if let Some(who) = self.tell.get().and_then(Weak::upgrade) {
+                r.slots.retain(|&s, &mut (turn, _)| who.there(s, turn));
+            }
+            r.look_at = (2 * r.slots.len()).max(64);
+        }
+        let previous = r.slots.insert(slot, (turn, words.copied()));
+        // A producer can recycle an address and publish another view after the
+        // creation notification, without a separate unlock. A previous frame
+        // may already have been copied by then. Recheck on publication only,
+        // never on draws or when the upload worker notifies existing slots.
+        // read_again coalesces queued work; load_plain skips identical bytes.
+        // Only the first frame of views since the memory changed hands makes
+        // lists wait for it. A menu that publishes its pictures every frame
+        // would otherwise hold up recording each time, up to BRING.
+        if let Some(p) = r.own.as_mut().filter(|p| !p.again && (r.flying == 0 || p.begun))
+            && previous.is_none_or(|(old, _)| old != turn)
+            && dynamic_picture(&r.key)
+        {
+            let now = self.frame.load(Relaxed);
+            let unasked = *p.viewed.get_or_insert(now) != now;
+            self.counts.rebound.fetch_add(1, Relaxed);
+            self.read_again(handle, r, unasked);
+        }
+        if stream_opt() {
+            return Self::snapshot(books, handle, words);
+        }
+        drop(books);
+        self.seen(handle, words)
+    }
+
+    /// What there is to show of a handle just now with these words.
+    fn seen(&self, handle: u64, words: Option<&[u32; 10]>) -> Seen {
+        Self::snapshot(self.books(), handle, words)
+    }
+
+    fn snapshot(mut books: MutexGuard<'_, Books>, handle: u64, words: Option<&[u32; 10]>) -> Seen {
+        let Some(r) = books.get(handle) else { return Seen::Nothing };
+        let (tex, coming) = match &r.shown {
+            Some(t) => (t.clone(), r.coming(words, t)),
+            None if r.flying > 0 => return Seen::Coming,
+            None => return Seen::Nothing,
+        };
+        drop(books);
+        Seen::Here { what: shown(&tex, words), coming }
+    }
+
+    /// What the books say of the textures a slot shows, for the log.
+    pub(crate) fn said_of(&self, slot: u32) -> String {
+        let books = self.books();
+        let of = books.all.iter().filter_map(|(_, r)| r.as_deref()).filter_map(|r| r.slots.get(&slot).map(|s| (r, s.0)));
+        let all: Vec<String> = of
+            .map(|(r, turn)| {
+                let own = r.own.as_ref().map(|p| format!(", the title's own at {:#x} (again: {}, left: {})", p.address, p.again, p.left));
+                let shown = r.shown.as_ref().map(|t| t.held);
+                let (what, open) = (&r.key[2..10], r.changes.iter().map(|c| (c.first, c.open, c.issued)).collect::<Vec<_>>());
+                format!("turn {turn}, {what:?} shown from {shown:?}, {} on their way, {} came, changes {open:?}{}", r.flying, r.came, own.unwrap_or_default())
+            })
+            .collect();
+        if all.is_empty() { "of nobody's".into() } else { all.join("; ") }
+    }
+
+    /// What a handle shows with these words right now, for work that is about to read it: one that is on its way is waited for.
+    pub(crate) fn now(&self, handle: u64, words: Option<&[u32; 10]>, limit: Duration) -> Option<FileTexture> {
+        let mut first = None;
+        let mut ready = || {
+            let mut books = self.books();
+            let Some(r) = books.get(handle) else { return true };
+            let first = *first.get_or_insert(r.came);
+            // (One the title writes faster than it is brought: the next may have been read before the last write, the one behind it was not.)
+            let enough = r.own.is_some() && r.came.wrapping_sub(first) >= 2;
+            enough || r.flying == 0 || r.shown.as_ref().is_some_and(|t| !r.coming(words, t))
+        };
+        if !ready() {
+            let _now = self.card.hurry(handle);
+            self.wait(limit, ready);
+        }
+        let tex = self.books().get(handle)?.shown.clone()?;
+        shown(&tex, words)
+    }
+
+    /// While somebody keeps this, nothing of the handle's is held for a later frame ([`Card::hurry`]).
+    pub(super) fn hurry(&self, handle: u64) -> super::files_card::Hurry<'_> {
+        self.card.hurry(handle)
+    }
+
+    /// Waits until something is so that textures which arrive make so. Whether it is.
+    pub(crate) fn wait(&self, limit: Duration, mut so: impl FnMut() -> bool) -> bool {
+        let end = Instant::now() + limit;
+        let mut done = lock(&self.done.0);
+        loop {
+            if so() {
+                return true;
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            done = self.done.1.wait_timeout(done, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+
+    pub(crate) fn frame(&self) {
+        self.card.begins();
+        crate::system::pool_frame();
+        let now = self.frame.fetch_add(1, Relaxed) + 1;
+        // (Most frames nothing leaves: those need not wait for whoever has the handles.)
+        if files_opt2() && now < self.first_left.load(Relaxed).saturating_add(FRAMES) {
+            return;
+        }
+        let gone = {
+            let mut books = self.books();
+            let due = books.leaving.due(now);
+            books.left();
+            due
+        };
+        if let Some(gone) = gone
+            && let Some(who) = self.tell.get().and_then(Weak::upgrade)
+        {
+            gone.flatten().for_each(|(slot, turn)| who.left(slot, turn));
+        }
+    }
+
+    /// A loaded texture nothing of the title's names any more goes. What it had is given back, for the caller to let go of without the lock.
+    #[must_use]
+    fn unnamed(&self, books: &mut Books, handle: u64) -> Option<Box<Record>> {
+        let over = books.get(handle).and_then(|r| r.loaded.as_ref()).is_some_and(|l| l.told && !l.named && l.objects == 0);
+        if !over {
+            return None;
+        }
+        self.counts.released.fetch_add(1, Relaxed);
+        books.remove(handle, self.frame.load(Relaxed))
+    }
+
+    pub(crate) fn line(&self) -> String {
+        let c = &self.counts;
+        let n = |v: &AtomicU64| v.load(Relaxed);
+        let (there, slots, flying, open, kept, kept_bytes, plain) = {
+            let b = self.books();
+            let all = b.all.iter().filter_map(|(_, r)| r.as_ref());
+            let (there, slots, flying, open) = all.fold((0, 0, 0, 0), |(t, s, f, o), r| (t + 1, s + r.slots.len(), f + r.flying, o + r.changes.len()));
+            (there, slots, flying, open, b.store.kept.len(), b.store.kept_bytes, b.plain.len())
+        };
+        let odd: Vec<String> = lock(&self.odd).iter().map(|(k, n)| format!("{k} ({n})")).collect();
+        let shown = n(&c.shown).max(1);
+        format!(
+            "files: {there} handles in {slots} slots ({} whole, {} that grow, {} loaded so far; {} given up), {} times finer, {} coarser, {open} changes open, {flying} on their way; \
+             {} reads with {} MiB ({} failed), {} answered from the card ({} MiB not read); {} MiB laid out in {:.0} ms; {} shown, {:.2} ms after their first bytes, {:.0} at the most; \
+             {} came to nothing, {} patched; {kept} kept with {} MiB, {} let go; the processor looked into {}, took {} beginnings; {} objects; {} stale; in the title's own memory {plain}: written {} times, and {} without a word; {} read, {} the same as before, {} \
+             forgotten; {} dynamic picture rechecks; {}; cache totals in MiB: {} charged after upload, {} trimmed under pressure{}",
+            n(&c.whole),
+            n(&c.in_place),
+            n(&c.loaded),
+            n(&c.released),
+            n(&c.grown),
+            n(&c.shrunk),
+            n(&c.reads),
+            n(&c.read) >> 20,
+            n(&c.failed),
+            n(&c.found),
+            n(&c.saved) >> 20,
+            n(&c.laid) >> 20,
+            n(&c.laying) as f64 / 1000.0,
+            n(&c.shown),
+            n(&c.way) as f64 / 1000.0 / shown as f64,
+            n(&c.way_most) as f64 / 1000.0,
+            n(&c.refused),
+            n(&c.patched),
+            kept_bytes >> 20,
+            n(&c.trimmed),
+            n(&c.images),
+            n(&c.starts),
+            n(&c.objects),
+            n(&c.stale),
+            n(&c.written),
+            n(&c.unsaid),
+            n(&c.plain),
+            n(&c.same),
+            n(&c.alone),
+            n(&c.rebound),
+            self.card.line(),
+            n(&c.charged_late) >> 20,
+            n(&c.pressure_trimmed) >> 20,
+            if odd.is_empty() { String::new() } else { format!("; odd: {}", odd.join(", ")) },
+        )
+    }
+}
+
+/// A piece's rows without gaps.
+fn plain_rows(read: &Read<'_>, piece: (u32, u32)) -> Option<Vec<u8>> {
+    let r = Rows::of(read.image, piece.0 - read.shift, 1);
+    let mut to = vec![0; r.bytes() as usize];
+    read.lay(&[piece], &[(0, r)], &mut to)[0].then_some(to)
+}
+
+/// The slices' rows, one behind the other.
+fn joined(slices: BTreeMap<u32, Vec<u8>>) -> Vec<u8> {
+    let mut all: Vec<Vec<u8>> = slices.into_values().collect();
+    if all.len() == 1 { all.remove(0) } else { all.concat() }
+}
+
+/// A level's rows, slice after slice, as the title's readers get them.
+fn picture(l: &Layout, level: u32, bytes: Vec<u8>) -> CpuImage {
+    let r = Rows::of(l, level, 1);
+    let of = |n: u32| (n >> level).max(1);
+    let depth = if tiles::volume(l) { of(l.desc.depth) } else { tiles::slices(l) };
+    CpuImage { bytes: bytes.into(), width: of(l.desc.width), height: of(l.desc.height), depth, row_bytes: r.row, rows: r.rows }
+}
+
+/// What the functions in place of the engine's streaming ask ([`super::handles`], which says what each is for).
+impl Files {
+    pub(super) fn hand_out(&self, range: &Range) -> u64 {
+        match range.kind {
+            Kind::Whole => &self.counts.whole,
+            Kind::InPlace => &self.counts.in_place,
+        }
+        .fetch_add(1, Relaxed);
+        let key = tiles::key(&range.desc);
+        let mut r = Record::new(key, self.layout(&key), range.kind);
+        (r.cpu_read, r.shifted, r.content) = (range.cpu_read, range.shifted, range.content);
+        let new = (range.first, r.mips().max(range.first));
+        let mut books = self.books();
+        self.open(&mut books.store, &mut r, range.first, new);
+        books.insert(r).unwrap_or(HANDLE)
+    }
+
+    pub(super) fn set_levels(&self, handle: u64, first: u32) {
+        let mut books = self.books();
+        let Books { all, store, .. } = &mut *books;
+        let Some(r) = record(all, handle).filter(|r| r.loaded.is_none()) else {
+            drop(books);
+            return self.stale("levels", handle);
+        };
+        if first < r.target { &self.counts.grown } else { &self.counts.shrunk }.fetch_add(1, Relaxed);
+        let new = r.brings(first);
+        self.open(store, r, first, new);
+    }
+
+    pub(super) fn wants_reads(&self, handle: u64) -> bool {
+        self.books().get(handle).and_then(|r| r.changes.back()).is_none_or(|c| c.issued || !c.found)
+    }
+
+    pub(super) fn not_read(&self, bytes: u64) {
+        self.counts.saved.fetch_add(bytes, Relaxed);
+    }
+
+    pub(super) fn read_into(&self, handle: u64, offset: u64, bytes: u64) -> *mut u8 {
+        self.counts.reads.fetch_add(1, Relaxed);
+        self.counts.read.fetch_add(bytes, Relaxed);
+        let block = self.blocks.take(bytes as usize);
+        let at = block.at;
+        let change = {
+            let mut books = self.books();
+            let open = books.get(handle).and_then(|r| r.changes.back_mut()).filter(|c| !c.issued && !c.found);
+            open.map(|c| {
+                c.open += 1;
+                c.id
+            })
+        };
+        if change.is_none() {
+            self.stale("a read", handle);
+        }
+        let b = Arc::new(Buffer { block, bytes: bytes as usize, handle, change, offset, landed: Mutex::default() });
+        self.buffers.write().unwrap_or_else(|e| e.into_inner()).insert(at, b);
+        self.reading.fetch_add(1, Relaxed);
+        at as *mut u8
+    }
+
+    pub(super) fn issued(&self, handle: u64) {
+        let mut books = self.books();
+        match books.get(handle).and_then(|r| r.changes.iter_mut().rev().find(|c| !c.issued)) {
+            Some(c) => c.issued = true,
+            None => {
+                drop(books);
+                return self.stale("the end of its reads", handle);
+            }
+        }
+        self.advance(&mut books, handle);
+    }
+
+    pub(super) fn reads_pending(&self, handle: u64) -> bool {
+        self.books().get(handle).is_some_and(|r| r.changes.iter().any(|c| c.open > 0))
+    }
+
+    pub(super) fn release(&self, handle: u64) {
+        let gone = self.books().remove(handle, self.frame.load(Relaxed));
+        match gone {
+            Some(r) => {
+                self.counts.released.fetch_add(1, Relaxed);
+                if r.changes.iter().any(|c| c.open > 0) {
+                    self.odd("given up with reads on their way", || format!("{handle:#x}"));
+                }
+            }
+            None => self.stale("the end", handle),
+        }
+    }
+
+    pub(super) fn cpu_image(&self, handle: u64) -> Option<CpuImage> {
+        self.books().get(handle)?.image.clone()
+    }
+
+    pub(super) fn hand_out_loaded(&self, l: &Loaded) -> u64 {
+        self.counts.loaded.fetch_add(1, Relaxed);
+        let key = tiles::key(&l.desc);
+        let layout = self.layout(&key);
+        let bytes: &[u8] = if l.memory == 0 || l.size == 0 {
+            &[]
+        } else {
+            // SAFETY: the title has read all of the texture before it puts it in its place.
+            unsafe { std::slice::from_raw_parts(l.memory as *const u8, l.size as usize) }
+        };
+        let tex = layout.as_ref().filter(|_| !bytes.is_empty()).map(|l| Tex::new(&self.card, &key, l, 0));
+        let mut r = Record::new(key, layout.clone(), Kind::Whole);
+        (r.latest, r.whole, r.flying) = (tex.clone(), true, u32::from(tex.is_some()));
+        r.loaded = Some(Loading { named: false, told: false, objects: 0, start: bytes[..l.row_prefix_len.min(bytes.len())].into() });
+        let Some(handle) = self.books().insert(r) else { return HANDLE };
+        let (Some(tex), Some(layout)) = (tex, layout) else {
+            self.odd("a loaded texture with nothing to show", || format!("{} bytes of {key:x?}", l.size));
+            return handle;
+        };
+        // (Its memory may go as soon as it is in its place: what waits is a copy.)
+        if self.staged.fetch_add(bytes.len(), Relaxed) + bytes.len() <= STAGED {
+            // Copy before locking so other loaders can take their next job during a large read.
+            let held = (!stream_opt()).then(|| lock(&self.loads.0));
+            let load = Load { handle, tex, layout, bytes: Bytes::Kept(bytes.to_vec()) };
+            held.unwrap_or_else(|| lock(&self.loads.0)).push_back(load);
+            self.loads.1.notify_one();
+        } else {
+            self.staged.fetch_sub(bytes.len(), Relaxed);
+            self.load(handle, &tex, &layout, bytes);
+        }
+        handle
+    }
+
+    pub(super) fn is_loaded(&self, handle: u64) -> bool {
+        self.books().get(handle).is_some_and(|r| r.loaded.is_some())
+    }
+
+    pub(super) fn field_names(&self, handle: u64, names: bool) {
+        let mut books = self.books();
+        if let Some(l) = books.get(handle).and_then(|r| r.loaded.as_mut()) {
+            (l.named, l.told) = (names, true);
+            let gone = self.unnamed(&mut books, handle);
+            drop(books);
+            drop(gone);
+        }
+    }
+
+    pub(super) fn level_image(&self, handle: u64, level: u32) -> Option<CpuImage> {
+        self.counts.images.fetch_add(1, Relaxed);
+        {
+            let _now = self.card.hurry(handle);
+            self.wait(LOOK, || self.books().get(handle).is_none_or(|r| r.flying == 0));
+        }
+        let (tex, layout) = {
+            let mut books = self.books();
+            // (One with an object may be another by now: the title draws and copies into those.)
+            let r = books.get(handle).filter(|r| r.loaded.as_ref().is_some_and(|l| l.objects == 0))?;
+            (r.shown.clone()?, r.layout.clone()?)
+        };
+        Some(picture(&layout, level, self.card.read(&tex, &layout, level)?))
+    }
+
+    pub(super) fn memory_start(&self, handle: u64, bytes: usize) -> Result<Arc<[u8]>, String> {
+        self.counts.starts.fetch_add(1, Relaxed);
+        let mut books = self.books();
+        let l = books.get(handle).and_then(|r| r.loaded.as_ref()).ok_or("no loaded texture")?;
+        // (All that the title can reach of a texture this wide, or all there is.)
+        if l.start.is_empty() && bytes > 0 { Err("nothing of its bytes is kept".into()) } else { Ok(l.start.clone()) }
+    }
+
+}
+
+/// What the engine's objects of textures say ([`super::resources`]).
+impl Files {
+    /// It asks for one with a handle in the address's place, and describes the texture.
+    pub(super) fn object_asked(&self, handle: u64, desc: &[u32; 14]) -> Asked {
+        let mut books = self.books();
+        let Some(r) = books.get(handle) else {
+            drop(books);
+            self.stale("an object", handle);
+            return Asked::Nothing;
+        };
+        let Some(l) = r.loaded.as_mut() else { return Asked::Nothing };
+        // (Whatever is in its gaps says nothing. How it lies in memory is left out where the title's own function made the description.)
+        let same = (0..desc.len()).all(|i| matches!(i, 1 | 13) || desc[i] == r.key[i] || i == 11 && desc[i] == 0);
+        if r.latest.is_none() || !same {
+            self.odd("an object that is not like its texture", || format!("{handle:#x}: {desc:x?}, not {:x?}", r.key));
+            return Asked::Refused;
+        }
+        l.objects += 1;
+        self.counts.objects.fetch_add(1, Relaxed);
+        Asked::Given
+    }
+
+    /// One of a handle is gone.
+    pub(super) fn object_gone(&self, handle: u64) {
+        let mut books = self.books();
+        if let Some(l) = books.get(handle).and_then(|r| r.loaded.as_mut()) {
+            l.objects = l.objects.saturating_sub(1);
+            let gone = self.unnamed(&mut books, handle);
+            drop(books);
+            drop(gone);
+        }
+    }
+
+    /// The title made one whose memory of its own begins at `address`, or has written all it wanted into the textures there.
+    pub(super) fn memory_written(&self, address: u64) {
+        let mut told = Vec::new();
+        {
+            let mut books = self.books();
+            let all: Vec<u64> = books.plain.range((address, [0; 14])..=(address, [u32::MAX; 14])).map(|(_, &h)| h).collect();
+            for handle in all {
+                let Some(r) = books.get(handle) else { continue };
+                let Some(p) = r.own.as_mut() else { continue };
+                self.counts.written.fetch_add(1, Relaxed);
+                p.left = false;
+                self.read_again(handle, r, false);
+                told.extend(r.slots.iter().map(|(&slot, &(turn, _))| (handle, slot, turn)));
+            }
+        }
+        if let Some(who) = self.tell.get().and_then(Weak::upgrade) {
+            for (handle, slot, turn) in told {
+                who.awaited(slot, turn, &|| self.books().get(handle).is_some_and(|r| r.flying > 0 && r.own.as_ref().is_none_or(Plain::awaited)));
+            }
+        }
+    }
+
+    /// One whose memory begins there is gone.
+    pub(super) fn memory_left(&self, address: u64) {
+        let mut books = self.books();
+        let all: Vec<u64> = books.plain.range((address, [0; 14])..=(address, [u32::MAX; 14])).map(|(_, &h)| h).collect();
+        for handle in all {
+            if let Some(p) = books.get(handle).and_then(|r| r.own.as_mut()) {
+                (p.left, p.viewed) = (true, None);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "files_tests.rs"]
+pub(super) mod tests;
+
+#[cfg(test)]
+mod pressure_tests {
+    use super::super::files_tiles::tests::described;
+    use super::super::testgpu::Gpu;
+    use super::*;
+
+    #[test]
+    fn only_free_bytes_above_the_fragmentation_floor_count_towards_reserve() {
+        assert_eq!(reclaimable(1024, 48, true), 0);
+        assert_eq!(reclaimable(1024, 128, true), 64);
+        assert_eq!(reclaimable(1024, 128, false), 128);
+        assert_eq!([reserve(12 << 30, false), reserve(12 << 30, true)], [1024 << 20, 1536 << 20]);
+        let small = if limit::trims().tune_8gb { [768 << 20, 1024 << 20] } else { [(8u64 << 30) / 7, 1536 << 20] };
+        assert_eq!([false, true].map(|fg| kept_reserve(8 << 30, fg)), small);
+        assert_eq!(kept_reserve(16 << 30, true), KEPT_RESERVE_MAX);
+        assert_eq!(kept_reserve(16 << 30, false), KEPT_RESERVE_MAX);
+    }
+
+    #[test]
+    fn nonlocal_heaps_do_not_consume_the_tuned_local_texture_allowance() {
+        const MIB: u64 = 1 << 20;
+        let budget = Some((7400 * MIB, 6323 * MIB));
+        let cap = |beside, manual| kept_most(budget, 0, 0, beside, manual);
+        assert_eq!(KEPT_CAP_GUARDED, 256 * MIB);
+        if limit::trims().tune_8gb {
+            assert_eq!(cap(0, None), KEPT_CAP_GUARDED);
+            assert_eq!(cap(2500 * MIB, None), KEPT_CAP_GUARDED);
+            assert_eq!(cap(2500 * MIB, Some("128")), 128 * MIB);
+            assert_eq!(cap(2500 * MIB, Some("512")), (1077 - 768) * MIB);
+        } else {
+            assert_eq!(cap(2500 * MIB, None), 0);
+        }
+        assert_eq!(kept_most(Some((7400 * MIB, 7401 * MIB)), 0, 0, 0, None), 0);
+    }
+
+    #[test]
+    fn only_calm_eight_gib_budgets_get_the_larger_recycle_cache() {
+        const MIB: u64 = 1 << 20;
+        let warm = if limit::trims().tune_8gb { 384 * MIB } else { 256 * MIB };
+        for trim in [true, false] {
+            let cap = |short, pressure, manual| {
+                Recycle { pressure, short, trim }.limit(Some((8 << 30, 5 << 30)), 0, 0, 0, manual)
+            };
+            assert_eq!(cap(false, Pressure::Small, None), warm);
+            assert_eq!(cap(false, Pressure::Small, Some("bad")), warm);
+            assert_eq!(cap(true, Pressure::Small, None), 256 * MIB);
+            assert_eq!(cap(false, Pressure::Tight, None), 256 * MIB);
+            assert_eq!(cap(true, Pressure::Tight, None), 256 * MIB);
+            assert_eq!(cap(false, Pressure::Small, Some("128")), 128 * MIB);
+            assert_eq!(cap(false, Pressure::Small, Some("512")), 512 * MIB);
+        }
+        if limit::trims().tune_8gb {
+            let calm = Recycle { pressure: Pressure::Small, short: false, trim: true };
+            // The reserve leaves only 309 MiB available, even with a 384 MiB ceiling.
+            assert_eq!(calm.limit(Some((7400 * MIB, 6323 * MIB)), 0, 0, 2500 * MIB, None), 309 * MIB);
+        }
+    }
+
+    #[test]
+    fn recycled_mips_keep_a_warm_cache_on_middle_cards_and_low_headroom() {
+        const MIB: u64 = 1 << 20;
+        let cap = |gib: u64, free: u64, manual, trim| {
+            let room = gib << 30;
+            let budget = Some((room, room - free));
+            Recycle { pressure: Pressure::sample(room, room - free, false, false).0, short: false, trim }
+                .limit(budget, 0, 2048 * MIB, 0, manual)
+        };
+        assert_eq!(cap(8, 3 << 30, None, true), if limit::trims().tune_8gb { KEPT_CAP_SMALL } else { KEPT_CAP_GUARDED });
+        for gib in [10, 11, 12] {
+            assert_eq!(cap(gib, 3 << 30, None, true), 320 * MIB);
+            assert_eq!(cap(gib, 3 << 30, None, false), KEPT_CAP_MIDDLE);
+            assert_eq!(cap(gib, 3 << 30, Some("512"), true), 512 * MIB);
+        }
+        for gib in [16, 24] {
+            assert_eq!(cap(gib, 2560 * MIB - 1, None, true), 320 * MIB);
+            assert_eq!(cap(gib, 2560 * MIB, None, true), kept_ceiling(Some(gib << 30), None));
+        }
+        assert_eq!(Recycle { pressure: Pressure::Normal, short: false, trim: true }.limit(None, 0, 0, 0, None), UNTOLD);
+    }
+
+    #[test]
+    fn fragmented_heaps_cannot_cover_new_allocations_during_a_burst() {
+        const MIB: u64 = 1 << 20;
+        let eight = 8192 * MIB;
+        let cap = |free: u64, was_short, enabled| {
+            let used = eight - free * MIB;
+            let budget = Some((eight, used));
+            let (pressure, short) = Pressure::sample(eight, used, was_short, false);
+            let ordinary = Recycle { pressure, short, trim: true }.limit(budget, 1600 * MIB, KEPT_CAP_SMALL, 0, None);
+            under_pressure(ordinary, budget, pressure, enabled)
+        };
+        let calm = if limit::trims().tune_8gb { KEPT_CAP_SMALL } else { KEPT_CAP_GUARDED };
+        assert_eq!(cap(2048, false, true), calm);
+        assert_eq!(cap(1536, false, true), calm);
+        if limit::trims().tune_8gb {
+            assert_eq!(cap(1077, false, true), KEPT_CAP_SMALL);
+            assert_eq!(cap(896, false, true), KEPT_CAP_SMALL);
+            assert_eq!(cap(896, true, true), 64 * MIB);
+            assert_eq!(cap(767, true, true), 0);
+        } else {
+            assert_eq!(cap(1280, false, true), 128 * MIB);
+            assert_eq!(cap(1024, false, true), 0);
+        }
+        assert_eq!(cap(512, true, true), 0);
+        assert_eq!(cap(512, true, false), KEPT_CAP_GUARDED);
+        assert_eq!(under_pressure(32 * MIB, Some((eight, eight - 1280 * MIB)), Pressure::Tight, true), 32 * MIB);
+        assert_eq!(under_pressure(UNTOLD, None, Pressure::Normal, true), UNTOLD);
+        let dry = Some((14_808 * MIB, 11_147 * MIB));
+        assert_eq!(under_pressure(kept_most(dry, 0, KEPT_CAP_MIDDLE, 0, None), dry, Pressure::Normal, true), KEPT_CAP_MIDDLE);
+        assert_eq!(under_pressure(KEPT_CAP_MIDDLE, Some((16 << 30, (15 << 30) + 1)), Pressure::Tight, true), 0);
+    }
+
+    #[test]
+    fn shifted_layouts_reuse_only_the_same_description_and_first_level() {
+        let Some(gpu) = Gpu::get() else { return };
+        let files = Files::new(&gpu.device).unwrap();
+        let key = described(3, 256, 256, 6, 9, 95);
+        let full = files.layout(&key).unwrap();
+        let smaller = files.layout_at(&key, 2).unwrap();
+        let again = files.layout_at(&key, 2).unwrap();
+        assert_eq!(Arc::ptr_eq(&smaller, &again), stream_opt());
+        assert_eq!((full.desc.width, smaller.desc.width, smaller.desc.mips), (256, 64, 7));
+        assert_eq!(files.layout_at(&key, 1).unwrap().desc.width, 128);
+        assert!(files.layout_at(&key, 10).is_none());
+        assert!(Arc::ptr_eq(&full, &files.layout(&key).unwrap()));
+        assert_eq!(gpu.complaints(), Vec::<String>::new());
+    }
+
+    fn drain_uploads(files: &Files, worker: &mut Worker) {
+        loop {
+            worker.turn(&files.card, &mut |d| files.done(d));
+            if worker.idle(&files.card) {
+                break;
+            }
+            worker.wait(&files.card);
+        }
+    }
+
+    fn failed_upload_keeps_the_shown_record(newer: bool) {
+        let Some(gpu) = super::super::files_card::upload_test_gpu() else {
+            eprintln!("skipped: no D3D12 WARP device for the files publication test");
+            return;
+        };
+        let files = Files::new(&gpu.device).unwrap();
+        let mut worker = Worker::default();
+        let key = described(3, 64, 64, 1, 1, 28);
+        let layout = files.layout(&key).unwrap();
+        let make = || Tex::new(&files.card, &key, &layout, 0);
+        let shown = make();
+        let bad = make();
+        let next = make();
+        let bad_name = Name { path: 7, index: 5, first: 0 };
+        let next_name = Name { path: 7, index: 6, first: 0 };
+        let handle = {
+            let mut books = files.books();
+            let mut r = Record::new(key, Some(layout.clone()), Kind::InPlace);
+            r.latest = Some(shown.clone());
+            r.whole = true;
+            r.flying = 1;
+            books.insert(r).unwrap()
+        };
+        let send = |into: Arc<Tex>| {
+            let upload = files.card.blank(&into, &layout, &[(0, 0)]).unwrap();
+            files.card.send(Job { handle, into, uploads: vec![upload], kept: None, since: Instant::now() });
+        };
+        send(shown.clone());
+        drain_uploads(&files, &mut worker);
+        let completed = *lock(&files.done.0);
+        let shown_count = files.counts.shown.load(Relaxed);
+        {
+            let mut books = files.books();
+            assert!(books.get(handle).unwrap().shown.as_ref().is_some_and(|t| Arc::ptr_eq(t, &shown)));
+            assert!(books.store.enter(bad_name, key, &bad));
+            if newer {
+                // Another change may have let go of the producer before the worker knew it had failed.
+                assert!(bad.there().is_some());
+                books.store.leave(bad_name, &bad);
+                assert!(books.store.kept_bytes > 0);
+                assert!(books.store.enter(next_name, key, &next));
+            }
+            let r = books.get(handle).unwrap();
+            r.latest = Some(if newer { next.clone() } else { bad.clone() });
+            r.name = Some(if newer { next_name } else { bad_name });
+            r.target = 0;
+            r.whole = true;
+            r.flying = if newer { 2 } else { 1 };
+        }
+        worker.fail_recording(true);
+        send(bad.clone());
+        drain_uploads(&files, &mut worker);
+        assert_eq!(*lock(&files.done.0), completed + 1, "the waiter is notified once");
+        assert_eq!(files.counts.shown.load(Relaxed), shown_count, "a failed upload is not shown");
+        {
+            let mut books = files.books();
+            assert!(books.store.find(bad_name, &key).is_none(), "the failed texture cannot be a cache hit");
+            assert_eq!(books.store.kept_bytes, 0, "a failed cached allocation is not kept");
+            let r = books.get(handle).unwrap();
+            assert!(r.shown.as_ref().is_some_and(|t| Arc::ptr_eq(t, &shown)), "the last valid image remains");
+            assert_eq!(r.came, 2);
+            assert_eq!(r.flying, u32::from(newer));
+            if newer {
+                assert!(r.latest.as_ref().is_some_and(|t| Arc::ptr_eq(t, &next)));
+                assert!(r.name == Some(next_name));
+            } else {
+                assert!(r.latest.is_none() && r.name.is_none() && !r.whole);
+                assert_eq!(r.brings(0), (0, r.mips()), "the next request cannot assume the failed levels");
+            }
+        }
+        if newer {
+            send(next.clone());
+            drain_uploads(&files, &mut worker);
+            let mut books = files.books();
+            let r = books.get(handle).unwrap();
+            assert_eq!(r.flying, 0);
+            assert!(r.shown.as_ref().is_some_and(|t| Arc::ptr_eq(t, &next)));
+            assert_eq!(*lock(&files.done.0), completed + 2);
+        }
+        assert_eq!(gpu.complaints(), Vec::<String>::new());
+        println!("tested failed files publication with newer={newer}");
+    }
+
+    #[test]
+    fn failed_upload_completes_the_handle_without_replacing_its_texture() {
+        failed_upload_keeps_the_shown_record(false);
+    }
+
+    #[test]
+    fn failed_upload_does_not_clear_a_newer_in_flight_texture() {
+        failed_upload_keeps_the_shown_record(true);
+    }
+
+    #[test]
+    fn release_before_upload_is_charged_once_and_reuse_is_safe() {
+        let Some(gpu) = Gpu::get() else { return };
+        let card = Card::new(&gpu.device).unwrap();
+        let key = described(3, 256, 256, 1, 9, 98);
+        let layout = tiles::layout(&key).unwrap();
+        let name = Name { path: 7, index: 5, first: 0 };
+        let tex = Tex::new(&card, &key, &layout, 0);
+        let mut store = Store::default();
+        assert!(store.enter(name, key, &tex));
+        // Released before the copy worker allocates it: dropped from the cache instead of staying at 0 bytes.
+        store.leave(name, &tex);
+        store.charge_pending();
+        assert_eq!((store.kept_bytes, store.pending.len()), (0, 0));
+        assert!(store.find(name, &key).is_none());
+        // Once allocated on the card, leaving caches it with its real byte size and trim(0) evicts it safely.
+        assert!(store.enter(name, key, &tex));
+        let made = tex.there().unwrap();
+        store.leave(name, &tex);
+        assert!(tex.bytes() > 0);
+        assert_eq!((store.kept_bytes, store.pending.len()), (tex.bytes(), 0));
+        assert!(store.find(name, &key).is_some());
+        assert_eq!((store.kept_bytes, store.trim(0)), (0, 0));
+        store.leave(name, &tex);
+        assert_eq!(store.trim(0), 1);
+        assert!(Arc::ptr_eq(&made, &tex.there().unwrap()), "an upload or a view still owns the resource");
+        let later = Tex::new(&card, &key, &layout, 0);
+        assert!(store.enter(name, key, &later));
+        store.leave(name, &later);
+        assert_eq!(store.trim(0), 0, "an unallocated texture was already removed on leave");
+        store.charge_pending();
+        assert!(store.pending.is_empty());
+    }
+}

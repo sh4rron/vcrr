@@ -2,7 +2,7 @@
 //! for each key (`error.<key>.*`); the raw lines go behind "Show details".
 
 /// `text` without the colour codes the game writes around a line's time and level.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("\u{1b}[") {
@@ -52,7 +52,7 @@ pub fn classify(exit_code: Option<i32>, output: &str) -> Option<&'static str> {
     if line_has(&["sl.interposer", "streamline", "nvngx_dlss", "dlss"], &["could not", "failed", "error"]) {
         return Some("dlss");
     }
-    if line_has(&["game_scarlett_master.exe"], &["no such file", "not found", "cannot find", "could not open"]) {
+    if line_has(&["game_scarlett_master.exe", "the game cannot start"], &["no such file", "not found", "cannot find", "could not open", "cannot open"]) {
         return Some("game");
     }
     match exit_code {

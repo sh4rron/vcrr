@@ -2291,6 +2291,10 @@ fn kept_limit(target: u64, cap: Option<u64>, large_card: bool, dedicated: u64) -
     cap.unwrap_or_else(|| {
         if large_card {
             KEPT_LARGE_CARD
+        } else if dedicated >= MID_CARD_16G {
+            KEPT_16G_CARD
+        } else if dedicated >= MID_CARD_12G {
+            KEPT_12G_CARD
         } else if dedicated != 0 && dedicated < crate::heaps::TINY_CARD {
             TINY_CARD_KEPT_LIMIT
         } else {
@@ -2300,7 +2304,12 @@ fn kept_limit(target: u64, cap: Option<u64>, large_card: bool, dedicated: u64) -
 }
 
 const KEPT_LARGE_CARD: u64 = 2048 << 20;
+const KEPT_16G_CARD: u64 = 1536 << 20;
+const KEPT_12G_CARD: u64 = 1024 << 20;
+const MID_CARD_16G: u64 = 14_848 << 20;
+const MID_CARD_12G: u64 = 11_264 << 20;
 const TINY_CARD_KEPT_LIMIT: u64 = 192 << 20;
+const COMPACT_MID_HEADROOM: u64 = 1024 << 20;
 
 /// `VCRR_MIPS_PRECREATE` (default ON): pre-create host D3D12 textures for
 /// mip handles and loaded handles on the detiling worker (`dstorage` / placing
@@ -2409,6 +2418,10 @@ mod kept_cap_tests {
         assert_eq!(kept_limit(2048 << 20, None, false, 0), 128 << 20);
         assert_eq!(kept_limit(4830 << 20, Some(64 << 20), false, 6 << 30), 64 << 20);
         assert_eq!(kept_limit(4830 << 20, Some(0), false, 6 << 30), 0);
+        // 12 GB and 16 GB cards get larger kept-mip caches (still trimmed on VRAM pressure).
+        assert_eq!(kept_limit(11_000 << 20, None, false, 12 << 30), 1024 << 20);
+        assert_eq!(kept_limit(14_000 << 20, None, false, 16_061 << 20), 1536 << 20);
+        assert_eq!(kept_limit(14_000 << 20, Some(512 << 20), false, 16_061 << 20), 512 << 20);
     }
 
     #[test]
@@ -2525,6 +2538,8 @@ fn compact_soon() {
 
 const COMPACT_MOST_BYTES: u64 = 32 << 20;
 const COMPACT_MOST_TEXTURES: usize = 48;
+const COMPACT_CALM_BYTES: u64 = 8 << 20;
+const COMPACT_CALM_TEXTURES: usize = 16;
 const COMPACT_HEAPS: usize = 64;
 const SPARSE_MILLI: u64 = 500;
 const COMPACT_EVERY: u64 = 24;
@@ -2573,8 +2588,13 @@ struct CompactLook {
 }
 
 impl CompactLook {
+    #[cfg(test)]
     fn done(&self) -> bool {
-        self.moved >= COMPACT_MOST_TEXTURES || self.bytes >= COMPACT_MOST_BYTES || self.refused >= COMPACT_MOST_REFUSED
+        self.done_within(COMPACT_MOST_TEXTURES, COMPACT_MOST_BYTES)
+    }
+
+    fn done_within(&self, most_textures: usize, most_bytes: u64) -> bool {
+        self.moved >= most_textures || self.bytes >= most_bytes || self.refused >= COMPACT_MOST_REFUSED
     }
 
     fn cooling(cooled: &HashMap<u64, u64>, heap: u64, now: u64) -> bool {
@@ -2606,10 +2626,16 @@ fn compact_look() {
     let now = crate::host::started();
     let mut cooled = COOLDOWN.lock().unwrap_or_else(|e| e.into_inner());
     cooled.retain(|_, &mut until| until > now);
+    let over_target = crate::cardmem::figures().is_some_and(|f| f.used > f.target());
+    let (most_textures, most_bytes) = if over_target {
+        (COMPACT_MOST_TEXTURES, COMPACT_MOST_BYTES)
+    } else {
+        (COMPACT_CALM_TEXTURES, COMPACT_CALM_BYTES)
+    };
     let mut look = CompactLook::default();
     let mut placed = Vec::new();
     for g in order {
-        if look.done() {
+        if look.done_within(most_textures, most_bytes) {
             break;
         }
         let heap = g.hosted.heap();
@@ -2705,11 +2731,19 @@ fn sparse_heaps() -> Option<Vec<u64>> {
     if !crate::texheap::compacting() {
         return None;
     }
+    let dedicated = crate::heaps::host_vram().unwrap_or(0);
+    let figures = crate::cardmem::figures();
+    if dedicated >= MID_CARD_12G
+        && figures.is_some_and(|f| f.used.saturating_add(COMPACT_MID_HEADROOM) < f.target())
+    {
+        crate::texheap::compaction_cool_down();
+        return None;
+    }
     let (Some([_, pooled, all, _]), Some([_, taken_all])) = (crate::texheap::blocks(), crate::texheap::bytes()) else {
         return None;
     };
     let taken = taken_all.saturating_sub(all.saturating_sub(pooled));
-    let over_target = crate::cardmem::figures().is_some_and(|f| f.used > f.target());
+    let over_target = figures.is_some_and(|f| f.used > f.target());
     if !crate::texheap::compaction_hysteresis(pooled, taken, crate::texheap::block(), over_target) {
         return None;
     }

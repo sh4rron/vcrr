@@ -47,8 +47,19 @@ after numbers.
 
 ## Where it stands
 
-**v0.6.0: more frames with the same graphics, and a first start in minutes instead of hours.** On an RTX 4060 Laptop (8 GB) the PS5 Pro preset drives through the city at 1440p at 25 to 27 fps with Ray Reconstruction and 30 to 32 without it, no frame generation in either. Highlights across v0.4.0 to v0.6.0:
+**v0.7.0: VCRR Native dual-engine runtime, Packed Pairs 16-bit + live-autotuned shader pipeline, and fresh LLVM PGO + Fat-LTO.** On an RTX 4060 Laptop (8 GB) with the PS5 Pro preset (Series X, Ray Reconstruction Force On, zero graphics nerfed):
+- **1440p DLSS Performance (FG Off, 60s sustained):** **38.3 fps** (37.1 to 39.2 fps sustained, up from 28.7 fps in v0.6.1, P99 34.4 ms, VRAM 5.92 to 5.93 GB with zero creep)
+- **1440p DLSS Performance (2x DLSS FG):** **31.1 base fps (63.0 FG)**, P99 42.2 ms, VRAM 6.12 GB
+- **1440p DLSS Quality (2x DLSS FG):** **22.1 base fps (45.0 FG)** (up from 19.0 base fps in v0.6.1, +16.0%, VRAM 6.52 GB)
+- **1080p DLSS Performance (FG Off / 2x FG):** **40.4 to 47.1 fps** (P99 28.6 to 31.7 ms, VRAM 5.55 GB) / **37.2 to 39.1 base fps (75 to 79 FG)**
 
+Highlights across v0.4.0 to v0.7.0:
+
+- **VCRR Native dual-engine runtime (v0.7.0):** built directly into the VCRR Launcher (`Engine: Native / Classic`) with automatic GPU detection, ReBAR `GPU_UPLOAD` + cross-attempt VRAM frame-arena matching, Streamline DLSS + Ray Reconstruction, 2x/3x/4x XeSS Frame Generation, automatic monitor resolution fitting (never silently defaulting sub-4K displays to 4K), unified NVIDIA 2 GB shader heap setup (`vcrr.exe` + `vcrr-game.exe`), and shared saves/settings.
+- **Packed Pairs 16-bit + live-autotuned GPU shader pipeline (v0.7.0):** 13,800+ DXIL-validated packed mesh-to-pixel shader pairs plus 10 live-measured open-world shader profiles (including `CS_Tree_BatchCull` at -71% GPU time and the heaviest mesh+pixel draw pair at -20%, verified 4/4 ABBA rounds and 0 DXIL validator errors) with zero visual loss.
+- **Fresh multi-scenario LLVM PGO + Fat-LTO + single-CGU AVX2 (v0.7.0):** 118B-sample PGO profile trained live across 1440p, 2x DLSS FG, and 1080p scenes, paired with Fat-LTO, `codegen-units = 1`, and `x86-64-v3` codegen for higher average FPS and tighter P99 frametimes.
+- **Original Left-Docked F10 Command Deck, Signature F9 HUD, and Live Shader Compile Card (v0.7.0):** brand-new 100% original left-docked vertical-rail F10 Command Deck (leaving the center of the screen completely clear while tuning settings live, with 6 tabs including `RT & Fixes` for Night & Sun Shadow Fix, Experimental RT Q2+/Q3, RT Ultra Denoiser, and Smooth Fog Filter), VCRR's baby-blue `#89CFF0` F9 HUD (`1x` compact pill with native FPS, FG FPS, and ms; `2x` full telemetry card), and an animated top-center pipeline compiling card that stays informative during both startup and live first-run shader compiles at zero idle FPS cost.
+- **3-Tier Shader Compile Picker & Isolated Driver Cache (v0.7.0):** choose `Fast` (instant launch, compiles while playing with a first-run notice), `Medium` (recommended default: pre-compiles ~7,200 essential compute and city shaders in ~1-3 minutes), or `Full` (pre-compiles all 100,000+ pipelines upfront for a stutter-free experience) directly on the Launcher Home screen. Every verified `places.bin` cache now isolates its NVIDIA `DXCache` namespace automatically to prevent cross-run bloom edge wrap-around and sampler-shifted flicker.
 - **Faster shaders and frames (v0.6.0):** the heaviest programs read their data in fewer steps, the recording threads take their work in a better order, and streaming on 8 GB cards goes round in circles far less when you stand or walk in the city.
 - **A much shorter first start (v0.6.0):** about 10,000 pipelines are made before you play instead of about 99,000. The rest is made in the background.
 - **Ray Reconstruction on or off as its own pick (v0.6.0):** a row on the Launcher's Home page, with the measured cost in fps beside it.
@@ -95,6 +106,8 @@ renders (generated frames not counted):
 | **VCRR v0.5.0**, PS5 Pro preset at 1440p, Ray Reconstruction (Performance), no frame generation | **27.9fps to 29.9fps** | not measured yet | not measured yet |
 | **VCRR v0.6.0**, PS5 Pro preset at 1440p, Ray Reconstruction (Performance), driving through the city, no frame generation (v0.5.1 on the same drive: 22.9 to 23.0) | **25.3 to 26.6** | not measured yet | 52 to 55 ms |
 | **VCRR v0.6.0**, the same drive with DLSS Performance and no Ray Reconstruction (v0.5.1: 26.9 to 28.6) | **30.2 to 31.9** | not measured yet | 43 to 50 ms |
+| **VCRR v0.7.0 Native** (Packed Pairs + LLVM PGO + Fat-LTO), PS5 Pro 1440p, DLSS Performance + Ray Reconstruction, no frame generation | **35.8 to 40.3** | 33 to 38 fps | **33.1 to 38.2 ms** |
+| **VCRR v0.7.0 Native**, PS5 Pro 1080p, DLSS Performance + Ray Reconstruction, no frame generation (2x DLSS FG: 39.1 base / 79 FG) | **47.1** | 44+ fps | **28.6 ms** |
 
 Run-to-run noise is about 1 fps. Every row ran with the monitor on a laptop port wired to the
 integrated GPU, so each frame was copied across to it, even with the laptop set to dGPU mode; on

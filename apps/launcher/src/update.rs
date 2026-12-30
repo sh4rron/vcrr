@@ -29,11 +29,30 @@ pub struct Release {
     pub notes: String,
     pub zip_url: Option<String>,
     pub zip_name: Option<String>,
+    /// Package size in bytes as reported by GitHub Releases, if present.
+    #[serde(default)]
+    pub zip_size: Option<u64>,
     /// The SHA-256 the notes give for the zip, if they do.
     pub sha256: Option<String>,
     /// The release's `<zip>.sha256` file, if it has one.
     pub sha256_url: Option<String>,
     pub page: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Progress {
+    /// One of `"download"`, `"verify"`, `"unpack"`, `"install"`.
+    pub phase: &'static str,
+    pub done: u64,
+    pub total: u64,
+    pub pct: u8,
+}
+
+pub fn download_pct(done: u64, total: u64) -> u8 {
+    if total == 0 {
+        return 0;
+    }
+    ((done.saturating_mul(100)) / total).min(99) as u8
 }
 
 /// Tags like `v0.2.1` or `v2026.11.30.01` compare as their number groups.
@@ -110,6 +129,7 @@ pub fn parse_release(v: &serde_json::Value) -> Result<Release> {
     zips.sort_by_key(|a| !name_of(a).to_ascii_lowercase().contains("full"));
     let asset = zips.first().copied();
     let zip_name = asset.map(|a| name_of(a));
+    let zip_size = asset.and_then(|a| a.get("size").and_then(|n| n.as_u64()));
     let sha256 = zip_name.as_deref().and_then(|n| sha_for(&notes_full, n));
     let sha256_url = zip_name.as_deref().and_then(|zip| {
         let want = format!("{zip}.sha256").to_ascii_lowercase();
@@ -121,6 +141,7 @@ pub fn parse_release(v: &serde_json::Value) -> Result<Release> {
         notes: notes.join("\n"),
         zip_url: asset.and_then(|a| url_of(a)),
         zip_name,
+        zip_size,
         sha256,
         sha256_url,
         page: s("html_url"),
@@ -141,11 +162,56 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+fn curl_download_with_progress(url: &str, dest: &Path, total: u64, on_progress: &mut impl FnMut(Progress)) -> Result<()> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let dest_text = dest.to_string_lossy().into_owned();
+    let mut cmd = std::process::Command::new("curl.exe");
+    cmd.args(["-fsSL", "--max-time", "600", "-H", "User-Agent: vcrr-launcher", "-o", &dest_text, url])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    crate::run::hide_window(&mut cmd);
+    let mut child = cmd.spawn().context("running curl.exe")?;
+    let mut last_done = u64::MAX;
+    loop {
+        let done = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+        if done != last_done {
+            last_done = done;
+            on_progress(Progress { phase: "download", done, total, pct: download_pct(done, total) });
+        }
+        if let Some(status) = child.try_wait().context("waiting for curl.exe")? {
+            if !status.success() {
+                let mut err = String::new();
+                if let Some(mut stderr) = child.stderr.take() {
+                    let _ = stderr.read_to_string(&mut err);
+                }
+                bail!("{}", err.trim());
+            }
+            let final_done = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(total);
+            on_progress(Progress { phase: "download", done: final_done, total: total.max(final_done), pct: 100 });
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
 /// Downloads the package, checks its SHA-256, unpacks it and puts its files in place in `here`
 /// (the files it replaces go to `data\rollback\<current>`). The launcher is then started again.
+#[allow(dead_code)]
 pub fn install(release: &Release, here: &Path, data: &Path) -> Result<()> {
+    install_with_progress(release, here, data, |_| {})
+}
+
+pub fn install_with_progress(
+    release: &Release,
+    here: &Path,
+    data: &Path,
+    mut on_progress: impl FnMut(Progress),
+) -> Result<()> {
     let url = release.zip_url.as_deref().context("the release has no package .zip")?;
     let zip_name = release.zip_name.clone().unwrap_or_else(|| "package.zip".into());
+    let total = release.zip_size.unwrap_or(0);
+    on_progress(Progress { phase: "download", done: 0, total, pct: 0 });
     let want = match (&release.sha256, &release.sha256_url) {
         (Some(h), _) => h.clone(),
         (None, Some(u)) => {
@@ -160,12 +226,14 @@ pub fn install(release: &Release, here: &Path, data: &Path) -> Result<()> {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
     let zip = dir.join("release.zip");
-    let zip_text = zip.to_string_lossy().into_owned();
-    curl(&["-o", &zip_text, url])?;
+    curl_download_with_progress(url, &zip, total, &mut on_progress)?;
+    let final_size = std::fs::metadata(&zip).map(|m| m.len()).unwrap_or(total);
+    on_progress(Progress { phase: "verify", done: final_size, total: total.max(final_size), pct: 100 });
     let got = sha256_file(&zip)?;
     if got != want {
         bail!("the download's SHA-256 is {got}, the release says {want}: not installed");
     }
+    on_progress(Progress { phase: "unpack", done: final_size, total: total.max(final_size), pct: 100 });
     let unpacked = dir.join("files");
     std::fs::create_dir_all(&unpacked)?;
     let mut tar = std::process::Command::new("tar.exe");
@@ -175,6 +243,7 @@ pub fn install(release: &Release, here: &Path, data: &Path) -> Result<()> {
         bail!("tar.exe could not unpack the download");
     }
     let root = package_root(&unpacked).context("the download has no bin\\vcrr.exe")?;
+    on_progress(Progress { phase: "install", done: final_size, total: total.max(final_size), pct: 100 });
     let backup = data.join("rollback").join(current());
     let _ = std::fs::remove_dir_all(&backup);
     std::fs::create_dir_all(&backup)?;
@@ -268,13 +337,17 @@ mod tests {
             "body": format!("## What's new\n- Fewer stutters\n- Faster first start\n\nSHA-256\n{hash}  vcrr-v0.2.2-windows-nvidia-FULL.zip\n"),
             "assets": [
                 {"name": "vcrr-v0.2.2-windows-nvidia.zip", "browser_download_url": "https://a/slim.zip"},
-                {"name": "vcrr-v0.2.2-windows-nvidia-FULL.zip", "browser_download_url": "https://a/full.zip"},
+                {"name": "vcrr-v0.2.2-windows-nvidia-FULL.zip", "size": 218188765, "browser_download_url": "https://a/full.zip"},
                 {"name": "vcrr-v0.2.2-windows-nvidia-FULL.zip.sha256", "browser_download_url": "https://a/full.zip.sha256"}
             ]
         });
         let r = parse_release(&v).unwrap();
         assert_eq!(r.tag, "v0.2.2");
         assert_eq!(r.zip_url.as_deref(), Some("https://a/full.zip"));
+        assert_eq!(r.zip_size, Some(218_188_765));
+        assert_eq!(download_pct(0, 0), 0);
+        assert_eq!(download_pct(100, 200), 50);
+        assert_eq!(download_pct(200, 200), 99);
         assert_eq!(r.sha256_url.as_deref(), Some("https://a/full.zip.sha256"));
         assert_eq!(r.sha256, Some(hash));
         assert!(r.notes.starts_with("- Fewer stutters"));

@@ -80,7 +80,7 @@ pub const PS5_PRO_GRAPHICS: &[(&str, &str)] = &[
     ("rt_directional_shadows", "low"), ("rt_lod_light_shadows", "on"), ("rt_dynamic_shadows", "on"),
     ("global_illumination_quality", "high"), ("reflection_quality", "high"), ("mirror_quality", "high"),
     ("directional_shadow_quality", "medium"), ("local_shadow_quality", "low"), ("shadow_soft_shadows", "high"),
-    ("directional_screen_space_shadow_quality", "2"), ("async_compute_enabled", "off"),
+    ("directional_screen_space_shadow_quality", "2"),
 ];
 
 /// What PS5 Pro trims below 12 GB of video memory: the lines that hold memory (the

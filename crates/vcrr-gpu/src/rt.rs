@@ -3664,6 +3664,13 @@ fn post_asks(n: Option<u32>, at: Option<u64>) -> Vec<u64> {
 }
 
 const AMD_VENDOR_ID: u32 = 0x1002;
+/// Cards at or above 14 GiB (16/20/24/32 GB) have ample VRAM headroom for static BLASes
+/// (~380-700 MB total), so skip background static BLAS compaction by default to avoid
+/// submit-thread lock contention and RT slab churn.
+const COMPACT_SKIP_VRAM: u64 = 14_336 << 20;
+/// 10-12 GB cards skip static BLAS compaction while at least 1.5 GiB below target VRAM.
+const COMPACT_MID_VRAM: u64 = 10_240 << 20;
+const COMPACT_MID_HEADROOM: u64 = 1536 << 20;
 
 /// Whether to compact rehydrated static bottom levels after their build.
 pub(crate) fn own_compaction() -> bool {
@@ -3678,10 +3685,12 @@ pub(crate) fn own_compaction() -> bool {
         return own_compaction_without_dedicated_memory(&ON, raw.as_deref());
     }
     *ON.get_or_init(|| {
-        let on = own_compaction_for(raw.as_deref(), vendor_id != Some(AMD_VENDOR_ID));
+        let default_on = vendor_id != Some(AMD_VENDOR_ID) && dedicated < COMPACT_SKIP_VRAM;
+        let on = own_compaction_for(raw.as_deref(), default_on);
         tracing::info!(
             on,
             amd = vendor_id == Some(AMD_VENDOR_ID),
+            vram_mb = dedicated >> 20,
             "host ray tracing: static BLAS compaction (VCRR_RT_OWN_COMPACTION)"
         );
         on
@@ -3737,6 +3746,25 @@ static PENDING_COMPACT: Mutex<VecDeque<PendingCompact<Lease>>> = Mutex::new(VecD
 const COMPACT_STATIC_EVERY: u64 = 4;
 const COMPACT_STATIC_MAX_BYTES: u64 = 16 << 20;
 const COMPACT_STATIC_MAX_COUNT: usize = 64;
+const COMPACT_STATIC_PACED_EVERY: u64 = 16;
+const COMPACT_STATIC_PACED_BYTES: u64 = 4 << 20;
+const COMPACT_STATIC_PACED_COUNT: usize = 16;
+
+/// Returns `(cadence, max_count, max_bytes)` for static BLAS compaction, or `None` when
+/// VRAM headroom is ample on 10-12 GB cards.
+fn static_compaction_budget(dedicated: u64, figures: Option<crate::cardmem::Figures>) -> Option<(u64, usize, u64)> {
+    let over_target = figures.is_some_and(|f| f.used > f.target());
+    if dedicated >= COMPACT_MID_VRAM
+        && figures.is_some_and(|f| f.used.saturating_add(COMPACT_MID_HEADROOM) < f.target())
+    {
+        return None;
+    }
+    if over_target || figures.is_none() {
+        Some((COMPACT_STATIC_EVERY, COMPACT_STATIC_MAX_COUNT, COMPACT_STATIC_MAX_BYTES))
+    } else {
+        Some((COMPACT_STATIC_PACED_EVERY, COMPACT_STATIC_PACED_COUNT, COMPACT_STATIC_PACED_BYTES))
+    }
+}
 
 /// Candidate entry ready to be compacted: `(title_addr, old_lease, expected_record_id, compact_len)`.
 type ReadyCompact<L> = (u64, Arc<L>, u64, u64);
@@ -3785,8 +3813,25 @@ fn requeue_pending_back<L>(
     pending.extend(entries);
 }
 
+#[cfg(test)]
 fn partition_pending_compactions<L>(
     pending: &mut VecDeque<PendingCompact<L>>,
+    source_size: impl Fn(&L) -> u64,
+    classify: impl FnMut(u64, &Arc<L>, u64) -> CompactEligibility,
+) -> (Vec<ReadyCompact<L>>, VecDeque<PendingCompact<L>>) {
+    partition_pending_compactions_within(
+        pending,
+        COMPACT_STATIC_MAX_COUNT,
+        COMPACT_STATIC_MAX_BYTES,
+        source_size,
+        classify,
+    )
+}
+
+fn partition_pending_compactions_within<L>(
+    pending: &mut VecDeque<PendingCompact<L>>,
+    max_count: usize,
+    max_bytes: u64,
     source_size: impl Fn(&L) -> u64,
     mut classify: impl FnMut(u64, &Arc<L>, u64) -> CompactEligibility,
 ) -> (Vec<ReadyCompact<L>>, VecDeque<PendingCompact<L>>) {
@@ -3807,7 +3852,7 @@ fn partition_pending_compactions<L>(
                 if size > COMPACT_STATIC_MAX_BYTES {
                     continue;
                 }
-                if out.len() < COMPACT_STATIC_MAX_COUNT && size <= COMPACT_STATIC_MAX_BYTES - bytes {
+                if out.len() < max_count && size <= max_bytes.saturating_sub(bytes) {
                     bytes += size;
                     out.push((at, old_lease, expected_record_id, compact_len));
                 } else {
@@ -4076,17 +4121,27 @@ pub(crate) struct StaticCompactions {
 
 #[inline(never)]
 pub(crate) fn plan_static_compactions() -> Option<StaticCompactions> {
-    if !own_compaction() || !crate::host::started().is_multiple_of(COMPACT_STATIC_EVERY) {
+    if !own_compaction() {
         return None;
     }
-    plan_ready_static_compactions(crate::host::finished())
+    let (every, max_count, max_bytes) =
+        static_compaction_budget(crate::heaps::dedicated(), crate::cardmem::figures())?;
+    if !crate::host::started().is_multiple_of(every) {
+        return None;
+    }
+    plan_ready_static_compactions_within(crate::host::finished(), max_count, max_bytes)
 }
 
+#[cfg(test)]
 fn plan_ready_static_compactions(finished: u64) -> Option<StaticCompactions> {
+    plan_ready_static_compactions_within(finished, COMPACT_STATIC_MAX_COUNT, COMPACT_STATIC_MAX_BYTES)
+}
+
+fn plan_ready_static_compactions_within(finished: u64, max_count: usize, max_bytes: u64) -> Option<StaticCompactions> {
     let ready = take_ready_compactions(&PENDING_COMPACT, |pending| {
         let map = map_read();
         let m = map.as_ref()?;
-        Some(partition_pending_compactions(pending, |lease| lease.len, |at, old_lease, generation| {
+        Some(partition_pending_compactions_within(pending, max_count, max_bytes, |lease| lease.len, |at, old_lease, generation| {
             let Some(s) = m.get(&at) else {
                 return CompactEligibility::Discard;
             };
@@ -10631,6 +10686,60 @@ mod live_parts_tests {
         let mut post_ref = std::collections::BTreeMap::new();
         super::record_post_refusals(&mut post_ref, &bad_then_tlas[0].posts, 0);
         assert!(!super::post_publication_allowed(&post_ref, 0x7778, 0));
+    }
+
+    #[test]
+    fn static_compaction_budget_paces_or_skips_by_vram_headroom() {
+        let figs = |used_mb: u64, budget_mb: u64| crate::cardmem::Figures {
+            used: used_mb << 20,
+            budget: budget_mb << 20,
+            system: 0,
+        };
+        // 16 GB card default own_compaction is disabled via COMPACT_SKIP_VRAM.
+        assert!(16_061u64 << 20 >= super::COMPACT_SKIP_VRAM);
+        assert!((12_288u64 << 20) < super::COMPACT_SKIP_VRAM);
+
+        // 12 GB card with ample headroom (>1.5 GiB below target): skips compaction.
+        assert_eq!(
+            super::static_compaction_budget(12_288 << 20, Some(figs(7_000, 11_500))),
+            None
+        );
+        // 12 GB card approaching target (within 1.5 GiB, not over): paced budget.
+        assert_eq!(
+            super::static_compaction_budget(12_288 << 20, Some(figs(9_500, 11_500))),
+            Some((
+                super::COMPACT_STATIC_PACED_EVERY,
+                super::COMPACT_STATIC_PACED_COUNT,
+                super::COMPACT_STATIC_PACED_BYTES,
+            ))
+        );
+        // 12 GB card over target: full compaction budget.
+        assert_eq!(
+            super::static_compaction_budget(12_288 << 20, Some(figs(10_800, 11_500))),
+            Some((
+                super::COMPACT_STATIC_EVERY,
+                super::COMPACT_STATIC_MAX_COUNT,
+                super::COMPACT_STATIC_MAX_BYTES,
+            ))
+        );
+        // 8 GB card under target: paced budget (does not skip).
+        assert_eq!(
+            super::static_compaction_budget(8_192 << 20, Some(figs(5_000, 7_400))),
+            Some((
+                super::COMPACT_STATIC_PACED_EVERY,
+                super::COMPACT_STATIC_PACED_COUNT,
+                super::COMPACT_STATIC_PACED_BYTES,
+            ))
+        );
+        // 8 GB card over target: full compaction budget.
+        assert_eq!(
+            super::static_compaction_budget(8_192 << 20, Some(figs(7_000, 7_400))),
+            Some((
+                super::COMPACT_STATIC_EVERY,
+                super::COMPACT_STATIC_MAX_COUNT,
+                super::COMPACT_STATIC_MAX_BYTES,
+            ))
+        );
     }
 }
 

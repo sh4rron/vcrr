@@ -1,4 +1,7 @@
 /target
+/target-check
+/native/target
+/native/target-check
 **/*.rs.bk
 
 # Python bytecode from the tool test suites (tools/*/test_*.py)
@@ -13,6 +16,7 @@ __pycache__/
 *.dxil
 # (The layer's own interface shaders, which the build reads.)
 !/crates/vcrr-ui-d3d12/dxil/*.dxil
+!/native/crates/vcrr-pc/shaders/**/*.dxil
 *.log
 *.cab
 *.msi

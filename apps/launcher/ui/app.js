@@ -15,7 +15,7 @@ const LANGS = [
 
 const S = {
   init: null, settings: null, options: null, game: null, checks: [], libs: null, heap: null,
-  prepared: null, running: false, preparing: false, step: 'welcome', page: 'home', update: null,
+  prepared: null, running: false, preparing: false, updating: false, step: 'welcome', page: 'home', update: null,
   prepFrom: 'setup', lastPrep: null,
 };
 
@@ -298,6 +298,9 @@ const rrFor = id => S.settings.ray_reconstruction ? S.settings.ray_reconstructio
 // What the game starts with, null where its settings do not say (another upscaler, or its own choice).
 function rrNow() {
   if (!S.init.title) return rrFor(S.settings.preset);
+  const rr = (S.init.title.ray_reconstruction || '').trim().toLowerCase();
+  if (rr === 'on' || rr === 'force on') return true;
+  if (rr === 'off') return false;
   return { 'dlss-rr': true, dlss: false }[S.init.title.upscaler] ?? null;
 }
 const rrSeg = (box, best, now, onPick) => seg(box, [[true, star(t('q.on'), best)], [false, star(t('q.rr.off'), !best)]], now, onPick);
@@ -588,6 +591,12 @@ async function doPlay(force = []) {
         actions: [{ label: t('pre.anyway'), plain: true, run: () => doPlay([...force, 'heap']) },
           { label: t('c.heap.b'), primary: true, run: explainHeap }] });
     }
+    if (e === 'first-compile') {
+      return sheet({ tone: 'warn', icon: 'i-bolt', title: t('pre.compile.t'), sub: t('pre.compile.s'),
+        steps: [t('pre.compile.1'), t('pre.compile.2')],
+        actions: [{ label: t('cancel'), plain: true },
+          { label: t('pre.compile.go'), primary: true, run: () => doPlay([...force, 'first-compile']) }] });
+    }
     return showError(e);
   }
 }
@@ -731,6 +740,30 @@ async function renderQuick() {
     renderHome(); toast(said || t('saved'));
   };
   const best = S.init.recommended;
+  const engOn = !!S.init.native_available;
+  $('q-engine-row').classList.toggle('hidden', !engOn);
+  if (engOn) {
+    const recNative = !!S.init.hw.native_ready;
+    seg($('q-engine'), [['native', star(t('eng.native'), recNative)], ['classic', star(t('eng.classic'), !recNative)]],
+      S.init.using_native ? 'native' : 'classic',
+      engine => change(async () => {
+        const res = await invoke('set_engine', { engine });
+        S.settings = res.settings;
+        S.init.using_native = res.using_native;
+        S.init.prepared = res.prepared;
+        S.prepared = res.prepared;
+      }));
+  }
+  const compileOn = !!S.init.using_native;
+  const compileMode = S.settings.shader_compile || 'medium';
+  $('q-compile-row').classList.toggle('hidden', !compileOn);
+  if (compileOn) {
+    seg($('q-compile'), [
+      ['fast', t('q.compile.fast')],
+      ['medium', star(t('q.compile.medium'), true)],
+      ['full', t('q.compile.full')],
+    ], compileMode, mode => change(() => saveSettings({ shader_compile: mode })));
+  }
   seg($('q-preset'), S.init.presets.map(p => [p.id, star(levelName(p.id), p.id === best.preset)]), S.settings.preset, id => change(() => {
     // Turned over in the game's F10 menu since: that is the pick to keep.
     const rr = rrNow();
@@ -763,6 +796,9 @@ async function renderQuick() {
   $('q-fg-row').classList.toggle('hidden', !fgOn);
   $('q-be-row').classList.toggle('hidden', !fgOn || !f.backends.length || f.count === 'off');
   const note = rrShown ? [t('q.rr.d')] : [];
+  if (compileOn) {
+    note.push(t('q.compile.' + compileMode + '.d'));
+  }
   if (fgOn) {
     const pick = async (count, backend) => {
       try {
@@ -877,6 +913,21 @@ async function renderQuick() {
 }
 function renderSettings() {
   const o = S.options, s = S.settings;
+  const engOn = !!S.init.native_available;
+  $('st-engine-row').classList.toggle('hidden', !engOn);
+  if (engOn) {
+    const recNative = !!S.init.hw.native_ready;
+    seg($('seg-engine'), [['native', star(t('eng.native'), recNative)], ['classic', star(t('eng.classic'), !recNative)]],
+      S.init.using_native ? 'native' : 'classic',
+      async engine => {
+        const res = await invoke('set_engine', { engine });
+        S.settings = res.settings;
+        S.init.using_native = res.using_native;
+        S.init.prepared = res.prepared;
+        S.prepared = res.prepared;
+        renderSettings(); renderHome(); toast(t('saved'));
+      });
+  }
   seg($('seg-preset'), S.init.presets.map(p => [p.id, levelName(p.id)]), s.preset, async id => {
     try { await applyPreset({ id }); } catch (e) { toast(errText(e)); }
     renderSettings(); renderHome(); toast(t('saved'));
@@ -1163,14 +1214,65 @@ async function checkUpdate(quiet) {
   if (S.page === 'help') renderHelp();
   if (S.page === 'news') renderNews();
 }
+function setUpdatingUi(active, prog) {
+  S.updating = active;
+  const btns = ['upd-install', 'side-behind-go', 'news-update-go', 'upd-check'];
+  const label = !active ? null
+    : !prog ? 'Starting...'
+    : prog.phase === 'verify' ? 'Verifying...'
+    : prog.phase === 'unpack' ? 'Unpacking...'
+    : prog.phase === 'install' ? 'Installing...'
+    : prog.total > 0 ? `${prog.pct}%` : 'Downloading...';
+  for (const id of btns) {
+    const el = $(id);
+    if (!el) continue;
+    el.disabled = active;
+    if (active) el.textContent = label;
+  }
+  const box = $('upd-prog');
+  if (box) {
+    box.classList.toggle('hidden', !active);
+    if (active && prog) {
+      const fill = $('upd-fill');
+      const txt = $('upd-prog-t');
+      const mbDone = (prog.done / 1048576).toFixed(1);
+      const mbTot = prog.total > 0 ? (prog.total / 1048576).toFixed(1) : null;
+      const pct = prog.phase === 'download' ? (prog.total > 0 ? prog.pct : 15) : 100;
+      if (fill) fill.style.width = `${pct}%`;
+      if (txt) {
+        txt.textContent = prog.phase === 'verify' ? 'Verifying SHA-256...'
+          : prog.phase === 'unpack' ? 'Unpacking update...'
+          : prog.phase === 'install' ? 'Installing and restarting...'
+          : mbTot ? `Downloading ${mbDone} / ${mbTot} MB (${prog.pct}%)`
+          : `Downloading ${mbDone} MB...`;
+      }
+    }
+  }
+  if (!active && S.update && S.update.release) {
+    $('upd-install').textContent = t('u.get');
+    $('side-behind-go').textContent = S.update.can_install ? t('u.get') : t('sb.behind.see');
+    $('news-update-go').textContent = t('u.get');
+    $('upd-check').textContent = t('u.get');
+  }
+}
+listen('update-progress', p => {
+  if (S.updating) setUpdatingUi(true, p);
+});
 async function installUpdate() {
   const u = S.update;
-  if (!u || !u.release) return;
+  if (!u || !u.release || S.updating) return;
   sheet({ tone: 'accent', icon: 'i-down', title: t('u.sure', u.release.tag), sub: t('u.sure.s'),
     steps: [t('u.sure.1'), t('u.sure.2'), t('u.sure.3')],
     actions: [{ label: t('cancel'), plain: true }, { label: t('u.get'), primary: true, run: async () => {
+      if (S.updating) return;
+      setUpdatingUi(true, { phase: 'download', done: 0, total: u.release.zip_size || 0, pct: 0 });
       toast(t('u.installing'));
-      try { await invoke('install_update', { release: u.release }); } catch (e) { sheet({ tone: 'bad', title: t('u.fail'), sub: String(e) }); }
+      try {
+        await invoke('install_update', { release: u.release });
+      } catch (e) {
+        setUpdatingUi(false, null);
+        if (String(e) !== 'updating') sheet({ tone: 'bad', title: t('u.fail'), sub: String(e) });
+      }
     } }] });
 }
 $('upd-install').onclick = installUpdate;

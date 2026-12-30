@@ -169,6 +169,7 @@ mod tests {
             vram_gb: 8.0,
             nvidia: true,
             framegen: true,
+            native_ready: true,
             driver: "596.21".into(),
             driver_major: Some(596),
             ram_gb: 31.7,

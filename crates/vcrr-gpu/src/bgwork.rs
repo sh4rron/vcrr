@@ -11,14 +11,16 @@
 //! efficiency mode: the work goes on, and ends later. Half a processor goes to them then, and
 //! stopping them altogether for three seconds at a time gave 0.2 fps more (median of 21).
 
-use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+use std::sync::OnceLock;
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, GetProcessAffinityMask, OpenThread, SetThreadAffinityMask, SetThreadInformation,
-    THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE,
-    THREAD_QUERY_LIMITED_INFORMATION, THREAD_SET_INFORMATION, ThreadPowerThrottling,
+    GetCurrentProcess, GetCurrentProcessId, GetProcessAffinityMask, GetThreadId, OpenThread, SetThreadAffinityMask,
+    SetThreadInformation, THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+    THREAD_POWER_THROTTLING_STATE, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SET_INFORMATION, ThreadPowerThrottling,
 };
 
 /// What the runtime names its background threads, a number behind it.
@@ -42,8 +44,57 @@ fn cores(allowed: usize) -> Option<usize> {
     Some(left)
 }
 
-/// Every thread of this process.
+type NtGetNextThreadFn = unsafe extern "system" fn(
+    process_handle: HANDLE,
+    thread_handle: HANDLE,
+    desired_access: u32,
+    handle_attributes: u32,
+    flags: u32,
+    new_thread_handle: *mut HANDLE,
+) -> i32;
+
+/// Enumerates only this process's threads via `ntdll!NtGetNextThread` so Windows never takes a
+/// system-wide Toolhelp thread snapshot (which can stall 100-300 ms on busy machines).
+fn threads_nt() -> Option<Vec<u32>> {
+    static FN: OnceLock<Option<NtGetNextThreadFn>> = OnceLock::new();
+    let next_thread = (*FN.get_or_init(|| unsafe {
+        let ntdll = GetModuleHandleA(b"ntdll.dll\0".as_ptr());
+        if ntdll.is_null() {
+            return None;
+        }
+        let proc = GetProcAddress(ntdll, b"NtGetNextThread\0".as_ptr())?;
+        Some(std::mem::transmute::<_, NtGetNextThreadFn>(proc))
+    }))?;
+
+    let mut found = Vec::new();
+    let mut cur: HANDLE = std::ptr::null_mut();
+    // SAFETY: `cur` is always null or a handle owned by this loop; every handle is closed before return.
+    unsafe {
+        let proc = GetCurrentProcess();
+        loop {
+            let mut next: HANDLE = std::ptr::null_mut();
+            let status = next_thread(proc, cur, THREAD_QUERY_LIMITED_INFORMATION, 0, 0, &mut next);
+            if !cur.is_null() {
+                CloseHandle(cur);
+            }
+            if status != 0 || next.is_null() {
+                break;
+            }
+            let tid = GetThreadId(next);
+            if tid != 0 {
+                found.push(tid);
+            }
+            cur = next;
+        }
+    }
+    Some(found)
+}
+
+/// Every thread of this process. Prefers `NtGetNextThread` and falls back to Toolhelp.
 fn threads() -> Vec<u32> {
+    if let Some(found) = threads_nt() {
+        return found;
+    }
     let mut found = Vec::new();
     // SAFETY: a snapshot opened and closed here, the entry's size given as asked.
     unsafe {
@@ -155,6 +206,7 @@ mod tests {
             })
             .unwrap();
         let id = hear.recv().unwrap();
+        assert!(threads_nt().is_some_and(|list| list.contains(&id)));
         assert!(threads().contains(&id));
         assert!(crate::stall::name_of(id).starts_with(NAME));
         let (mut allowed, mut system) = (0usize, 0usize);

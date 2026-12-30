@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 const CACHE_FOLDERS: [&str; 2] = ["shaders", "pipelines"];
 const NOTE: &str = "prepared.json";
 const PARTIAL: &str = "prepare-partial.json";
+const NATIVE_NOTE: &str = "native-prepared.json";
+const NATIVE_PARTIAL: &str = "native-prepare-partial.json";
 
 /// The launcher's note of a finished preparation.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -146,6 +148,43 @@ pub fn finished(data: &Path, vcrr: &str, translator: Option<&str>, driver: &str,
 /// A preparation stopped before the end.
 pub fn stopped(data: &Path, vcrr: &str) -> std::io::Result<()> {
     write(&data.join(PARTIAL), &Partial { vcrr: vcrr.into() })
+}
+
+/// Checks whether VCRR Native (`vcrr-game.exe` + `cache\render.pack`) is ready.
+pub fn native_state(cache: &Path, vcrr_game: &Path, pack_hash: Option<&str>, data: &Path) -> State {
+    let Some(hash) = pack_hash.filter(|h| !h.is_empty()) else {
+        return State::Needed { reason: "no_vcrr" };
+    };
+    if read::<Partial>(&data.join(NATIVE_PARTIAL)).is_some_and(|p| p.vcrr == hash) {
+        return State::Interrupted;
+    }
+    let pack_ok = cache.join("render.pack").metadata().is_ok_and(|m| m.len() > 16);
+    let game_ok = vcrr_game.metadata().is_ok_and(|m| m.len() > 16);
+    match read::<Note>(&data.join(NATIVE_NOTE)) {
+        Some(n) if n.vcrr != hash => State::Needed { reason: "new_version" },
+        Some(n) if !pack_ok || !game_ok || !same_path(&n.cache, cache) => State::Needed { reason: "cache_cleared" },
+        Some(_) => State::Ready,
+        None if pack_ok && game_ok => State::Ready,
+        None => State::Needed { reason: "first" },
+    }
+}
+
+pub fn native_finished(data: &Path, pack_hash: &str, driver: &str, cache: &Path, seconds: u64) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(data.join(NATIVE_PARTIAL));
+    let unix_time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let note = Note {
+        vcrr: pack_hash.into(),
+        driver: driver.into(),
+        cache: cache.to_string_lossy().into_owned(),
+        unix_time,
+        seconds,
+        translator: None,
+    };
+    write(&data.join(NATIVE_NOTE), &note)
+}
+
+pub fn native_stopped(data: &Path, pack_hash: &str) -> std::io::Result<()> {
+    write(&data.join(NATIVE_PARTIAL), &Partial { vcrr: pack_hash.into() })
 }
 
 #[cfg(test)]

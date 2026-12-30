@@ -54,6 +54,8 @@ struct App {
     game: Mutex<Option<game::GameCheck>>,
     /// BLAKE3 of vcrr.exe.
     vcrr_hash: Option<String>,
+    /// BLAKE3 of vcrr-pack.exe (for Native shader pack staleness checks).
+    vcrr_pack_hash: Option<String>,
     /// `vcrr translator-id` of the vcrr.exe beside the launcher (none from builds without it).
     translator: Option<String>,
     /// vcrr.exe changed since the last start (an update).
@@ -64,6 +66,8 @@ struct App {
     prepare_paused: AtomicBool,
     /// The libraries are being fetched.
     fetching: AtomicBool,
+    /// An update download/install is currently in flight (prevents duplicate clicks).
+    updating: AtomicBool,
     /// The game runs.
     playing: AtomicBool,
     /// True once the player chose Quit from the tray menu or triggered an update restart.
@@ -140,7 +144,11 @@ impl App {
     /// `vcrr nv-profile`'s answer (reading needs no rights).
     fn heap(&self) -> heap::Heap {
         let Some(vcrr) = &self.places.vcrr else { return heap::Heap::Unknown };
-        match run::spawn(vcrr, &["nv-profile".into()], &self.places.here, &[]) {
+        let mut args = vec!["nv-profile".into()];
+        if self.places.native_available() {
+            args.extend(["--exe".into(), "vcrr-game.exe".into()]);
+        }
+        match run::spawn(vcrr, &args, &self.places.here, &[]) {
             Ok((mut child, rx)) => {
                 let text: Vec<String> = rx.iter().collect();
                 let _ = child.wait();
@@ -217,14 +225,100 @@ impl App {
         a
     }
 
+    fn use_native(&self) -> bool {
+        self.settings().use_native(self.places.native_available(), self.hw.native_ready)
+    }
+
+    fn native_env(&self, game_dir: &Path) -> Vec<(String, String)> {
+        let mut env = self.env();
+        let (o, _) = self.options();
+        let s = self.settings();
+        let path = |p: PathBuf| p.to_string_lossy().into_owned();
+        env.push(("VCRR_GAME_DIR".into(), path(game_dir.to_path_buf())));
+        env.push(("VCRR_STREAMLINE_DIR".into(), path(self.places.bin.join("streamline"))));
+        env.push(("VCRR_PC_RENDER_PACK".into(), path(self.cache_folder().join("render.pack"))));
+        env.push(("VCRR_CONSOLE".into(), s.console_arg().into()));
+        if s.intro {
+            env.push(("VCRR_SKIP_INTRO".into(), "off".into()));
+        } else {
+            env.push(("VCRR_SKIP_INTRO".into(), "all".into()));
+            env.push(("VCRR_SKIP_START".into(), "on".into()));
+        }
+        if o.stream_budget != "default" {
+            env.push(("VCRR_STREAM_BUDGET_MB".into(), o.stream_budget.clone()));
+        }
+        if !s.heat_haze {
+            env.push(("VCRR_NO_HEAT_HAZE".into(), "1".into()));
+        }
+        if let Some(ini) = self.title_ini() {
+            let is_off = |k: &str| title::get(&ini, k).is_some_and(|v| v.trim().eq_ignore_ascii_case("off"));
+            if is_off("lens_flares") {
+                env.push(("VCRR_NO_LENS_FLARE".into(), "1".into()));
+            }
+            if is_off("film_grain") {
+                env.push(("VCRR_NO_SCREEN_OVERLAY".into(), "1".into()));
+            }
+            if is_off("vignette") {
+                env.push(("VCRR_NO_VIGNETTE".into(), "1".into()));
+            }
+            if is_off("weather_fix") {
+                env.push(("VCRR_WEATHER_FIX".into(), "0".into()));
+            }
+            if s.hdr
+                && title::get(&ini, "hdr_tonemap")
+                    .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "renodx" | "renodrt"))
+            {
+                env.push(("VCRR_HDR".into(), "2".into()));
+            }
+            let menu = ini.with_file_name("menu_style.ini");
+            if title::get(&menu, "depth_of_field").is_some_and(|v| v.trim().eq_ignore_ascii_case("off")) {
+                env.push(("VCRR_NO_DOF".into(), "1".into()));
+            }
+            if let Some(rt) = title::get(&menu, "rt_ultra").map(|v| v.trim().to_ascii_lowercase())
+                && !rt.is_empty()
+                && rt != "off"
+            {
+                env.push(("VCRR_RT_ULTRA".into(), rt));
+            }
+        }
+        let prep_mode = match s.shader_compile_mode() {
+            "fast" => "0",
+            "full" => "1",
+            _ => "medium",
+        };
+        env.push(("VCRR_PC_RENDER_PREPARE".into(), prep_mode.into()));
+        env
+    }
+
     fn prepared(&self) -> prepared::State {
         let cache = self.cache_folder();
+        if self.use_native() {
+            return prepared::native_state(
+                &cache,
+                &self.places.vcrr_game(),
+                self.vcrr_pack_hash.as_deref(),
+                &self.places.data,
+            );
+        }
         prepared::state(&prepared::Seen {
             cache: &cache,
             vcrr: self.vcrr_hash.as_deref(),
             translator: self.translator.as_deref(),
             driver: &self.hw.driver,
             data: &self.places.data,
+        })
+    }
+
+    /// True when Native mode has no compiled pipeline cache yet (first run, or after a
+    /// driver/cache reset), so the launcher can warn the player before the game window opens.
+    fn native_pipeline_cache_cold(&self) -> bool {
+        const READY_BYTES: u64 = 10 << 20;
+        let base = self.cache_folder().join("pipelines");
+        !["pc", "pc-overlay"].iter().any(|sub| {
+            base.join(sub)
+                .join("pipelines.bin")
+                .metadata()
+                .is_ok_and(|m| m.len() >= READY_BYTES)
         })
     }
 
@@ -250,6 +344,13 @@ impl App {
             return false;
         }
         lines.push(("texture_detail", presets::texture_detail(&s.preset, s.safer)));
+        if let Some(&(_, up)) = lines.iter().find(|&&(k, _)| k == "upscaler") {
+            if up.eq_ignore_ascii_case("dlss-rr") {
+                lines.push(("ray_reconstruction", "force on"));
+            } else if up.eq_ignore_ascii_case("dlss") {
+                lines.push(("ray_reconstruction", "off"));
+            }
+        }
         if lines.is_empty() || title::set(&ini, "picture", &lines).is_err() {
             return false;
         }
@@ -362,8 +463,10 @@ struct LastRun {
     budget_mb: Option<u32>,
 }
 
-/// Extracts the latest `session watch` line from `play.log` (in-world FPS and VRAM usage).
+/// Extracts the latest in-world FPS and VRAM usage from `play.log` (both Classic `session watch`
+/// and Native `vcrr_pc::render::frames` lines).
 fn parse_last_run(text: &str) -> Option<LastRun> {
+    let text = errors::plain(text);
     let take_u32 = |haystack: &str, needle: &str| -> Option<u32> {
         let rest = haystack.split_once(needle)?.1;
         let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
@@ -383,7 +486,31 @@ fn parse_last_run(text: &str) -> Option<LastRun> {
         let budget_mb = take_u32(rest, "its budget ");
         return Some(LastRun { fps, minutes, vram_mb, budget_mb });
     }
-    None
+    // Native engine fallback: `vcrr_pc::render::frames: 35.8 fps, 27.9 ms a frame...; 6078 of 7188 MiB on the card`
+    let mut samples = 0u32;
+    let mut latest: Option<(f64, Option<u32>, Option<u32>)> = None;
+    for line in text.lines() {
+        let Some((_, rest)) = line.split_once("vcrr_pc::render::frames: ") else { continue };
+        let Some((fps_str, after_fps)) = rest.split_once(" fps, ") else { continue };
+        let Ok(fps) = fps_str.trim().parse::<f64>() else { continue };
+        if !fps.is_finite() || fps <= 0.0 || fps > 150.0 {
+            continue;
+        }
+        samples += 1;
+        let (mut vram_mb, mut budget_mb) = (None, None);
+        if let Some((_, mem)) = after_fps.split_once("; ")
+            && let Some((used_s, tail)) = mem.split_once(" of ")
+            && let Some((bud_s, _)) = tail.split_once(" MiB on the card")
+        {
+            vram_mb = used_s.trim().parse::<u32>().ok();
+            budget_mb = bud_s.trim().parse::<u32>().ok();
+        }
+        latest = Some((fps, vram_mb, budget_mb));
+    }
+    let (fps, vram_mb, budget_mb) = latest?;
+    // Native logs a frame summary every 5 seconds.
+    let minutes = (samples * 5 / 60).max(1);
+    Some(LastRun { fps, minutes, vram_mb, budget_mb })
 }
 
 fn append(path: &Path, text: &str) -> std::io::Result<()> {
@@ -408,6 +535,8 @@ struct Init {
     sizes: Vec<&'static str>,
     resolutions: &'static [&'static str],
     vcrr_found: bool,
+    native_available: bool,
+    using_native: bool,
     source_tree: bool,
     release: String,
     updated: bool,
@@ -451,6 +580,8 @@ fn init(app: State<'_, Arc<App>>) -> Init {
         sizes,
         resolutions: &options::RESOLUTIONS,
         vcrr_found: app.places.vcrr.is_some(),
+        native_available: app.places.native_available(),
+        using_native: app.use_native(),
         source_tree: app.places.source_tree.is_some(),
         release: update::current(),
         updated: app.updated.load(Ordering::Relaxed),
@@ -463,6 +594,7 @@ fn init(app: State<'_, Arc<App>>) -> Init {
             json!({
                 "upscaler": get("upscaler"),
                 "upscaler_mode": get("upscaler_mode"),
+                "ray_reconstruction": get("ray_reconstruction"),
                 "frame_generation": get("frame_generation"),
                 "frame_generator": get("frame_generator"),
                 "frame_rate": get("frame_rate"),
@@ -617,7 +749,8 @@ fn set_ray_reconstruction(app: State<'_, Arc<App>>, on: bool) -> Res<Settings> {
         return Err("bad-option".into());
     }
     if let Some(ini) = app.title_ini() {
-        title::set(&ini, "picture", &[("upscaler", presets::dlss(on))]).map_err(err)?;
+        let rr_val = if on { "force on" } else { "off" };
+        title::set(&ini, "picture", &[("upscaler", presets::dlss(on)), ("ray_reconstruction", rr_val)]).map_err(err)?;
     }
     let mut s = app.settings();
     s.ray_reconstruction = if on { "on" } else { "off" }.into();
@@ -694,18 +827,39 @@ fn fetch_libs(handle: AppHandle, app: State<'_, Arc<App>>) -> Res<()> {
 }
 
 #[tauri::command]
+fn set_engine(app: State<'_, Arc<App>>, engine: String) -> Res<serde_json::Value> {
+    let mut s = app.settings();
+    s.engine = match engine.as_str() {
+        "native" => "native".into(),
+        "classic" => "classic".into(),
+        _ => String::new(),
+    };
+    app.store(s.clone())?;
+    Ok(json!({
+        "settings": s,
+        "using_native": app.use_native(),
+        "prepared": app.prepared(),
+    }))
+}
+
+#[tauri::command]
 async fn heap_status(app: State<'_, Arc<App>>) -> Res<heap::Heap> {
     let app = Arc::clone(&app);
     tauri::async_runtime::spawn_blocking(move || app.heap()).await.map_err(err)
 }
 
-/// `vcrr nv-profile --mb 2048` as administrator: Windows asks the player first.
+/// `vcrr nv-profile --mb 2048` (covering both `vcrr.exe` and `vcrr-game.exe`) as administrator.
 #[tauri::command]
 async fn heap_fix(app: State<'_, Arc<App>>) -> Res<serde_json::Value> {
     let app = Arc::clone(&app);
     let vcrr = app.places.vcrr.clone().ok_or("no-vcrr")?;
+    let args = if app.places.native_available() {
+        "nv-profile --mb 2048 --exe vcrr-game.exe"
+    } else {
+        "nv-profile --mb 2048"
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        let outcome = heap::run_elevated(&vcrr, "nv-profile --mb 2048", &app.places.here);
+        let outcome = heap::run_elevated(&vcrr, args, &app.places.here);
         json!({ "outcome": outcome, "heap": app.heap() })
     })
     .await
@@ -802,7 +956,7 @@ fn get_fg(app: State<'_, Arc<App>>) -> Option<serde_json::Value> {
     let generator = fg::generator(app.hw.nvidia, rtx_gen);
     let ways = fg::ways(dlss_fg);
     let xess = title::get(&ini, "frame_generator").is_some_and(|g| g.eq_ignore_ascii_case(fg::XESS));
-    let (counts, generator) = if xess { (&["off", "2x"][..], fg::XESS) } else { (counts, generator) };
+    let (counts, generator) = if xess { (&["off", "2x", "3x", "4x"][..], fg::XESS) } else { (counts, generator) };
     let count = title::get(&ini, "frame_generation").filter(|c| counts.contains(&c.as_str())).unwrap_or_else(|| "off".into());
     let backend = title::get(&ini.with_file_name("menu_style.ini"), "fg_backend")
         .filter(|b| fg::BACKENDS.contains(&b.as_str()))
@@ -824,12 +978,12 @@ fn set_fg(app: State<'_, Arc<App>>, count: String, backend: String) -> Res<Optio
     let rtx_gen = hw::rtx_generation(&app.hw.gpu);
     let counts = fg::counts(app.hw.nvidia, rtx_gen);
     let dlss_fg = fg::uses_dlss(app.hw.nvidia, rtx_gen);
-    if !counts.contains(&count.as_str()) || !fg::ways(dlss_fg).contains(&backend.as_str()) {
+    let xess = backend == fg::XESS;
+    let valid_counts = if xess { &["off", "2x", "3x", "4x"][..] } else { counts };
+    if !valid_counts.contains(&count.as_str()) || !fg::ways(dlss_fg).contains(&backend.as_str()) {
         return Err("bad-option".into());
     }
-    let xess = backend == fg::XESS;
     let generator = if xess { fg::XESS } else { fg::generator(app.hw.nvidia, rtx_gen) };
-    let count = if xess && count != "off" { "2x".to_string() } else { count };
     let mut lines = vec![("frame_generation", count.as_str())];
     if count != "off" {
         lines.push(("frame_generator", generator));
@@ -887,10 +1041,17 @@ fn read_game_prefs(ini: &Path, bin: &Path, nvidia: bool) -> serde_json::Value {
     let menu = ini.with_file_name("menu_style.ini");
     let mut map = serde_json::Map::new();
     for &(key, def, allowed) in GAME_PREF_TITLE {
-        let val = title::get(ini, key)
+        let mut val = title::get(ini, key)
             .map(|v| v.trim().to_ascii_lowercase())
             .filter(|v| allowed.contains(&v.as_str()))
             .unwrap_or_else(|| def.to_string());
+        if key == "upscaler"
+            && val == "dlss"
+            && title::get(ini, "ray_reconstruction")
+                .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "on" | "force on"))
+        {
+            val = "dlss-rr".into();
+        }
         map.insert(key.into(), json!(val));
     }
     for &(key, def, allowed) in GAME_PREF_MENU {
@@ -919,12 +1080,15 @@ fn set_game_pref(app: State<'_, Arc<App>>, key: String, value: String) -> Res<Op
         if !allowed.contains(&val.as_str()) {
             return Err("bad-option".into());
         }
-        title::set(&ini, "picture", &[(&key, &val)]).map_err(err)?;
         // Plain DLSS or Ray Reconstruction picked here is the same pick as on the home page.
         if key == "upscaler" && ["dlss", "dlss-rr"].contains(&val.as_str()) {
+            let rr_val = if val == "dlss-rr" { "force on" } else { "off" };
+            title::set(&ini, "picture", &[("upscaler", &val), ("ray_reconstruction", rr_val)]).map_err(err)?;
             let mut s = app.settings();
             s.ray_reconstruction = if val == "dlss-rr" { "on" } else { "off" }.into();
             app.store(s)?;
+        } else {
+            title::set(&ini, "picture", &[(&key, &val)]).map_err(err)?;
         }
         return Ok(Some(read_game_prefs(&ini, &app.places.bin, app.hw.nvidia)));
     }
@@ -1086,6 +1250,17 @@ fn last_log(app: State<'_, Arc<App>>) -> Option<String> {
 fn play_command(app: State<'_, Arc<App>>) -> String {
     let exe = app.game_exe().unwrap_or_else(|| PathBuf::from("<game>"));
     let mut text = String::new();
+    if app.use_native() {
+        let dir = app.game_dir().unwrap_or_else(|| PathBuf::from("<game>"));
+        for (k, v) in app.native_env(&dir) {
+            text.push_str(&format!("set {k}={v}\n"));
+        }
+        text.push_str("bin\\vcrr-game.exe");
+        if !app.settings().intro {
+            text.push_str(" -skipToIIS");
+        }
+        return app.scrub(&text);
+    }
     for (k, v) in app.env() {
         text.push_str(&format!("set {k}={v}\n"));
     }
@@ -1141,6 +1316,9 @@ fn prepare_start(handle: AppHandle, app: State<'_, Arc<App>>) -> Res<()> {
     let app = Arc::clone(&app);
     if app.prepare.lock().unwrap().is_some() || app.playing.load(Ordering::Relaxed) {
         return Err("busy".into());
+    }
+    if app.use_native() {
+        return prepare_native_start(handle, app);
     }
     let vcrr = app.places.vcrr.clone().ok_or("no-vcrr")?;
     let exe = app.game_exe().ok_or("no-game")?;
@@ -1210,6 +1388,123 @@ fn prepare_start(handle: AppHandle, app: State<'_, Arc<App>>) -> Res<()> {
         let _ = handle.emit(
             "prepare",
             json!({ "state": if done { "done" } else { "stopped" }, "error": error, "details": details, "minutes": tracker.elapsed_s() / 60, "first": tracker.first(), "prepared": app.prepared() }),
+        );
+    });
+    Ok(())
+}
+
+/// Native engine preparation: links `bin\vcrr-game.exe` via `vcrr-native.exe pc-program`
+/// and compiles `<cache>\render.pack` via `vcrr-pack.exe` with live progress updates.
+fn prepare_native_start(handle: AppHandle, app: Arc<App>) -> Res<()> {
+    let native_cli = app.places.vcrr_native.clone().ok_or("no-vcrr")?;
+    let pack_cli = app.places.vcrr_pack.clone().ok_or("no-vcrr")?;
+    let exe = app.game_exe().ok_or("no-game")?;
+    let game_dir = app.game_dir().ok_or("no-game")?;
+    let cache = app.cache_folder();
+    let _ = std::fs::create_dir_all(&cache);
+    let vcrr_game = app.places.vcrr_game();
+    let pack_out = cache.join("render.pack");
+    let log = app.places.here.join("logs").join("prepare-native.log");
+    app.prepare_paused.store(false, Ordering::SeqCst);
+    if let Some(hash) = &app.vcrr_pack_hash {
+        let _ = prepared::native_stopped(&app.places.data, hash);
+    }
+    let started = Instant::now();
+    std::thread::spawn(move || {
+        let emit_prog = |phase: &'static str, fraction: Option<f64>, pipelines: Option<u64>, left: Option<u64>| {
+            let p = progress::Progress { phase, fraction, pipelines, left, elapsed_s: started.elapsed().as_secs() };
+            let _ = handle.emit("prepare", json!({ "state": "progress", "progress": p }));
+        };
+        emit_prog("starting", Some(0.01), None, None);
+        let mut full_log = String::new();
+        // Step 1: link native game executable if missing or outdated.
+        emit_prog("loading", Some(0.04), None, None);
+        let link_args = vec![
+            "pc-program".into(),
+            exe.to_string_lossy().into_owned(),
+            vcrr_game.to_string_lossy().into_owned(),
+            update::current(),
+        ];
+        let link_ok = match run::spawn(&native_cli, &link_args, &app.places.bin, &[]) {
+            Ok((mut child, rx)) => {
+                if let Some(job) = run::Job::new_for(&child) {
+                    *app.prepare.lock().unwrap() = Some(Arc::new(job));
+                }
+                for line in rx {
+                    full_log.push_str(&line);
+                    full_log.push('\n');
+                }
+                let ok = child.wait().is_ok_and(|s| s.success()) && vcrr_game.is_file();
+                *app.prepare.lock().unwrap() = None;
+                ok
+            }
+            Err(e) => {
+                full_log.push_str(&format!("pc-program failed: {e}\n"));
+                false
+            }
+        };
+        if !link_ok {
+            let _ = std::fs::write(&log, app.scrub(&full_log));
+            let err_kind = if app.prepare_paused.load(Ordering::SeqCst) { None } else { Some("game") };
+            let _ = handle.emit(
+                "prepare",
+                json!({ "state": "stopped", "error": err_kind, "details": app.scrub(report::tail(&full_log, 6000)), "minutes": started.elapsed().as_secs() / 60, "first": true, "prepared": app.prepared() }),
+            );
+            return;
+        }
+        // Step 2: build render.pack via vcrr-pack.exe with live "{done} of {all}" progress.
+        emit_prog("building", Some(0.05), None, None);
+        let mut pack_args = vec![
+            game_dir.to_string_lossy().into_owned(),
+            pack_out.to_string_lossy().into_owned(),
+        ];
+        if !app.hw.nvidia {
+            if app.hw.gpu.to_ascii_lowercase().contains("amd") || app.hw.gpu.to_ascii_lowercase().contains("radeon") {
+                pack_args.push("--amd".into());
+            } else {
+                pack_args.push("--other".into());
+            }
+        }
+        if pack_out.is_file() && cache.join("render.pack.recipe").is_file() {
+            pack_args.push("--before".into());
+            pack_args.push(pack_out.to_string_lossy().into_owned());
+        }
+        let mut done = false;
+        let mut exit_code = None;
+        if let Ok((mut child, rx)) = run::spawn(&pack_cli, &pack_args, &app.places.bin, &[]) {
+            if let Some(job) = run::Job::new_for(&child) {
+                *app.prepare.lock().unwrap() = Some(Arc::new(job));
+            }
+            let tail = pump_log(rx, &log, |line| {
+                // vcrr-pack prints: "<done> of <all>, <secs> s"
+                if let Some((left_part, rest)) = line.trim().split_once(" of ")
+                    && let Ok(d) = left_part.trim().parse::<u64>()
+                    && let Some((all_part, _)) = rest.split_once(',')
+                    && let Ok(all) = all_part.trim().parse::<u64>()
+                    && all > 0
+                {
+                    let frac = 0.05 + 0.90 * (d as f64 / all as f64).min(1.0);
+                    emit_prog("building", Some(frac), Some(all), Some(all.saturating_sub(d)));
+                }
+            });
+            full_log.push_str(&tail);
+            let status = child.wait().ok();
+            exit_code = status.and_then(|s| s.code());
+            *app.prepare.lock().unwrap() = None;
+            done = status.is_some_and(|s| s.success()) && pack_out.metadata().is_ok_and(|m| m.len() > 16);
+        }
+        if done {
+            emit_prog("done", Some(1.0), None, Some(0));
+            if let Some(hash) = &app.vcrr_pack_hash {
+                let _ = prepared::native_finished(&app.places.data, hash, &app.hw.driver, &cache, started.elapsed().as_secs());
+            }
+        }
+        let error = if done || app.prepare_paused.load(Ordering::SeqCst) { None } else { errors::classify(exit_code, &full_log) };
+        let details = app.scrub(report::tail(&full_log, 6000));
+        let _ = std::fs::write(app.log_path("prepare"), app.scrub(&full_log));
+        let _ = handle.emit(
+            "prepare",
+            json!({ "state": if done { "done" } else { "stopped" }, "error": error, "details": details, "minutes": started.elapsed().as_secs() / 60, "first": true, "prepared": app.prepared() }),
         );
     });
     Ok(())
@@ -1316,6 +1611,13 @@ async fn play(handle: AppHandle, app: State<'_, Arc<App>>, force: Option<Vec<Str
         if !skip("heap") && gate.hw.nvidia && gate.heap() == heap::Heap::Needed {
             return Some("heap");
         }
+        if !skip("first-compile")
+            && gate.use_native()
+            && gate.settings().shader_compile_mode() == "fast"
+            && gate.native_pipeline_cache_cold()
+        {
+            return Some("first-compile");
+        }
         None
     })
     .await
@@ -1332,7 +1634,6 @@ fn start_game(handle: AppHandle, app: Arc<App>) -> Res<()> {
         return Err("busy".into());
     }
     let started = (|| {
-        let vcrr = app.places.vcrr.clone().ok_or("no-vcrr")?;
         let exe = app.game_exe().ok_or("no-game")?;
         let (_, problems) = app.options();
         if !problems.is_empty() {
@@ -1347,6 +1648,32 @@ fn start_game(handle: AppHandle, app: Arc<App>) -> Res<()> {
         for d in [app.cache_folder(), app.data_folder()] {
             let _ = std::fs::create_dir_all(d);
         }
+        if app.use_native() {
+            let vcrr_game = app.places.vcrr_game();
+            if !vcrr_game.is_file() {
+                let native_cli = app.places.vcrr_native.clone().ok_or("no-vcrr")?;
+                let args = vec![
+                    "pc-program".into(),
+                    exe.to_string_lossy().into_owned(),
+                    vcrr_game.to_string_lossy().into_owned(),
+                    update::current(),
+                ];
+                let (mut link_child, link_rx) = run::spawn(&native_cli, &args, &app.places.bin, &[]).map_err(err)?;
+                for _ in link_rx {}
+                let ok = link_child.wait().is_ok_and(|s| s.success()) && vcrr_game.is_file();
+                if !ok {
+                    return Err("game".into());
+                }
+            }
+            let game_dir = app.game_dir().ok_or("no-game")?;
+            let env = app.native_env(&game_dir);
+            let mut args = Vec::new();
+            if !app.settings().intro {
+                args.push("-skipToIIS".into());
+            }
+            return run::spawn(&vcrr_game, &args, &app.places.bin, &env).map_err(err);
+        }
+        let vcrr = app.places.vcrr.clone().ok_or("no-vcrr")?;
         run::spawn(&vcrr, &app.run_args(&exe), &app.places.here, &app.env()).map_err(err)
     })();
     let (mut child, rx) = match started {
@@ -1505,6 +1832,15 @@ fn clear_cache(app: State<'_, Arc<App>>) -> Res<()> {
             std::fs::remove_dir_all(&dir).map_err(err)?;
         }
     }
+    for f in ["render.pack", "render.pack.recipe", "render.pack.missing.txt"] {
+        let p = cache.join(f);
+        if p.exists() {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+    for f in ["prepared.json", "prepare-partial.json", "native-prepared.json", "native-prepare-partial.json"] {
+        let _ = std::fs::remove_file(app.places.data.join(f));
+    }
     Ok(())
 }
 
@@ -1550,12 +1886,28 @@ async fn install_update(handle: AppHandle, app: State<'_, Arc<App>>, release: up
     if app.playing.load(Ordering::SeqCst) {
         return Err("busy".into());
     }
+    if app.updating.swap(true, Ordering::SeqCst) {
+        return Err("updating".into());
+    }
+    struct ClearUpdating(Arc<App>);
+    impl Drop for ClearUpdating {
+        fn drop(&mut self) {
+            self.0.updating.store(false, Ordering::SeqCst);
+        }
+    }
+    let _guard = ClearUpdating(Arc::clone(&app));
     app.backup_saves("update");
     let (here, data) = (app.places.here.clone(), app.places.data.clone());
-    tauri::async_runtime::spawn_blocking(move || update::install(&release, &here, &data))
-        .await
-        .map_err(err)?
-        .map_err(|e| app.scrub(&format!("{e:#}")))?;
+    let emit_h = handle.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        update::install_with_progress(&release, &here, &data, |p| {
+            let _ = emit_h.emit("update-progress", p);
+        })
+    })
+    .await
+    .map_err(err)?
+    .map_err(|e| app.scrub(&format!("{e:#}")));
+    res?;
     restart(&handle);
     Ok(())
 }
@@ -1618,11 +1970,13 @@ async fn bug_report(handle: AppHandle, app: State<'_, Arc<App>>, note: String) -
         };
         add(&app.places.play_log(), "play.log".into());
         add(&app.places.here.join("logs").join("prepare.log"), "prepare.log".into());
+        add(&app.places.here.join("logs").join("prepare-native.log"), "prepare-native.log".into());
         add(&app.places.options_ini(), "options.ini".into());
         if let Ok(dir) = std::fs::read_dir(app.data_folder()) {
             for title in dir.filter_map(|e| Some(e.ok()?.path())).filter(|p| p.is_dir()) {
                 let id = title.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 add(&title.join("settings.ini"), format!("{id}-settings.ini"));
+                add(&title.join("menu_style.ini"), format!("{id}-menu_style.ini"));
                 add(&title.join("crashes.log"), format!("{id}-crashes.log"));
             }
         }
@@ -1643,6 +1997,13 @@ async fn bug_report(handle: AppHandle, app: State<'_, Arc<App>>, note: String) -
 }
 
 fn play_command_text(app: &App) -> String {
+    if app.use_native() {
+        let mut cmd = "vcrr-game.exe".to_string();
+        if !app.settings().intro {
+            cmd.push_str(" -skipToIIS");
+        }
+        return format!("{cmd}  (VCRR Native, {})", app.settings().console_arg());
+    }
     let exe = app.game_exe().unwrap_or_else(|| PathBuf::from("<game>"));
     format!("vcrr.exe {}", app.run_args(&exe).join(" "))
 }
@@ -1654,6 +2015,7 @@ fn main() {
     let mut settings = Settings::load(&places.data);
     let hw = hw::detect();
     let vcrr_hash = places.vcrr.as_deref().and_then(|v| game::hash_file(v).ok());
+    let vcrr_pack_hash = places.vcrr_pack.as_deref().and_then(|v| game::hash_file(v).ok());
     let translator = places.vcrr.as_deref().and_then(run::translator_id);
     let updated = matches!((&settings.vcrr_hash, &vcrr_hash), (Some(old), Some(new)) if old != new);
     if (settings.vcrr_hash.is_none() || updated) && vcrr_hash.is_some() {
@@ -1666,11 +2028,13 @@ fn main() {
         hw,
         game: Mutex::new(None),
         vcrr_hash,
+        vcrr_pack_hash,
         translator,
         updated: AtomicBool::new(updated),
         prepare: Mutex::new(None),
         prepare_paused: AtomicBool::new(false),
         fetching: AtomicBool::new(false),
+        updating: AtomicBool::new(false),
         playing: AtomicBool::new(false),
         quitting: AtomicBool::new(false),
         tray: Mutex::new(None),
@@ -1734,6 +2098,7 @@ fn main() {
             set_upscaler_mode,
             set_ray_reconstruction,
             set_console,
+            set_engine,
             set_safer,
             libs_status,
             fetch_libs,
@@ -1844,6 +2209,13 @@ mod link_tests {
         assert_eq!(got.vram_mb, Some(6263));
         assert_eq!(got.budget_mb, Some(6949));
         assert!(super::parse_last_run("no session watch lines here").is_none());
+        let native_log = "\
+2026-12-29T16:00:00Z  INFO vcrr_pc::render::frames: 35.8 fps, 27.9 ms a frame (middle 27.4 ms, 99% under 33.1 ms); 6078 of 7188 MiB on the card
+";
+        let ngot = super::parse_last_run(native_log).unwrap();
+        assert!((ngot.fps - 35.8).abs() < 0.01);
+        assert_eq!(ngot.vram_mb, Some(6078));
+        assert_eq!(ngot.budget_mb, Some(7188));
     }
 
     #[test]

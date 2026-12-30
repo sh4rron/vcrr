@@ -31,6 +31,11 @@ pub struct Settings {
     pub ray_reconstruction: String,
     /// The console the game sees: "series-s" or "series-x" (as `series-s.cmd` / `series-x.cmd`).
     pub console: String,
+    /// Runtime engine: "" (auto: Native on RTX 20+/modern GPUs, Classic otherwise), "native", or "classic".
+    pub engine: String,
+    /// Native shader pre-compilation mode: "" / "medium" (default: compute + drawn + frequent),
+    /// "fast" (skip pre-compile, compile while playing), or "full" (compile all pipelines upfront).
+    pub shader_compile: String,
     /// Display mode passed to `VCRR_DISPLAY_MODE`: "borderless" (default) or "windowed".
     pub display_mode: String,
     /// Keep the game's intro video (the `.cmd` files' `-Intro`).
@@ -87,6 +92,8 @@ impl Default for Settings {
             pending_framegen: None,
             ray_reconstruction: String::new(),
             console: String::new(),
+            engine: String::new(),
+            shader_compile: String::new(),
             display_mode: String::new(),
             intro: false,
             safer: false,
@@ -131,6 +138,18 @@ impl Settings {
         s
     }
 
+    /// Whether VCRR Native should be used instead of Classic.
+    pub fn use_native(&self, native_available: bool, native_ready: bool) -> bool {
+        if !native_available {
+            return false;
+        }
+        match self.engine.as_str() {
+            "native" => true,
+            "classic" => false,
+            _ => native_ready,
+        }
+    }
+
     /// The console `vcrr.exe` is started with, always given on its command line: Series S when
     /// it is picked or Crash Guard's safer settings are on, else Series X. Left out, `vcrr.exe`
     /// takes the F10 menu's own last choice, so a Series X picked here ran as Series S.
@@ -141,6 +160,15 @@ impl Settings {
     /// The `VCRR_DISPLAY_MODE` value passed to `vcrr.exe`: borderless fullscreen by default, or windowed.
     pub fn display_mode_arg(&self) -> &'static str {
         if self.display_mode == "windowed" { "windowed" } else { "borderless" }
+    }
+
+    /// Native shader compilation strategy: "fast", "medium" (default), or "full".
+    pub fn shader_compile_mode(&self) -> &'static str {
+        match self.shader_compile.as_str() {
+            "fast" => "fast",
+            "full" => "full",
+            _ => "medium",
+        }
     }
 
     /// Normalized comma-separated Store IDs for `VCRR_OWNED`, or `None` when empty.

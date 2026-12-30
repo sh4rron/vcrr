@@ -1,0 +1,1004 @@
+//! The panels there are, where they stand in the picture, and what they are painted from.
+//!
+//! The data (panels of rows on a grid), the plain way to draw them and where each goes are those of `crates/vcrr-gpu/src/overlay.rs`; only what hands a
+//! picture to the card is not here, and what is painted comes out as pixels ([`lay`]).
+
+#[path = "parts/advisor.rs"]
+pub mod advisor;
+#[path = "parts/canvas.rs"]
+mod canvas;
+#[path = "parts/font.rs"]
+mod font;
+#[path = "parts/minibar.rs"]
+mod minibar;
+#[path = "parts/pagefile.rs"]
+mod pagefile;
+#[path = "parts/perf.rs"]
+pub mod perf;
+#[path = "parts/vcrr_perf.rs"]
+mod vcrr_perf;
+#[path = "parts/vcrr_signature.rs"]
+mod vcrr_signature;
+#[path = "parts/vcrr_ui.rs"]
+mod vcrr_ui;
+#[path = "parts/theme.rs"]
+mod theme;
+#[path = "parts/trophy.rs"]
+pub mod trophy;
+
+use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+
+use theme::palette;
+
+/// The colour of a span of text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Heading,
+    Text,
+    Dim,
+    /// A value as it stands.
+    Value,
+    /// A value fixed elsewhere (by the environment).
+    Fixed,
+    /// "Takes effect at once".
+    Now,
+    /// "Takes effect at the next start".
+    Later,
+    /// A colour of its own (the performance panel's memory pools).
+    Rgb([u8; 3]),
+}
+
+/// What a row is, which sets its height and its background.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Band {
+    Plain,
+    /// The panel's title row.
+    Title,
+    /// The row the cursor is on.
+    Selected,
+    /// A menu row with an inline track between two grid columns. The mark
+    /// is in 65,535ths of the track.
+    Slider { selected: bool, start: u16, end: u16, mark: u16 },
+    /// A thin row with a line across.
+    Rule,
+    /// A bar graph across the row, oldest bar first, the newest against
+    /// the right margin: each bar's height (255 the row's) and colour.
+    /// Its spans are not drawn.
+    Bars(Vec<(u8, Tone)>),
+    /// A row of two lines' height whose first span is drawn at twice the
+    /// size (each of its characters takes two columns); the other spans
+    /// stand on its baseline.
+    Head,
+    /// A thin bar across the row, `thick` pixels high before scaling, a
+    /// pixel below the row's top: a dim track, the parts laid on it from
+    /// the left (each's length in 65,535ths of the track, and its colour),
+    /// and a light mark across the row's height at `mark` (the same
+    /// scale). The row is three pixels higher than the bar. Its spans are
+    /// not drawn.
+    Meter { parts: Vec<(u16, [u8; 3])>, mark: Option<u16>, thick: u8 },
+}
+
+/// Text at a column of the panel's grid.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Span {
+    pub column: u16,
+    pub text: String,
+    pub tone: Tone,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    pub band: Band,
+    pub spans: Vec<Span>,
+}
+
+/// A panel: rows of spans on a grid `columns` characters wide (what is
+/// past the edge is cut).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Panel {
+    pub columns: u16,
+    pub rows: Vec<Row>,
+}
+
+/// A place a panel is drawn at, each with a panel of its own: the middle
+/// of the output (the menu's, [`show`]), its top left corner
+/// ([`show_in_corner`]), the middle of its top ([`show_at_top`]) and,
+/// under that, the advisor's ([`show_alert`]): never over the F9 panel,
+/// made smaller to fit, and not drawn while the settings menu shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Middle = 0,
+    Corner = 1,
+    Top = 2,
+    /// In the middle of the top too, below the panel at [`Place::Top`]
+    /// while that one shows (the startup progress bar is never covered).
+    Alert = 3,
+}
+
+const PLACES: [Place; 4] = [Place::Middle, Place::Corner, Place::Top, Place::Alert];
+
+/// A place's panel: whether it shows, and the panel with its number (one
+/// more at each show, over all places).
+struct Slot {
+    shown: AtomicBool,
+    panel: Mutex<Option<(u64, Panel)>>,
+}
+
+static SLOTS: [Slot; 4] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 4];
+/// Whether any panel shows: the one thing the present reads while none does.
+static SHOWN: AtomicBool = AtomicBool::new(false);
+/// Held while a place's flag and [`SHOWN`] change together, so that one
+/// place hiding does not clear [`SHOWN`] while the other is being shown.
+static CHANGING: Mutex<()> = Mutex::new(());
+static NUMBER: AtomicU64 = AtomicU64::new(0);
+
+fn put(place: Place, panel: Panel) {
+    let slot = &SLOTS[place as usize];
+    let number = NUMBER.fetch_add(1, Ordering::Relaxed) + 1;
+    *slot.panel.lock().unwrap_or_else(|e| e.into_inner()) = Some((number, panel));
+    mark_shown(place);
+}
+
+fn mark_shown(place: Place) {
+    let slot = &SLOTS[place as usize];
+    let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    slot.shown.store(true, Ordering::Release);
+    SHOWN.store(true, Ordering::Release);
+}
+
+fn take_away(place: Place) {
+    let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    SLOTS[place as usize].shown.store(false, Ordering::Release);
+    SHOWN.store(SLOTS.iter().any(|s| s.shown.load(Ordering::Acquire)), Ordering::Release);
+}
+
+/// Shows `panel` in the middle from the next present on, in place of the
+/// one shown there.
+pub fn show(panel: Panel) {
+    put(Place::Middle, panel);
+}
+
+/// Shows no panel in the middle from the next present on.
+pub fn hide() {
+    *LAST_MENU_LAYOUT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    HIDES.fetch_add(1, Ordering::Release);
+    take_away(Place::Middle);
+}
+
+/// One more at each [`hide`]: a menu opened after it must not show a
+/// picture of the one before.
+static HIDES: AtomicU64 = AtomicU64::new(0);
+
+/// Cached VCRR F10 layout for exact pointer / FOV slider hit-testing.
+static LAST_MENU_LAYOUT: Mutex<Option<((u32, u32), vcrr_ui::MenuLayout)>> = Mutex::new(None);
+
+/// Opt-out switch (`VCRR_OVERLAY_LEGACY=1`) to fall back to the classic grid F10 menu.
+fn legacy_menu_forced() -> bool {
+    static LEGACY: OnceLock<bool> = OnceLock::new();
+    *LEGACY.get_or_init(|| std::env::var("VCRR_OVERLAY_LEGACY").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// Shows `panel` in the top left corner from the next present on, in place
+/// of the one shown there.
+pub(crate) fn show_in_corner(mut panel: Panel) {
+    crate::readings::grid(&mut panel);
+    put(Place::Corner, panel);
+}
+
+/// Shows no panel in the corner from the next present on.
+pub(crate) fn hide_corner() {
+    take_away(Place::Corner);
+}
+
+/// F9 size relative to the monitor's text scale. At 96 DPI, 50% of the
+/// normal 0.75 scale would be below the renderer's 0.5 glyph scale floor.
+static PANEL_PERCENT: AtomicU32 = AtomicU32::new(100);
+
+/// Resize the F9 panel on its next drawing, within 75% to 200%.
+pub fn ask_panel_scale(percent: u32) {
+    PANEL_PERCENT.store(percent.clamp(75, 200), Ordering::Relaxed);
+}
+
+/// F9 background opacity in percent of the theme's glass (default 80%).
+static PANEL_OPACITY: AtomicU32 = AtomicU32::new(80);
+
+/// Set the F9 background opacity on its next drawing, within 20% to 100%.
+pub fn ask_panel_opacity(percent: u32) {
+    PANEL_OPACITY.store(percent.clamp(20, 100), Ordering::Relaxed);
+}
+
+/// The F9 background opacity as a fraction of the theme's glass.
+pub(crate) fn panel_opacity() -> f32 {
+    PANEL_OPACITY.load(Ordering::Relaxed) as f32 / 100.0
+}
+
+/// The requested F9 size before fitting the panel to the output.
+pub fn panel_scale() -> u32 {
+    PANEL_PERCENT.load(Ordering::Relaxed)
+}
+
+/// Shows `panel` in the middle of the top from the next present on, in
+/// place of the one shown there.
+pub fn show_at_top(panel: Panel) {
+    put(Place::Top, panel);
+}
+
+/// Shows no panel at the top from the next present on.
+pub fn hide_top() {
+    vcrr_perf::clear_pipeline_backdrop_cache();
+    take_away(Place::Top);
+}
+
+/// Shows the advisor's `panel` under the top's from the next present on.
+pub(crate) fn show_alert(panel: Panel) {
+    put(Place::Alert, panel);
+}
+
+/// Shows no advisor panel from the next present on.
+pub(crate) fn hide_alert() {
+    take_away(Place::Alert);
+}
+
+/// Whether the settings menu shows (its panel in the middle).
+pub fn menu_shown() -> bool {
+    SLOTS[Place::Middle as usize].shown.load(Ordering::Acquire)
+}
+
+/// F9 can already be open while its worker is still preparing the first panel.
+pub fn any_visible() -> bool {
+    shown() || perf::panel_open()
+}
+
+/// Whether anybody sees how busy the card is: the F9 panel, the settings menu, or the advisor's bar that is always there. (Its alerts are of memory and
+/// of pipelines alone.)
+pub fn shows_busy() -> bool {
+    perf::panel_open() || menu_shown() || advisor::mode() == advisor::Mode::Always
+}
+
+/// Whether a panel is to be drawn.
+pub(crate) fn shown() -> bool {
+    SHOWN.load(Ordering::Acquire)
+}
+
+/// A cell of the grid before scaling: the smoothed glyph (10 x 18) and a
+/// pixel of space on either side and below it.
+const CELL_W: u32 = 12;
+const GLYPH_H: u32 = 18;
+/// Rows' heights before scaling, and the panel's margin.
+const ROW_H: u32 = 26;
+const TITLE_H: u32 = 34;
+const RULE_H: u32 = 12;
+const MARGIN: u32 = 20;
+
+/// How a panel is drawn: the scale of its pixels, and its spacing before
+/// scaling.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Look {
+    /// Pixels of the picture for one before scaling; need not be whole.
+    scale: f32,
+    /// Around the rows, and between the panel's sides and its text.
+    margin: u32,
+    /// A plain row's height.
+    row: u32,
+    /// A line around the panel.
+    border: bool,
+}
+
+impl Look {
+    /// The settings menu's, at a whole scale.
+    fn menu(scale: u32) -> Look {
+        Look { scale: scale as f32, margin: MARGIN, row: ROW_H, border: true }
+    }
+
+    /// The corner and top banner panels: closer set, with a crisp launcher card border.
+    fn corner(scale: f32) -> Look {
+        Look { scale, margin: 12, row: 22, border: true }
+    }
+
+    /// A length before scaling, in the picture's pixels.
+    fn px(&self, v: u32) -> u32 {
+        (v as f32 * self.scale).round() as u32
+    }
+}
+
+pub fn accent_rgb() -> [u8; 3] {
+    palette().accent
+}
+
+pub(crate) fn ok_rgb() -> [u8; 3] {
+    palette().ok
+}
+
+pub(crate) fn warn_rgb() -> [u8; 3] {
+    palette().warn
+}
+
+pub(crate) fn danger_rgb() -> [u8; 3] {
+    palette().danger
+}
+
+pub(crate) fn free_rgb() -> [u8; 3] {
+    palette().border_strong
+}
+
+pub(crate) fn other_rgb() -> [u8; 3] {
+    palette().fg_subtle
+}
+
+pub(crate) fn unnamed_rgb() -> [u8; 3] {
+    palette().surface_hover
+}
+
+fn tone(t: Tone) -> [u8; 3] {
+    let p = palette();
+    match t {
+        Tone::Heading => p.fg,
+        Tone::Text => p.text(),
+        Tone::Dim => p.fg_muted,
+        Tone::Value => p.accent,
+        Tone::Fixed => p.warn,
+        Tone::Now => p.ok,
+        Tone::Later => p.warn,
+        Tone::Rgb(colour) => colour,
+    }
+}
+
+fn row_height(band: &Band, look: &Look) -> u32 {
+    match band {
+        Band::Title => TITLE_H,
+        Band::Rule => RULE_H,
+        Band::Bars(_) | Band::Head => 2 * look.row,
+        Band::Meter { thick, .. } => u32::from(*thick) + 3,
+        Band::Plain | Band::Selected | Band::Slider { .. } => look.row,
+    }
+}
+
+/// Where the first row starts before scaling: a title row against the
+/// border, any other a margin below it.
+fn top(panel: &Panel, look: &Look) -> u32 {
+    if panel.rows.first().is_some_and(|r| r.band == Band::Title) { 1 } else { look.margin }
+}
+
+/// The panel's size in pixels before scaling.
+fn size(panel: &Panel, look: &Look) -> (u32, u32) {
+    let width = 2 * look.margin + u32::from(panel.columns) * CELL_W;
+    let height = top(panel, look) + look.margin + panel.rows.iter().map(|r| row_height(&r.band, look)).sum::<u32>();
+    (width, height)
+}
+
+/// The largest whole scale at which the menu's panel fits the output, from
+/// one for each 1080 rows of it; 0 if it does not fit at 1.
+fn scale(panel: &Panel, width: u32, height: u32) -> u32 {
+    let (w, h) = size(panel, &Look::menu(1));
+    let mut s = (height / 1080).max(1);
+    while s > 0 && (w * s > width || h * s > height) {
+        s -= 1;
+    }
+    s
+}
+
+/// The pointer's fractional column on the settings slider row. During a
+/// drag keep tracking horizontally even if the pointer leaves the row.
+/// The cursor is normalized to the client area, which may stretch the output.
+pub fn menu_slider_column(output: (u32, u32), cursor: [f32; 2], dragging: bool) -> Option<f32> {
+    let slot = &SLOTS[Place::Middle as usize];
+    if !slot.shown.load(Ordering::Acquire) {
+        return None;
+    }
+    let guard = slot.panel.lock().unwrap_or_else(|e| e.into_inner());
+    let panel = &guard.as_ref()?.1;
+    if !legacy_menu_forced() && vcrr_ui::is_settings_menu(panel) {
+        let cached = LAST_MENU_LAYOUT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((size, layout)) = cached.as_ref()
+            && *size == output
+        {
+            return layout.slider_column(output.0, output.1, cursor, dragging);
+        }
+        drop(cached);
+        let model = vcrr_ui::MenuModel::from_panel(panel, vcrr_ui::TelemetrySnapshot::default())?;
+        let layout = vcrr_ui::MenuLayout::compute(&model, output.0, output.1)?;
+        return layout.slider_column(output.0, output.1, cursor, dragging);
+    }
+    slider_column(panel, output, cursor, dragging)
+}
+
+/// What a click at `cursor` lands on in the VCRR settings menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuHit {
+    /// A page tab, by index.
+    Tab(usize),
+    /// A visible setting row, counted from the first one shown.
+    Row(usize),
+    /// A visible slider row, counted from the first row shown.
+    SliderTrack(usize),
+    SliderReset(usize),
+}
+
+/// Hit-tests a normalized client cursor against the shown settings menu.
+/// `None` when the menu is not shown, is the legacy one, or nothing is hit.
+pub fn menu_hit(output: (u32, u32), cursor: [f32; 2]) -> Option<MenuHit> {
+    let slot = &SLOTS[Place::Middle as usize];
+    if !slot.shown.load(Ordering::Acquire) {
+        return None;
+    }
+    let guard = slot.panel.lock().unwrap_or_else(|e| e.into_inner());
+    let panel = &guard.as_ref()?.1;
+    if legacy_menu_forced() || !vcrr_ui::is_settings_menu(panel) {
+        return None;
+    }
+    let cached = LAST_MENU_LAYOUT.lock().unwrap_or_else(|e| e.into_inner());
+    let hit = match cached.as_ref() {
+        Some((size, layout)) if *size == output => layout.hit_test(output.0, output.1, cursor),
+        _ => {
+            drop(cached);
+            let model = vcrr_ui::MenuModel::from_panel(panel, vcrr_ui::TelemetrySnapshot::default())?;
+            vcrr_ui::MenuLayout::compute(&model, output.0, output.1)?.hit_test(output.0, output.1, cursor)
+        }
+    }?;
+    Some(match hit {
+        vcrr_ui::HitTarget::Tab(i) => MenuHit::Tab(i),
+        vcrr_ui::HitTarget::Row(i) | vcrr_ui::HitTarget::Toggle(i) => MenuHit::Row(i),
+        vcrr_ui::HitTarget::SliderTrack(i) => MenuHit::SliderTrack(i),
+        vcrr_ui::HitTarget::SliderReset(i) => MenuHit::SliderReset(i),
+    })
+}
+
+fn slider_column(panel: &Panel, (width, height): (u32, u32), [x, y]: [f32; 2], dragging: bool) -> Option<f32> {
+    let s = scale(panel, width, height);
+    if s == 0 {
+        return None;
+    }
+    let look = Look::menu(s);
+    let (w, h) = size(panel, &look);
+    let local = |v: f32, output, extent| (v * output as f32 - ((output - extent * s) / 2) as f32) / s as f32;
+    let y = local(y, height, h);
+    let mut at = top(panel, &look);
+    for row in &panel.rows {
+        let bottom = at + row_height(&row.band, &look);
+        if matches!(row.band, Band::Slider { .. }) && (dragging || (at as f32..bottom as f32).contains(&y)) {
+            return Some((local(x, width, w) - look.margin as f32) / CELL_W as f32);
+        }
+        at = bottom;
+    }
+    None
+}
+
+/// A panel drawn: `width` x `height` pixels, RGB, rows top to bottom.
+pub(crate) struct Picture {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) pixels: Vec<[u8; 3]>,
+}
+
+/// Draws `panel` as `look` has it. An edge is its place before scaling
+/// times the look's scale, rounded to a pixel. A glyph's pixels are laid
+/// over the picture by how much of each of the picture's they cover, so
+/// text keeps its shape at a scale that is not whole; at a whole scale
+/// every pixel is covered wholly or not at all.
+fn raster(panel: &Panel, look: Look) -> Picture {
+    let p = palette();
+    let (w, h) = size(panel, &look);
+    let px = |v: u32| look.px(v);
+    let (width, height) = (px(w).max(1), px(h).max(1));
+    let one = px(1).max(1);
+    let mut pixels = vec![p.bg; (width * height) as usize];
+    let mut fill = |x0: u32, y0: u32, x1: u32, y1: u32, colour: [u8; 3]| {
+        let (x0, x1) = (x0.min(width), x1.min(width));
+        for y in y0..y1.min(height) {
+            let row = (y * width) as usize;
+            if x0 < x1 {
+                pixels[row + x0 as usize..row + x1 as usize].fill(colour);
+            }
+        }
+    };
+    if look.border {
+        fill(0, 0, width, one, p.border_strong);
+        fill(0, height - one, width, height, p.border_strong);
+        fill(0, 0, one, height, p.border_strong);
+        fill(width - one, 0, width, height, p.border_strong);
+    }
+    let mut y = top(panel, &look);
+    // Text, drawn once the bands are down: column, top before scaling, the
+    // glyphs' size (1, or 2 for a head row's first span), text, colour.
+    let mut texts: Vec<(u32, u32, u32, &str, [u8; 3])> = Vec::new();
+    for row in &panel.rows {
+        let rh = row_height(&row.band, &look);
+        let (y0, y1) = (px(y), px(y + rh));
+        match &row.band {
+            Band::Title => {
+                fill(one, y0, width - one, y1, p.bg_elevated);
+                fill(one, y1.saturating_sub(one), width - one, y1, p.border);
+            }
+            Band::Selected | Band::Slider { selected: true, .. } => {
+                let left = px(look.margin / 2);
+                let right = width.saturating_sub(left);
+                fill(left, y0, right, y1, p.selected_band());
+                fill(left, y0, left + px(3).max(1), y1, p.accent);
+            }
+            Band::Rule => {
+                let line = px(y + rh / 2);
+                fill(px(look.margin), line, width - px(look.margin), line + one, p.border);
+            }
+            Band::Bars(bars) => {
+                // A baseline, and the bars standing on it in slots of three
+                // (two of bar, one of gap) before scaling.
+                let (left, right) = (look.margin, w - look.margin);
+                let base = y + rh - 1;
+                fill(px(left), px(base), px(right), y1, p.border);
+                let shown = bars.len().min(((right - left) / 3) as usize);
+                let mut x = right - shown as u32 * 3;
+                for &(tall, tone_of) in &bars[bars.len() - shown..] {
+                    let bar = (u32::from(tall) * (rh - 2) / 255).max(u32::from(tall > 0));
+                    fill(px(x), px(base - bar), px(x + 2), px(base), tone(tone_of));
+                    x += 3;
+                }
+                y += rh;
+                continue;
+            }
+            Band::Meter { parts, mark, thick } => {
+                let (left, right) = (px(look.margin), px(w - look.margin));
+                let (top, bottom) = (px(y + 1), px(y + 1 + u32::from(*thick)));
+                let bottom = bottom.max(top + 1);
+                fill(left, top, right, bottom, p.surface);
+                let along = |at: u64| left + (at * u64::from(right - left) / u64::from(u16::MAX)) as u32;
+                let mut at = 0u64;
+                for &(len, colour) in parts {
+                    let next = (at + u64::from(len)).min(u64::from(u16::MAX));
+                    fill(along(at), top, along(next), bottom, colour);
+                    at = next;
+                }
+                if let Some(mark) = mark {
+                    let x = along(u64::from(*mark)).min(right - one);
+                    fill(x, y0, x + one, y1, p.fg);
+                }
+                y += rh;
+                continue;
+            }
+            Band::Plain | Band::Head | Band::Slider { selected: false, .. } => {}
+        }
+        if let Band::Slider { start, end, mark, .. } = row.band {
+            let edge = |col| px(look.margin + u32::from(col) * CELL_W);
+            let (left, right) = (edge(start), edge(end));
+            let mid = y + rh / 2;
+            fill(left, px(mid - 2), right, px(mid + 2), p.border_strong);
+            let x = left + (u64::from(right.saturating_sub(left)) * u64::from(mark) / u64::from(u16::MAX)) as u32;
+            fill(left, px(mid - 2), x, px(mid + 2), p.accent);
+            fill(x.saturating_sub(px(3)), px(mid - 8), x + px(3), px(mid + 8), p.fg);
+        }
+        // Glyphs sit in the middle of their row. In a head row the first
+        // span's are twice the size and the others stand on its baseline (a
+        // glyph's is 14 of its 18 rows down).
+        let head = row.band == Band::Head;
+        let first = y + rh.saturating_sub(GLYPH_H * if head { 2 } else { 1 }) / 2;
+        for (n, span) in row.spans.iter().enumerate() {
+            let (big, at) = match (head, n) {
+                (true, 0) => (2, first),
+                (true, _) => (1, first + 14),
+                (false, _) => (1, first),
+            };
+            texts.push((u32::from(span.column), at, big, span.text.as_str(), tone(span.tone)));
+        }
+        y += rh;
+    }
+    if look.border {
+        let stripe = px(2).max(1);
+        fill(one, one, width.saturating_sub(one), (one + stripe).min(height), p.accent);
+    }
+    for (column, top, big, text, colour) in texts {
+        for (i, c) in text.chars().enumerate() {
+            let column = column + i as u32 * big;
+            if column + big > u32::from(panel.columns) {
+                break;
+            }
+            if c == ' ' {
+                continue;
+            }
+            let glyph = font::glyph(c);
+            let left = look.margin + column * CELL_W + big;
+            // The picture's pixels for one of the glyph's.
+            let k = look.scale * big as f32;
+            let (x0, y0) = (px(left), px(top));
+            // Sampling below uses the rounded origin. Rounding the far
+            // edge separately can lose the final partial column or row.
+            let x1 = (x0 + (glyph[0].len() as f32 * k).ceil() as u32).min(width);
+            let y1 = (y0 + (GLYPH_H as f32 * k).ceil() as u32).min(height);
+            for y in y0..y1 {
+                let (v0, v1) = ((y - y0) as f32 / k, (y + 1 - y0) as f32 / k);
+                for x in x0..x1 {
+                    let (u0, u1) = ((x - x0) as f32 / k, (x + 1 - x0) as f32 / k);
+                    let mut cover = 0.0f32;
+                    for gy in (v0 as usize)..glyph.len().min(v1.ceil() as usize) {
+                        let tall = v1.min(gy as f32 + 1.0) - v0.max(gy as f32);
+                        for gx in (u0 as usize)..glyph[gy].len().min(u1.ceil() as usize) {
+                            if glyph[gy][gx] {
+                                cover += tall * (u1.min(gx as f32 + 1.0) - u0.max(gx as f32));
+                            }
+                        }
+                    }
+                    let cover = (cover / ((u1 - u0) * (v1 - v0))).clamp(0.0, 1.0);
+                    if cover > 0.0 {
+                        let at = (y * width + x) as usize;
+                        let under = pixels[at];
+                        pixels[at] = std::array::from_fn(|n| {
+                            (f32::from(under[n]) + (f32::from(colour[n]) - f32::from(under[n])) * cover).round() as u8
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Picture {
+        width,
+        height,
+        pixels,
+    }
+}
+
+// ---- Pixels -------------------------------------------------------------------------------------------------------------------------------
+
+/// A panel as it lies over the picture.
+#[derive(Clone)]
+pub struct Laid {
+    pub at: [u32; 2],
+    pub image: Arc<Image>,
+}
+
+/// Its pixels, row by row: blue in the lowest byte, green, red, and how much it covers; the colours are multiplied by that.
+pub struct Image {
+    pub size: [u32; 2],
+    pub texels: Vec<u32>,
+    inset: u32,
+}
+
+impl Image {
+    fn of(width: u32, height: u32, rgba: &[[u8; 4]], inset: u32) -> Prepared {
+        let texels = rgba.iter().map(|&[r, g, b, a]| u32::from_le_bytes([b, g, r, a])).collect();
+        Arc::new(Image { size: [width, height], texels, inset })
+    }
+
+    fn plain(picture: &Picture, inset: u32) -> Prepared {
+        let texels = picture.pixels.iter().map(|&[r, g, b]| u32::from_le_bytes([b, g, r, 255])).collect();
+        Arc::new(Image { size: [picture.width, picture.height], texels, inset })
+    }
+}
+
+type Prepared = Arc<Image>;
+
+/// What the F9 panel is painted for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CornerOutput {
+    width: u32,
+    height: u32,
+    panel_percent: Option<u32>,
+}
+
+impl CornerOutput {
+    /// (How bright white is comes in later here: never.)
+    fn only_white_changed(self, _: Self) -> bool {
+        false
+    }
+}
+
+const CORNER_INSET: u32 = 16;
+
+/// Account for monitor DPI and stretching the back buffer into the
+/// window. Keep the original eighths at 100%. Sixteenths give exact
+/// 75% and 125% steps at 96 DPI.
+fn scale_for(dpi: u32, client_height: u32, back_height: u32, percent: u32) -> f32 {
+    const AT_96_DPI: f32 = 0.75;
+    let stretch = if client_height > 0 { back_height as f32 / client_height as f32 } else { 1.0 };
+    let asked = percent as f32 / 100.0;
+    let steps = if percent == 100 { 8.0 } else { 16.0 };
+    ((dpi as f32 / 96.0 * AT_96_DPI * stretch * asked * steps).round() / steps).clamp(0.5, 4.0)
+}
+
+fn corner_look(panel: &Panel, output: CornerOutput) -> Option<Look> {
+    let (dpi, client_height) = crate::host::shown_dpi().unwrap_or((96, output.height));
+    fit_corner(panel, output, dpi, client_height)
+}
+
+fn fit_corner(panel: &Panel, output: CornerOutput, dpi: u32, client_height: u32) -> Option<Look> {
+    let CornerOutput { width, height, panel_percent, .. } = output;
+    let at = |percent| scale_for(dpi, client_height, height, percent);
+    let mut look = Look::corner(at(panel_percent.unwrap_or(100)));
+    let (w, h) = size(panel, &look);
+    let fits = |look: Look| {
+        look.px(w + 2 * CORNER_INSET) <= width && look.px(h + 2 * CORNER_INSET) <= height
+    };
+    if fits(look) {
+        return Some(look);
+    }
+
+    // Only F9 can shrink. Try smaller presets first, then take smaller
+    // steps for tall panels on small outputs at high desktop DPI.
+    let requested = panel_percent?;
+    for percent in [150, 125, 100, 75] {
+        if percent < requested {
+            look = Look::corner(at(percent));
+            if fits(look) {
+                return Some(look);
+            }
+        }
+    }
+    while look.scale > 0.5 {
+        look.scale -= 1.0 / 16.0;
+        if fits(look) {
+            return Some(look);
+        }
+    }
+    None
+}
+
+/// Where the advisor's panel goes, in the order tried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spot {
+    /// In the middle under the top's panel, moved right of the F9 panel
+    /// it would cover.
+    Beside,
+    /// Below the F9 panel.
+    Under,
+}
+
+const SPOTS: [Spot; 2] = [Spot::Beside, Spot::Under];
+
+/// If even the smallest three-line alert cannot fit beside F9, borrow
+/// just enough of F9's top inset to fit it underneath. Keep F9's text
+/// size and upload unchanged, including on the off-present worker path.
+fn corner_y(width: u32, height: u32, w: u32, h: u32, inset: u32, reserve_alert: bool) -> u32 {
+    if !reserve_alert {
+        return inset;
+    }
+    let small = Look::corner(0.5);
+    let pad = small.px(CORNER_INSET);
+    let alert_w = small.px(2 * small.margin + u32::from(advisor::ALERT_COLUMNS) * CELL_W);
+    if inset + w + alert_w + 2 * pad <= width {
+        return inset;
+    }
+    let alert_h = small.px(2 * small.margin + 3 * small.row);
+    inset.min(height.saturating_sub(h + alert_h + pad))
+}
+
+/// The advisor's look: the top's own size (100% of the desktop's text
+/// scale), else smaller down to the glyph floor, at the first of
+/// [`SPOTS`] it fits at some size. `None` if it fits nowhere.
+fn fit_alert(panel: &Panel, output: CornerOutput, room: Room, dpi: u32, client_height: u32) -> Option<Look> {
+    let start = Look::corner(scale_for(dpi, client_height, output.height, 100));
+    let (w, h) = size(panel, &start);
+    for spot in SPOTS {
+        let mut look = start;
+        loop {
+            let (pw, ph, pad) = (look.px(w), look.px(h), look.px(CORNER_INSET));
+            if place_alert(output.width, output.height, room, spot, pw, ph, pad).is_some() {
+                return Some(look);
+            }
+            if look.scale <= 0.5 {
+                break;
+            }
+            look.scale = (look.scale - 1.0 / 16.0).max(0.5);
+        }
+    }
+    None
+}
+
+/// Where the advisor's panel of `w` x `h` pixels goes in a `width` x
+/// `height` output at `spot`, `pad` from its edges; `None` if it does
+/// not fit there.
+fn place_alert(width: u32, height: u32, room: Room, spot: Spot, w: u32, h: u32, pad: u32) -> Option<(u32, u32)> {
+    let mut y = if room.top_bottom > 0 { room.top_bottom + pad / 2 } else { pad };
+    let mut left = pad;
+    let right = width.checked_sub(pad)?;
+    if room.corner_bottom > y {
+        match spot {
+            Spot::Beside => left = room.corner_right + pad,
+            Spot::Under => y = room.corner_bottom + pad / 2,
+        }
+    }
+    if left + w > right || y + h + pad / 2 > height {
+        return None;
+    }
+    Some((((width - w) / 2).clamp(left, right - w), y))
+}
+
+/// The first of [`SPOTS`] where the advisor's panel fits, and its place.
+fn alert_at(width: u32, height: u32, room: Room, w: u32, h: u32, pad: u32) -> Option<(Spot, u32, u32)> {
+    SPOTS.into_iter().find_map(|spot| place_alert(width, height, room, spot, w, h, pad).map(|(x, y)| (spot, x, y)))
+}
+
+/// What an alert keeps clear of: the F9 panel's right and lower edges, and the lower edge of the panel at the top (0: not there).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Room {
+    reserve_alert: bool,
+    corner_right: u32,
+    corner_bottom: u32,
+    top_bottom: u32,
+}
+
+/// Snapshot the new panel under the same lock as its generation. Fitting,
+/// rasterizing and uploading all happen after releasing the lock.
+fn changed_panel(place: Place, drawn: u64) -> Option<(u64, Panel)> {
+    let panel = SLOTS[place as usize].panel.lock().unwrap_or_else(|e| e.into_inner());
+    let (number, panel) = panel.as_ref()?;
+    (*number != drawn).then(|| (*number, panel.clone()))
+}
+
+fn dots(height: u32) -> (u32, u32) {
+    crate::host::shown_dpi().unwrap_or((96, height))
+}
+
+fn prepare_corner(panel: &Panel, output: CornerOutput) -> Option<Prepared> {
+    let mut panel = panel.clone();
+    crate::readings::grid(&mut panel);
+    let look = corner_look(&panel, output)?;
+    Some(Image::plain(&raster(&panel, look), look.px(CORNER_INSET)))
+}
+
+/// The bar and its legend: by what the memory is for, and one part for what nobody here counts (the driver's, the upscaler's, the pipelines'). If
+/// nothing of that is known, one bar.
+fn pools(vram: &mut vcrr_perf::VramInfo, colour: [u8; 3]) {
+    const REST: [u8; 3] = [0x64, 0x7b, 0xa2];
+    let known = vram.pools.iter().filter(|pool| pool.name != "Heap Free").map(|pool| pool.bytes).sum::<u64>();
+    let free = vram.pools.iter().filter(|pool| pool.name == "Heap Free").map(|pool| pool.bytes).sum::<u64>();
+    let Some((part, bytes)) = crate::readings::rest([known, free], vram.used_bytes, vram.budget_bytes, vram.bar_segments.iter().map(|segment| segment.0).sum()) else {
+        vram.pools.clear();
+        vram.bar_segments.clear();
+        vram.bar_segments.push((crate::readings::usage(vram.used_bytes, vram.budget_bytes), colour));
+        return;
+    };
+    if part > 0.0 {
+        vram.bar_segments.push((part, REST));
+    }
+    if bytes >= 64 << 20 {
+        match vram.pools.iter_mut().find(|pool| pool.name == "Other") {
+            Some(other) => other.bytes += bytes,
+            None => vram.pools.push(vcrr_perf::VramPoolEntry { name: "Other", bytes, color: REST, is_no_pool: false }),
+        }
+    }
+}
+
+fn prepare_corner_vcrr(snapshot: &vcrr_perf::PerfSnapshot, output: CornerOutput) -> Option<Prepared> {
+    let (dpi, inside) = dots(output.height);
+    let theme = theme::glass_theme();
+    let CornerOutput { width, height, panel_percent } = output;
+    let mut snapshot = snapshot.clone();
+    if let Some(vram) = &mut snapshot.vram {
+        pools(vram, theme.metric);
+    }
+    if let Some(warp) = snapshot.framewarp.as_mut().filter(|w| w.active) {
+        warp.detail = crate::readings::detail(crate::framewarp::overlay_stats());
+    }
+    let (canvas, inset) = vcrr_perf::render_perf_hud_for_output(&snapshot, width, height, dpi, inside, panel_percent.unwrap_or(100), theme)?;
+    Some(Image::of(canvas.width, canvas.height, &canvas.pixels, inset))
+}
+
+/// What was painted last at a place, and of what. An alert is painted for the room there is.
+struct Painted {
+    number: u64,
+    size: [u32; 2],
+    tick: u64,
+    room: Room,
+    image: Option<Prepared>,
+}
+
+static PAINTED: [Mutex<Option<Painted>>; 4] = [const { Mutex::new(None) }; 4];
+
+fn paint(place: Place, panel: &Panel, [width, height]: [u32; 2], room: Room) -> Option<Prepared> {
+    let (dpi, inside) = dots(height);
+    let theme = theme::glass_theme();
+    let plain = |look: Look, inset| Image::plain(&raster(panel, look), inset);
+    match place {
+        Place::Middle if !legacy_menu_forced() && vcrr_ui::is_settings_menu(panel) => {
+            let (w, h, rgba, layout) = vcrr_ui::paint_settings_panel_premul(panel, width, height)?;
+            *LAST_MENU_LAYOUT.lock().unwrap_or_else(|e| e.into_inner()) = Some(((width, height), layout));
+            Some(Image::of(w, h, &rgba, 0))
+        }
+        Place::Middle => {
+            *LAST_MENU_LAYOUT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            Some(scale(panel, width, height)).filter(|&s| s > 0).map(|s| plain(Look::menu(s), 0))
+        }
+        Place::Top if !legacy_menu_forced() && vcrr_perf::is_pipeline_progress_panel(panel) => {
+            let (canvas, inset) = vcrr_perf::render_pipeline_progress_for_output(panel, width, height, dpi, inside, theme)?;
+            Some(Image::of(canvas.width, canvas.height, &canvas.pixels, inset))
+        }
+        Place::Alert => {
+            let glass = (!legacy_menu_forced()).then(|| vcrr_perf::render_alert_for_output(panel, width, height, dpi, inside, theme)).flatten();
+            let glass = glass.map(|(canvas, inset)| Image::of(canvas.width, canvas.height, &canvas.pixels, inset));
+            // (Where it does not fit so, the plain one may: that is made smaller for the room there is.)
+            glass.filter(|i| alert_at(width, height, room, i.size[0], i.size[1], i.inset).is_some()).or_else(|| {
+                let output = CornerOutput { width, height, panel_percent: None };
+                fit_alert(panel, output, room, dpi, inside).map(|look| plain(look, look.px(CORNER_INSET)))
+            })
+        }
+        Place::Corner | Place::Top => prepare_corner(panel, CornerOutput { width, height, panel_percent: None }),
+    }
+}
+
+/// Something of [`PAINTED`] may be there.
+static KEEPS: AtomicBool = AtomicBool::new(false);
+
+/// `VCRR_OVERLAY_HIDDEN_SKIP=0`: every place is looked at although no panel shows.
+fn hidden_skip() -> bool {
+    static SKIP: OnceLock<bool> = OnceLock::new();
+    *SKIP.get_or_init(|| crate::optimization("VCRR_OVERLAY_HIDDEN_SKIP"))
+}
+
+/// The panels that show now, painted for a picture of this size. What has not changed is not painted again. (Not for the thread that shows pictures:
+/// the menu takes tens of milliseconds at 3840x2160.)
+pub fn lay(size: [u32; 2]) -> Vec<Laid> {
+    if hidden_skip() && !shown() {
+        // (What was painted last goes, once.)
+        if KEEPS.swap(false, Ordering::AcqRel) {
+            PAINTED.iter().for_each(|painted| *painted.lock().unwrap_or_else(|e| e.into_inner()) = None);
+        }
+        return Vec::new();
+    }
+    KEEPS.store(true, Ordering::Release);
+    let [width, height] = size;
+    let shown = |place: Place| SLOTS[place as usize].shown.load(Ordering::Acquire);
+    // (The menu says what limits the frames itself: no alert over the game while it is open.)
+    let menu = shown(Place::Middle);
+    let mut room = Room { reserve_alert: !menu && shown(Place::Alert), ..Room::default() };
+    let mut all = Vec::new();
+    for place in PLACES {
+        let visible = match place {
+            Place::Alert => room.reserve_alert,
+            _ => shown(place),
+        };
+        if !visible || width == 0 || height == 0 {
+            *PAINTED[place as usize].lock().unwrap_or_else(|e| e.into_inner()) = None;
+            continue;
+        }
+        let image = if place == Place::Corner && perf::off_present() {
+            perf::drawn(CornerOutput { width, height, panel_percent: Some(panel_scale()) })
+        } else {
+            let mut kept = PAINTED[place as usize].lock().unwrap_or_else(|e| e.into_inner());
+            // (The menu's figures once a second; the loading card animates at 4 Hz only while visible.)
+            let tick = if place == Place::Middle {
+                advisor::telemetry_epoch() / 2
+            } else if place == Place::Top {
+                static LOAD_EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
+                (LOAD_EPOCH.get_or_init(std::time::Instant::now).elapsed().as_millis() / 250) as u64
+            } else {
+                0
+            };
+            let around = if place == Place::Alert { room } else { Room::default() };
+            let stands = kept.as_ref().filter(|p| p.size == size && p.tick == tick && p.room == around).map_or(0, |p| p.number);
+            if let Some((number, panel)) = changed_panel(place, stands) {
+                *kept = Some(Painted { number, size, tick, room: around, image: paint(place, &panel, size, around) });
+            }
+            kept.as_ref().and_then(|p| p.image.clone())
+        };
+        let Some(image) = image else { continue };
+        let ([w, h], inset) = (image.size, image.inset);
+        if w + inset > width || h + inset > height {
+            continue;
+        }
+        let at = match place {
+            Place::Middle => {
+                let docked = LAST_MENU_LAYOUT
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .filter(|((ow, oh), _)| *ow == width && *oh == height)
+                    .map(|(_, l)| (l.origin_x.round() as u32, l.origin_y.round() as u32));
+                Some(docked.unwrap_or(((width - w) / 2, (height - h) / 2)))
+            }
+            Place::Corner => {
+                let top = corner_y(width, height, w, h, inset, room.reserve_alert);
+                Some(minibar::place(minibar::corner(), size, [w, h], inset, top))
+            }
+            Place::Top => Some(((width - w) / 2, inset)),
+            Place::Alert => alert_at(width, height, room, w, h, inset).map(|(_, x, y)| (x, y)),
+        };
+        let Some((x, y)) = at else { continue };
+        match place {
+            // (In another corner it is in no alert's way.)
+            Place::Corner if minibar::corner() != [false; 2] => {}
+            Place::Corner => (room.corner_right, room.corner_bottom) = (x + w, y + h),
+            Place::Top => room.top_bottom = y + h,
+            Place::Middle | Place::Alert => {}
+        }
+        all.push(Laid { at: [x, y], image });
+    }
+    all
+}

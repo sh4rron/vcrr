@@ -1,0 +1,30 @@
+[package]
+name = "vcrr-game-native"
+description = "The library the game's own PC program begins in, and the tool that makes that program (docs/PC_SYSTEM.md)."
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "vcrr_native"
+crate-type = ["cdylib"]
+# (The start of a program, called by Windows: nothing a test could call.)
+test = false
+doctest = false
+
+# (Both targets are the crate `vcrr_native` to the compiler, which names its passing files after that alone: built at once, one links the other's.
+# So `cargo build --release -p vcrr-game-native --lib`, and then the same with `--bin vcrr-native`.)
+[[bin]]
+name = "vcrr-native"
+path = "src/main.rs"
+
+[dependencies]
+blake3.workspace = true
+vcrr-core.workspace = true
+vcrr-pc.workspace = true
+mimalloc.workspace = true
+
+[lints]
+workspace = true
