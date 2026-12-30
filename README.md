@@ -53,7 +53,9 @@ after numbers.
 - **1440p DLSS Quality (2x DLSS FG):** **22.1 base fps (45.0 FG)** (up from 19.0 base fps in v0.6.1, +16.0%, VRAM 6.52 GB)
 - **1080p DLSS Performance (FG Off / 2x FG):** **40.4 to 47.1 fps** (P99 28.6 to 31.7 ms, VRAM 5.55 GB) / **37.2 to 39.1 base fps (75 to 79 FG)**
 
-Highlights across v0.4.0 to v0.7.0:
+Highlights across v0.4.0 to v0.7.3:
+
+- **Fresh-install shader catalog, GTX (Low-End) preset & banner fixes (v0.7.2-v0.7.3):** bundled the compressed 93k+ pipeline catalog (`bin\render.pipelines.zlib`, 1.08 MB) and fixed first-launch / post-cache-clear precompile skipping so `Medium` (~7,350 essential compute + city shaders) and `Full` (~106,000 pipelines) work from day one; fixed the top `Compiling pipelines` banner so it only appears on real uncached compiles and hides cleanly after 1.5 s; added the `GTX (Low-End)` launcher preset (FSR 3.1 + VRS, RT/heavy shadows off, clean medium textures/cars/water, auto-recommended on GTX cards) and fixed the Home Shader compile toggle persistence.
 
 - **VCRR Native dual-engine runtime (v0.7.0):** built directly into the VCRR Launcher (`Engine: Native / Classic`) with automatic GPU detection, ReBAR `GPU_UPLOAD` + cross-attempt VRAM frame-arena matching, Streamline DLSS + Ray Reconstruction, 2x/3x/4x XeSS Frame Generation, automatic monitor resolution fitting (never silently defaulting sub-4K displays to 4K), unified NVIDIA 2 GB shader heap setup (`vcrr.exe` + `vcrr-game.exe`), and shared saves/settings.
 - **Packed Pairs 16-bit + live-autotuned GPU shader pipeline (v0.7.0):** 13,800+ DXIL-validated packed mesh-to-pixel shader pairs plus 10 live-measured open-world shader profiles (including `CS_Tree_BatchCull` at -71% GPU time and the heaviest mesh+pixel draw pair at -20%, verified 4/4 ABBA rounds and 0 DXIL validator errors) with zero visual loss.
@@ -229,7 +231,9 @@ friend, helps just as much.
 
 VCRR is free software under the **GNU General Public License, version 3 or later**. See
 [LICENSE](LICENSE). Its source, including every change made to the projects it builds on, is
-here.
+here. Forks, repacks, or derivative builds that incorporate VCRR code or launcher/runtime changes
+must preserve this notice and attribute **VCRR by sh4rron** (`https://github.com/sh4rron/vcrr`) in
+their `README` and license notices in accordance with GPL-3.0 Section 7(b).
 
 ---
 
