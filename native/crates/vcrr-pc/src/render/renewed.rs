@@ -31,21 +31,23 @@ static RENEWED: [(u64, &[&[u8]]); 2] = [
     (LIGHT, &[include_bytes!("../../shaders/programs/34fb51b8a0312e82.dxil")]),
 ];
 
-fn on(said: &str) -> bool {
-    matches!(said.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
+fn off(said: &str) -> bool {
+    matches!(said.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
 }
 
-/// Whether the pack's own [`LIGHT`] runs (default: off unless `VCRR_STEADY_INDIRECT_LIGHT=1`).
+/// Whether the pack's own [`LIGHT`] runs instead of the steady indirect-light resolve
+/// (steady indirect light is ON by default to prevent background GI flickering under DLSS/RR;
+/// `VCRR_STEADY_INDIRECT_LIGHT=0` restores the stock short-history shader).
 fn light_stays() -> bool {
     static STAYS: OnceLock<bool> = OnceLock::new();
     *STAYS.get_or_init(|| {
-        let enabled = std::env::var("VCRR_STEADY_INDIRECT_LIGHT").is_ok_and(|v| on(&v));
-        if enabled {
-            tracing::info!("PC renderer: VCRR_STEADY_INDIRECT_LIGHT is on: using steady indirect light program");
-        } else {
+        let disabled = std::env::var("VCRR_STEADY_INDIRECT_LIGHT").is_ok_and(|v| off(&v));
+        if disabled {
             tracing::info!("PC renderer: VCRR_STEADY_INDIRECT_LIGHT is off: light from other surfaces keeps as few frames as the title does");
+        } else {
+            tracing::info!("PC renderer: steady indirect light active (VCRR_STEADY_INDIRECT_LIGHT=0 to opt out)");
         }
-        !enabled
+        disabled
     })
 }
 
@@ -144,8 +146,8 @@ mod tests {
 
     #[test]
     fn the_light_is_left_to_the_pack_only_where_that_is_asked_for() {
-        assert!(["1", " on ", "ON", "true", "yes"].iter().all(|said| on(said)));
-        assert!(!["", "0", "off", "false", "10"].iter().any(|said| on(said)));
+        assert!(["0", " off ", "OFF", "false", "no"].iter().all(|said| off(said)));
+        assert!(!["", "1", "on", "true", "yes"].iter().any(|said| off(said)));
     }
 
     #[test]

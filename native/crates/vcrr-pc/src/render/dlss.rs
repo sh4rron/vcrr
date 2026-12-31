@@ -709,22 +709,22 @@ fn is_older(name: &str) -> bool {
     !newer && ["RTX 30", "RTX 20", "RTX A", "QUADRO RTX", "TITAN RTX"].into_iter().any(has)
 }
 
-/// The models to try for DLSS, in turn. Nothing chosen: M, but K on RTX 20 and 30, which M takes a quarter of their frame rate and twice the memory;
-/// and K where the library is older than M (before 310.4). (After VCRR's `dlss.rs`, the choice by card after upstream.)
-/// (`older` is not said of one with the package that brings M for it, [`super::unlock`].)
-fn models(asked: Option<u32>, older: bool) -> Vec<u32> {
+/// The models to try for DLSS, in turn. Nothing chosen: Preset K on Balanced, Quality, Ultra Quality, and DLAA
+/// (temporally stable, avoids Preset M foliage/background/streetlight shimmer), and Preset M with K fallback on
+/// Performance / Ultra Performance on RTX 40/50. RTX 20 and 30 always use K without INT8.
+fn models(asked: Option<u32>, older: bool, performance: bool) -> Vec<u32> {
     match asked {
-        None if older => vec![PRESET_K],
+        None if older || !performance => vec![PRESET_K],
         None => vec![PRESET_M, PRESET_K],
         Some(asked) => vec![asked],
     }
 }
 
-/// Ray Reconstruction's model for a mode ([`quality`]'s number). Nothing chosen (0): E from Balanced up, F below that. F keeps hair, skin and signs
-/// sharper while the camera turns, but trembles more in the dark. A driver before 580.00 has no F.
-fn rays_model(asked: u32, performance: bool, has_f: bool) -> u32 {
+/// Ray Reconstruction's model for a mode ([`quality`]'s number). Nothing chosen (0): E across all modes to avoid
+/// F's dark/night street-light trembling; players can still pick F explicitly in F10 or settings.ini.
+/// A driver before 580.00 has no F.
+fn rays_model(asked: u32, _performance: bool, has_f: bool) -> u32 {
     match asked {
-        0 if performance && has_f => RAYS_F,
         0 => RAYS_E,
         RAYS_F if !has_f => RAYS_E,
         asked => asked,
@@ -782,7 +782,7 @@ fn feature(ngx: &Ngx, list: *mut c_void, request: Request, rays: bool) -> Result
     let asked = asked_model();
     let older = super::figures::card_name().is_some_and(|name| is_older(&name)) && !super::unlock::int8_wanted();
     let mut said = Err("no model".to_owned());
-    for model in models(asked, older) {
+    for model in models(asked, older, performance) {
         said = feature_with(ngx, list, request, false, asked, model, [model; 6]);
         match &said {
             Ok(_) => break,
@@ -1857,13 +1857,16 @@ mod tests {
 
     #[test]
     fn a_model_nobody_chose_goes_by_the_card_the_mode_and_the_driver() {
-        assert_eq!([models(None, false), models(None, true), models(Some(PRESET_M), true), models(Some(6), false)], [vec![13, 11], vec![11], vec![13], vec![6]]);
-        assert_eq!(models(Some(u32::MAX), false), [u32::MAX]);
+        assert_eq!(
+            [models(None, false, true), models(None, false, false), models(None, true, true), models(Some(PRESET_M), true, false), models(Some(6), false, false)],
+            [vec![13, 11], vec![11], vec![11], vec![13], vec![6]]
+        );
+        assert_eq!(models(Some(u32::MAX), false, false), [u32::MAX]);
         assert!(["NVIDIA GeForce RTX 3080 Ti", "NVIDIA GeForce RTX 2070", "NVIDIA RTX A4000", "Quadro RTX 4000"].into_iter().all(is_older));
         let newer = ["NVIDIA GeForce RTX 4080 SUPER", "NVIDIA GeForce RTX 5070", "NVIDIA RTX 2000 Ada Generation", "AMD Radeon RX 9070"];
         assert!(!newer.into_iter().any(is_older));
         let asked = |model| [(false, true), (true, true), (true, false)].map(|(performance, has_f)| rays_model(model, performance, has_f));
-        assert_eq!([asked(0), asked(RAYS_F), asked(4)], [[5, 6, 5], [6, 6, 5], [4, 4, 4]]);
+        assert_eq!([asked(0), asked(RAYS_F), asked(4)], [[5, 5, 5], [6, 6, 5], [4, 4, 4]]);
     }
 
     /// Both kinds for every mode, one behind the other, from where a player's files would be found; and a picture by each.

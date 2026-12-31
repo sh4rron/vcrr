@@ -93,7 +93,7 @@ pub const PS5_PRO_GRAPHICS: &[(&str, &str)] = &[
     ("fur_display_quality", "high"), ("hair_simulation_quality", "high"), ("texture_streaming_quality", "high"),
     ("ped_max_texture_quality", "high"), ("pom_quality", "high"), ("shadow_alpha_shadow_quality", "high"),
     ("shadow_grass_shadows", "high"), ("shadow_alpha_tinted_shadows", "on"), ("shadow_long_shadows", "on"),
-    ("shadow_particle_shadows", "on"), ("tree_tessellation_enabled", "on"), ("vehicle_max_texture_quality", "ultra"),
+    ("shadow_particle_shadows", "on"), ("tree_tessellation_enabled", "off"), ("vehicle_max_texture_quality", "ultra"),
     ("vehicle_hd_count", "2"), ("volumetrics_raymarch_resolution_unclamped", "on"), ("water_lighting_quality", "high"),
     ("water_simulation_quality", "high"), ("water_surface_wave_sim_quality", "high"), ("weapon_max_texture_quality", "medium"),
     ("map_msaa", "on"), ("vrs_enabled", "off"), ("timecycle_quality", "medium"), ("bvh_quality", "ultra"),

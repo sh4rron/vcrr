@@ -234,6 +234,10 @@ fn experimental_asked() -> bool {
 static EXPERIMENTAL: AtomicBool = AtomicBool::new(false);
 static Q3_READY: AtomicBool = AtomicBool::new(false);
 static UPSCALE_OK: AtomicBool = AtomicBool::new(false);
+/// True once `trace_whole_grid` has cleared the half-resolution reflection grid
+/// flags across Low/Medium/High, so `sync_upscale` keeps `SR_UPSCALE` off (0)
+/// instead of running the half-res upscaler on full-res water/opaque buffers.
+static FULL_GRID: AtomicBool = AtomicBool::new(false);
 
 /// Whether experimental ray tracing (Q2+) is active. (For the settings.)
 #[allow(dead_code)]
@@ -405,7 +409,8 @@ unsafe fn sync_upscale(base: usize) {
     if UPSCALE_OK.load(Relaxed) {
         unsafe {
             let tier: i32 = read(base, GI_TIER);
-            write(base, SR_UPSCALE, u8::from(tier != 3));
+            let full = tier == 3 || FULL_GRID.load(Relaxed);
+            write(base, SR_UPSCALE, u8::from(!full));
         }
     }
 }
@@ -680,7 +685,14 @@ pub(super) unsafe fn trace_whole_grid(base: usize) {
     // (One level alone may change: each is whole by itself.)
     // SAFETY: as above; the bytes are compared.
     match places.iter().try_for_each(|at| unsafe { vcrr_loader::patch(start + at, &HALF, &WHOLE) }) {
-        Ok(()) => tracing::info!("reflections: full detail at every quality level"),
+        Ok(()) => {
+            FULL_GRID.store(true, Relaxed);
+            // Keep SR_UPSCALE=0 immediately so half-res reflection upscaling never runs on full-res buffers.
+            if base == BASE.load(Relaxed) {
+                unsafe { sync_upscale(base) };
+            }
+            tracing::info!("reflections: full detail at every quality level (SR_UPSCALE off)");
+        }
         Err(e) => tracing::warn!("reflections: full detail not set at every level: {e}"),
     }
 }
