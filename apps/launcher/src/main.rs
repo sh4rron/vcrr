@@ -247,19 +247,20 @@ impl App {
         if o.stream_budget != "default" {
             env.push(("VCRR_STREAM_BUDGET_MB".into(), o.stream_budget.clone()));
         }
-        if !s.heat_haze {
-            env.push(("VCRR_NO_HEAT_HAZE".into(), "1".into()));
-        }
         if let Some(ini) = self.title_ini() {
             let is_off = |k: &str| title::get(&ini, k).is_some_and(|v| v.trim().eq_ignore_ascii_case("off"));
+            let is_on = |k: &str| title::get(&ini, k).is_some_and(|v| v.trim().eq_ignore_ascii_case("on"));
             if is_off("lens_flares") {
-                env.push(("VCRR_NO_LENS_FLARE".into(), "1".into()));
+                env.push(("VCRR_LENS_FLARE".into(), "0".into()));
             }
             if is_off("film_grain") {
-                env.push(("VCRR_NO_SCREEN_OVERLAY".into(), "1".into()));
+                env.push(("VCRR_SCREEN_OVERLAY".into(), "0".into()));
             }
             if is_off("vignette") {
-                env.push(("VCRR_NO_VIGNETTE".into(), "1".into()));
+                env.push(("VCRR_VIGNETTE".into(), "0".into()));
+                if !is_on("dark_edges") {
+                    env.push(("VCRR_DARK_EDGES".into(), "0".into()));
+                }
             }
             if is_off("weather_fix") {
                 env.push(("VCRR_WEATHER_FIX".into(), "0".into()));
@@ -271,8 +272,10 @@ impl App {
                 env.push(("VCRR_HDR".into(), "2".into()));
             }
             let menu = ini.with_file_name("menu_style.ini");
-            if title::get(&menu, "depth_of_field").is_some_and(|v| v.trim().eq_ignore_ascii_case("off")) {
-                env.push(("VCRR_NO_DOF".into(), "1".into()));
+            if is_off("depth_of_field")
+                || title::get(&menu, "depth_of_field").is_some_and(|v| v.trim().eq_ignore_ascii_case("off"))
+            {
+                env.push(("VCRR_DEPTH_OF_FIELD".into(), "0".into()));
             }
             if let Some(rt) = title::get(&menu, "rt_ultra").map(|v| v.trim().to_ascii_lowercase())
                 && !rt.is_empty()

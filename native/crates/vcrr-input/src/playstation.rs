@@ -204,10 +204,21 @@ pub(super) fn enabled() -> bool {
     }
 }
 
+/// Whether PS5-only DualSense trigger/haptic hooks should run (never on DualShock 4,
+/// which lacks voice-coil actuators and adaptive trigger motors).
+fn dualsense_enabled() -> bool {
+    use std::sync::atomic::Ordering;
+    match trigger_setting() {
+        TriggerSetting::Off => false,
+        TriggerSetting::ForceOn | TriggerSetting::Test | TriggerSetting::Demo => true,
+        TriggerSetting::Auto => mode() != Mode::Off && CONNECTED_DUALSENSE.load(Ordering::Acquire),
+    }
+}
+
 fn sync_active_hooks() {
-    let active = enabled();
-    vcrr_loader::vehicle_notch::set_active(active);
-    vcrr_loader::ps5_rumble::set_active(active);
+    let ds = dualsense_enabled();
+    vcrr_loader::vehicle_notch::set_active(ds);
+    vcrr_loader::ps5_rumble::set_active(ds);
 }
 
 pub(super) fn clear_triggers() {
@@ -482,11 +493,12 @@ pub(super) unsafe fn install_hook(base: usize, size: usize) {
             "adaptive triggers: hooks ready in standby (will activate automatically when a PlayStation pad connects; VCRR_DS_TRIGGERS=0 disables)"
         );
     }
+    let ds_active = dualsense_enabled();
     // SAFETY: `base` is the mapped title image (`size` bytes) and title
     // code is not running yet.
     unsafe {
-        vcrr_loader::vehicle_notch::install(base, size, env_flag("VCRR_PAD_EFFECTS_LOG"), active);
-        vcrr_loader::ps5_rumble::install(base, size, active);
+        vcrr_loader::vehicle_notch::install(base, size, env_flag("VCRR_PAD_EFFECTS_LOG"), ds_active);
+        vcrr_loader::ps5_rumble::install(base, size, ds_active);
     }
 }
 

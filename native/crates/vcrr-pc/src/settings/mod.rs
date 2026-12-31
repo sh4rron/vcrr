@@ -570,6 +570,7 @@ fn tell(o: &Opt) {
         Target::FrameWarp => crate::render::warp::ask(value == Some(1.0)),
         Target::FrameWarpReach => crate::render::warp::ask_reach(value),
         Target::NvapiCvv => crate::render::cvv::ask(value == Some(1.0)),
+        Target::ScreenEffect(effect @ (ScreenEffect::Vignette | ScreenEffect::DarkEdges)) => tell_vignette(effect, value),
         Target::ScreenEffect(effect) => engine::effects::keep(effect, value != Some(0.0)),
         Target::Darkening => engine::effects::darken(value.map(|v| v as f32)),
         Target::Light(of) => crate::render::light::set(of, value),
@@ -603,6 +604,23 @@ fn tell(o: &Opt) {
         // (Full-detail reflections are asked for once, before the engine runs: `engine::ultra`.)
         Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale | Target::FullReflections => {}
     }
+}
+
+/// Turning `vignette` off disables both the corner vignette and `dark_edges` unless `dark_edges`
+/// was explicitly set to `on`, matching Classic where one Vignette switch disables both.
+fn dark_edges_kept(dark_edges: Option<f64>, vignette: Option<f64>) -> bool {
+    dark_edges.map_or(vignette != Some(0.0), |v| v != 0.0)
+}
+
+fn tell_vignette(effect: ScreenEffect, value: Option<f64>) {
+    static SAID: Mutex<[Option<f64>; 2]> = Mutex::new([None; 2]);
+    let [vignette, dark_edges] = {
+        let mut said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
+        said[usize::from(effect == ScreenEffect::DarkEdges)] = value;
+        *said
+    };
+    engine::effects::keep(ScreenEffect::Vignette, vignette != Some(0.0));
+    engine::effects::keep(ScreenEffect::DarkEdges, dark_edges_kept(dark_edges, vignette));
 }
 
 /// Rain that falls: by the row `weather`, else by `rain_fix`, else as the launcher says, which has it on unless `VCRR_RAIN_FIX` is off, as VCRR
@@ -688,10 +706,11 @@ pub(crate) fn wanted(target: Target) -> Option<f64> {
 /// Whether one of the engine's effects of the screen stays.
 pub fn screen_effect_kept(effect: ScreenEffect) -> bool {
     let value = |what| wanted(Target::ScreenEffect(what));
-    if effect == ScreenEffect::AimVignette {
-        return aim_vignette_kept(value(effect), value(ScreenEffect::Vignette), value(ScreenEffect::DarkEdges));
+    match effect {
+        ScreenEffect::AimVignette => aim_vignette_kept(value(effect), value(ScreenEffect::Vignette), value(ScreenEffect::DarkEdges)),
+        ScreenEffect::DarkEdges => dark_edges_kept(value(effect), value(ScreenEffect::Vignette)),
+        _ => value(effect) != Some(0.0),
     }
-    value(effect) != Some(0.0)
 }
 
 // Native exposes the general vignette and the dark edges separately. Only
